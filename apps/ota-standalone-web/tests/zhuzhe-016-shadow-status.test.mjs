@@ -66,6 +66,24 @@ test('keeps only fixed 016 aggregates and computes independent staleness', () =>
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+test('preserves only a consecutive 15-day inventory aggregate with a matching first day', () => {
+  const input = candidate()
+  const older = normalizeZhuzhe016ShadowStatus(input, now)
+  assert.equal(older.roomstate.forecast, undefined)
+  input.roomstate.forecast = Array.from({ length: 15 }, (_, offset) => ({
+    stayDate: new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10),
+    sellableRooms: 14, bookedRooms: 27, guestName: 'do-not-store',
+  }))
+  const normalized = normalizeZhuzhe016ShadowStatus(input, now)
+  assert.equal(normalized.roomstate.forecast.at(-1).stayDate, '2026-12-05')
+  assert.doesNotMatch(JSON.stringify(normalized), /guestName|do-not-store/u)
+  input.roomstate.forecast[0].sellableRooms = 13
+  assert.throws(() => normalizeZhuzhe016ShadowStatus(input, now), /ZHUZHE_SHADOW_STATUS_INVALID/u)
+  input.roomstate.forecast[0].sellableRooms = 14
+  input.roomstate.forecast[14].stayDate = '2026-12-06'
+  assert.throws(() => normalizeZhuzhe016ShadowStatus(input, now), /ZHUZHE_SHADOW_STATUS_INVALID/u)
+})
+
 test('validates live metrics and preserves the verified PMS business day across midnight', () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-'))
   try {

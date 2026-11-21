@@ -109,7 +109,7 @@ async function login(origin, account) {
 const hotelPath = (tenant = tenantId, hotel = hotelId) =>
   '/api/v1/ota/tenants/' + tenant + '/hotels/' + hotel
 
-const assertUnifiedBrief = (content) => {
+const assertUnifiedBrief = (content, { forecastAvailable = false } = {}) => {
   const headers = content.split('\n').flatMap(line => {
     const heading = line.match(/^\P{L}*(今日压力|今日进度|经营对比|收益判断|订单汇报|AI建议)(?:[｜】（]|$)/u)
     return heading ? [heading[1]] : []
@@ -127,11 +127,15 @@ const assertUnifiedBrief = (content) => {
   assert.match(orderSection, /新增\s*[：:｜]?\s*待核验/u)
   assert.match(orderSection, /取消\s*[：:｜]?\s*待核验/u)
   assert.doesNotMatch(orderSection, /(?:预订|入住|订单|新增|取消)(?:量|数)?\s*[：:｜]?\s*\d+\s*(?:单|笔|间夜)/u)
-  assert.match(content, /未来\s*14\s*天房态\s*[：:｜]?\s*待核验/u)
+  assert.match(content, forecastAvailable
+    ? /未来\s*14\s*天房态\s*[：:｜]?\s*见远期房态简报/u
+    : /未来\s*14\s*天房态\s*[：:｜]?\s*待核验/u)
   assert.doesNotMatch(content, /^[^\n]*｜远期房态(?:｜|$)/mu)
 }
 
-test('016 delivers a verified current Zhuzhe brief without substituting a formal snapshot', {
+const forecastSkipped = [{ templateCode: 'FUTURE_14D', reasonCode: 'FUTURE_BOOKING_SNAPSHOT_REQUIRED' }]
+
+test('016 WeCom delivers a separate verified forecast when available and keeps today when missing or stale', {
   timeout: 20_000,
 }, async (t) => {
   const runtime = await mkdtemp(join(tmpdir(), 'zhuzhe-016-wecom-api-'))
@@ -160,6 +164,17 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
     },
   }
   const status = { schemaVersion: 1, ...scope, updatedAt: now.toISOString(), liveKpi: report }
+  const firstDay = Date.parse(`${businessDate}T00:00:00Z`)
+  const roomstate = {
+    ...scope, state: 'SHADOW_ROOMSTATE_ONLY',
+    observedAt: new Date(now.getTime() - 60_000).toISOString(), reportDate: businessDate,
+    roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,
+    forecast: Array.from({ length: 15 }, (_, offset) => ({
+      stayDate: new Date(firstDay + offset * 86_400_000).toISOString().slice(0, 10),
+      sellableRooms: 14 + offset,
+      bookedRooms: 27 - offset,
+    })),
+  }
   await Promise.all([
     writeFile(join(runtime, 'report-sources.json'), '{}'),
     writeFile(join(runtime, 'simulation-hotels.json'), JSON.stringify([
@@ -224,6 +239,7 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
   assert.equal(sentTest.status, 200, JSON.stringify(sentTest.body))
   assert.equal(sentTest.body.data.collectionRun, null)
   assert.deepEqual(sentTest.body.data.failedTemplates, [])
+  assert.deepEqual(sentTest.body.data.skippedTemplates, forecastSkipped)
   assert.deepEqual(sentTest.body.data.deliveries.map(({ deliveryType, deliveryStatus }) => ({ deliveryType, deliveryStatus })), [
     { deliveryType: 'TODAY_REVENUE_TEST', deliveryStatus: 'DELIVERED' },
   ])
@@ -252,12 +268,70 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
   assert.equal(sentReplay.status, 200, JSON.stringify(sentReplay.body))
   assert.equal(sentReplay.body.data.overallStatus, 'COMPLETE')
   assert.deepEqual(sentReplay.body.data.failedTemplates, [])
+  assert.deepEqual(sentReplay.body.data.skippedTemplates, forecastSkipped)
   assert.deepEqual(sentReplay.body.data.deliveries.map(item => item.templateCode ?? item.deliveryType), ['TODAY_REVENUE'])
   assert.equal((await scoped(replayPath, replay)).body.data.replayed, true)
+  const sentWithoutForecast = await allSent()
+  assert.equal(sentWithoutForecast.length, 2)
+  assert.match(sentWithoutForecast[1].text.content, /今日收益分析.*人工补发/um)
+  assertUnifiedBrief(sentWithoutForecast[1].text.content)
+
+  writeZhuzhe016ShadowStatus(shadowFile, {
+    ...status, roomstate: { ...roomstate, observedAt: new Date(now.getTime() - 4 * 3_600_000).toISOString() },
+  }, now)
+  const stalePreview = await scoped('/briefs')
+  assert.equal(stalePreview.status, 200)
+  assert.equal(stalePreview.body.data.length, 1)
+  assertUnifiedBrief(stalePreview.body.data[0].content)
+  const staleReplay = await scoped(replayPath, {
+    ...replay, expectedCollectionRunId: stalePreview.body.data[0].briefId,
+    operationKey: 'ZHUZHE_WE_COM_STALE_FORECAST',
+  })
+  assert.equal(staleReplay.status, 200)
+  assert.deepEqual(staleReplay.body.data.skippedTemplates, forecastSkipped)
+  assert.deepEqual(staleReplay.body.data.deliveries.map(item => item.deliveryType), ['TODAY_REVENUE'])
+  assert.equal((await allSent()).length, 3)
+
+  writeZhuzhe016ShadowStatus(shadowFile, { ...status, roomstate }, now)
+  const completePreview = await scoped('/briefs')
+  assert.equal(completePreview.status, 200)
+  assert.equal(completePreview.body.data.length, 2)
+  const [today, forecast] = completePreview.body.data
+  assert.equal(today.cutoffAt, report.observedAt)
+  assertUnifiedBrief(today.content, { forecastAvailable: true })
+  assert.equal(forecast.templateCode, 'FUTURE_14D')
+  assert.equal(forecast.completenessCode, 'COMPLETE')
+  assert.equal(forecast.businessDate, businessDate)
+  assert.equal(forecast.cutoffAt, roomstate.observedAt)
+  assert.match(forecast.content, /｜远期房态｜住哲/u)
+  assert.deepEqual(forecast.content.match(/^\d\d-\d\d(?=｜)/gmu),
+    roomstate.forecast.map(day => day.stayDate.slice(5)))
+  assert.match(forecast.content, /｜27\/14｜65\.9%｜—｜—｜—｜—/u)
+
+  const completeTest = await scoped(testPath, testRequest)
+  assert.equal(completeTest.status, 200, JSON.stringify(completeTest.body))
+  assert.deepEqual(completeTest.body.data.skippedTemplates, [])
+  assert.deepEqual(completeTest.body.data.failedTemplates, [])
+  assert.deepEqual(completeTest.body.data.deliveries.map(item => [item.deliveryType, item.deliveryStatus]), [
+    ['TODAY_REVENUE_TEST', 'DELIVERED'], ['FUTURE_14D_TEST', 'DELIVERED'],
+  ])
+
+  const completeReplay = {
+    ...replay, expectedCollectionRunId: today.briefId, operationKey: 'ZHUZHE_WE_COM_COMPLETE_FORECAST',
+  }
+  const replayWithForecast = await scoped(replayPath, completeReplay)
+  assert.equal(replayWithForecast.status, 200, JSON.stringify(replayWithForecast.body))
+  assert.equal(replayWithForecast.body.data.overallStatus, 'COMPLETE')
+  assert.deepEqual(replayWithForecast.body.data.skippedTemplates, [])
+  assert.deepEqual(replayWithForecast.body.data.failedTemplates, [])
+  assert.deepEqual(replayWithForecast.body.data.deliveries.map(item => [item.deliveryType, item.deliveryStatus]), [
+    ['TODAY_REVENUE', 'DELIVERED'], ['FUTURE_14D', 'DELIVERED'],
+  ])
+  assert.equal((await scoped(replayPath, completeReplay)).body.data.replayed, true)
   const payloads = await allSent()
-  assert.equal(payloads.length, 2)
-  assert.match(payloads[1].text.content, /今日收益分析.*人工补发/um)
-  assertUnifiedBrief(payloads[1].text.content)
+  assert.equal(payloads.length, 7)
+  assert.match(payloads[4].text.content, /｜远期房态｜住哲·测试消息/u)
+  assert.match(payloads[6].text.content, /｜远期房态｜住哲·人工补发/u)
 
   const assertUnavailable = async () => {
     assert.deepEqual(await scoped('/briefs'), { status: 200, body: { data: [] } })
@@ -281,7 +355,12 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
 
   assert.deepEqual(await allSent(), payloads)
   const ledger = JSON.parse(await readFile(join(runtime, 'wecom-deliveries.json'), 'utf8'))
-  assert.deepEqual(ledger.map(row => row.deliveryType).sort(), ['TODAY_REVENUE', 'TODAY_REVENUE_TEST'])
-  assert.equal(ledger.every(row => row.hotelId === hotelId && row.cutoffAt === report.observedAt), true)
+  assert.deepEqual(ledger.map(row => row.deliveryType).sort(), [
+    'FUTURE_14D', 'FUTURE_14D_TEST', 'TODAY_REVENUE', 'TODAY_REVENUE', 'TODAY_REVENUE',
+    'TODAY_REVENUE_TEST', 'TODAY_REVENUE_TEST',
+  ])
+  assert.equal(ledger.every(row => row.hotelId === hotelId && row.cutoffAt === (
+    row.deliveryType.startsWith('FUTURE_14D') ? roomstate.observedAt : report.observedAt
+  )), true)
   assert.deepEqual(JSON.parse(await readFile(snapshotFile, 'utf8')), initialSnapshots)
 })

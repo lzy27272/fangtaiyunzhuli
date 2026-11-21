@@ -5,6 +5,7 @@ import { normalizeManualReplayRequest } from '../../../tools/uat/wecom-manual-re
 import {
   createZhuzhe016WeComPayloads,
   selectZhuzhe016WeComScheduledCandidate,
+  zhuzhe016WeComForecastSnapshot,
   zhuzhe016WeComSnapshot,
 } from '../../../tools/uat/zhuzhe-016-wecom-brief.mjs'
 
@@ -186,4 +187,26 @@ test('only the first attempt per hotel and Beijing clock hour is eligible across
     scope.hotelId + ':2026-11-21:2026-11-21T19:FUTURE_14D_V1',
     scope.hotelId + ':2026-11-21:2026-11-21T17:HOURLY_UAT_V1',
   ]) }))
+})
+
+test('a verified forecast uses an independent :08 slot and fails closed on a roomstate error', () => {
+  const fixture = data()
+  fixture.roomstate.forecast = Array.from({ length: 15 }, (_, offset) => ({
+    stayDate: new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10),
+    bookedRooms: 8,
+    sellableRooms: 0,
+  }))
+  const snapshot = zhuzhe016WeComForecastSnapshot(fixture, hotel, now)
+  const todayCandidate = selection()
+  const options = {
+    snapshot, messageKeySuffix: 'FUTURE_14D_V1', sendMinute: 8,
+    deliveredMessageKeys: new Set([todayCandidate.messageKey]),
+  }
+  assert.match(selection(options).messageKey, /:FUTURE_14D_V1$/u)
+  assert.equal(selection({ ...options, now: new Date('2026-11-21T11:07:59.000Z') }), null)
+  fixture.liveKpi = null
+  assert.equal(zhuzhe016WeComSnapshot(fixture, hotel, now), null)
+  assert.equal(zhuzhe016WeComForecastSnapshot(fixture, hotel, now).collectionRunId, snapshot.collectionRunId)
+  fixture.failures = { roomstate: { at: fixture.roomstate.observedAt } }
+  assert.equal(zhuzhe016WeComForecastSnapshot(fixture, hotel, now), null)
 })

@@ -127,7 +127,7 @@ export function DataAccessOverviewPanel({
   }, [state?.otaSources])
 
   const monitor = state?.monitor
-  const latestBrief = state?.briefs[0] ?? null
+  const latestBrief = state?.briefs.find((brief) => brief.templateCode !== 'FUTURE_14D') ?? null
   const dataFormed = Boolean(monitor?.collectionRunId)
   const completeSources = monitor?.sources.filter(
     (source) => source.completeness === 'COMPLETE',

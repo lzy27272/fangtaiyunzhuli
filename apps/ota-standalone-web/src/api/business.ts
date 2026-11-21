@@ -820,6 +820,7 @@ export interface RoomTypeConfigurationView {
 
 export interface BriefView {
   briefId: string
+  templateCode?: 'TODAY_REVENUE' | 'FUTURE_14D'
   businessDate: string
   cutoffAt: string
   revisionNo: number

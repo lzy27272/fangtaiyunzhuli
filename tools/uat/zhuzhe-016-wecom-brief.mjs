@@ -66,6 +66,33 @@ const collectionRunIdFor = snapshot => {
   return chunks.join('-')
 }
 
+export const zhuzhe016WeComForecastSnapshot = (status, hotel, now = new Date()) => {
+  if (status?.state !== 'SHADOW_ONLY'
+    || !isPilot(hotel, status.vendorHotelCode)
+    || !sameStore(status, { ...hotel, vendorHotelCode: status.vendorHotelCode })
+    || !(now instanceof Date) || !Number.isFinite(now.getTime())) return null
+
+  const roomstate = status.roomstate
+  const { dateKey } = shanghaiScheduleParts(now)
+  if (!sameStore(roomstate, status)
+    || roomstate.state !== 'SHADOW_ROOMSTATE_ONLY'
+    || roomstate.reportDate !== dateKey
+    || !Array.isArray(roomstate.forecast) || roomstate.forecast.length !== 15) return null
+  const pmsChangedAtMs = hotel.pmsChangedAt == null ? 0 : Date.parse(hotel.pmsChangedAt)
+  const observedAtMs = freshAt(roomstate, now.getTime(), pmsChangedAtMs)
+  if (!Number.isFinite(observedAtMs)
+    || hasCurrentFailure(status.failures?.roomstate, observedAtMs)) return null
+
+  const snapshot = {
+    source: SOURCE, sourceSystem: hotel.pmsSystemCode,
+    tenantId: hotel.tenantId, hotelId: hotel.hotelId, hotelCode: hotel.hotelCode,
+    vendorHotelCode: status.vendorHotelCode,
+    businessDate: roomstate.reportDate, observedAt: roomstate.observedAt,
+    futureRoomstate: { physicalRooms: roomstate.physicalRooms, rows: roomstate.forecast },
+  }
+  return { ...snapshot, collectionRunId: collectionRunIdFor(snapshot) }
+}
+
 export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date()) => {
   if (status?.state !== 'SHADOW_ONLY'
     || !isPilot(hotel, status.vendorHotelCode)
@@ -119,12 +146,14 @@ export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date()) => {
       }
     : null
 
+  const futureSnapshot = zhuzhe016WeComForecastSnapshot(status, hotel, now)
   const snapshot = {
     source: SOURCE, sourceSystem: hotel.pmsSystemCode,
     tenantId: hotel.tenantId, hotelId: hotel.hotelId, hotelCode: hotel.hotelCode,
     vendorHotelCode: status.vendorHotelCode,
     businessDate: report.businessDate, observedAt: report.observedAt,
     metrics, roomstate: inventory,
+    ...(futureSnapshot ? { futureSnapshot } : {}),
   }
   return { ...snapshot, collectionRunId: collectionRunIdFor(snapshot) }
 }
@@ -177,7 +206,7 @@ export const createZhuzhe016WeComPayloads = ({ hotel, snapshot, messagePrefix })
       '旺季待配置/目标待配置｜组合｜待核验',
       `价格｜ADR ¥${metrics.avgDailyRate}，目标对比待配置`,
       '时速｜待核验｜分房型库存｜待核验',
-      'P1｜待核验｜未来14天房态｜待核验',
+      `P1｜待核验｜未来14天房态｜${snapshot.futureSnapshot ? '见远期房态简报' : '待核验'}`,
     ],
     dailyOrders: ['渠道订单｜待核验｜入住订单｜待核验'],
     hourlyOrders: ['小时订单｜新增待核验｜取消待核验'],
@@ -187,10 +216,11 @@ export const createZhuzhe016WeComPayloads = ({ hotel, snapshot, messagePrefix })
 
 export const selectZhuzhe016WeComScheduledCandidate = ({
   hotel, snapshot, now, config, processStartedAt, deliveredMessageKeys,
+  sendMinute = 6, messageKeySuffix = HOURLY_SUFFIX,
 }) => {
   if (!isPilotSnapshot(snapshot, hotel) || config?.webhookConfigured !== true
     || !(now instanceof Date) || !Number.isFinite(now.getTime())
-    || !isBriefDeliveryTimeForConfig(now, 6, config)) return null
+    || !isBriefDeliveryTimeForConfig(now, sendMinute, config)) return null
 
   const observedAtMs = isoMs(snapshot.observedAt)
   const processStartedAtMs = new Date(processStartedAt ?? Number.NaN).getTime()
@@ -205,14 +235,14 @@ export const selectZhuzhe016WeComScheduledCandidate = ({
   if (snapshotHour !== shanghaiScheduleParts(now).hourKey) return null
   const messageKey = hourlyDeliveryMessageKey({
     hotelId: hotel.hotelId, businessDate: snapshot.businessDate, snapshotHour,
-    messageKeySuffix: HOURLY_SUFFIX,
+    messageKeySuffix,
   })
   if (!messageKey) return null
 
   for (const key of deliveredMessageKeys ?? []) {
     const [hotelId, , hour, suffix, ...rest] = String(key).split(':')
     if (rest.length === 0 && hotelId === hotel.hotelId && hour === snapshotHour
-      && suffix === HOURLY_SUFFIX) return null
+      && suffix === messageKeySuffix) return null
   }
   return { snapshot, snapshotHour, messageKey }
 }

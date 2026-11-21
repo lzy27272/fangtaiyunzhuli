@@ -213,6 +213,7 @@ export function HistoryPage({
   }, [hotelId, tenantId])
 
   const latestBrief = [...briefs]
+    .filter((brief) => !zhuzheBroadcast || brief.templateCode !== 'FUTURE_14D')
     .sort((left, right) => left.cutoffAt.localeCompare(right.cutoffAt))
     .at(-1) ?? null
   const latestCompleteBrief = latestBrief
@@ -278,7 +279,8 @@ export function HistoryPage({
     if (!context || !canConfigure || !weComConfig?.endpointSha256
       || (zhuzheBroadcast && !latestCompleteBrief)) return
     const confirmation = zhuzheBroadcast
-      ? '将使用最新核验的住哲经营数据，向当前门店企微群发送一条带“测试消息”标识的简报。是否继续？'
+      ? '将使用最新核验的住哲经营数据，向当前门店企微群发送带“测试消息”标识的当日简报。'
+        + '有已核验的远期房态时会一并发送。是否继续？'
       : '将向当前门店企微群发送带“测试消息”标识的非全员提醒模板。'
         + '售罄预警等 @所有人 模板不会从此入口发送。是否继续？'
     if (!window.confirm(confirmation)) return
@@ -294,10 +296,12 @@ export function HistoryPage({
         (delivery) => delivery.deliveryStatus === 'DELIVERED',
       ).length
       const skipped = result.skippedTemplates
-        .map((item) =>
-          item.reasonCode === 'NO_CURRENT_RISK'
-            ? `${templateLabel(item.templateCode)}（当前无真实风险）`
-            : `${templateLabel(item.templateCode)}（本次未采集到所需数据）`)
+        .map((item) => {
+          const reason = zhuzheBroadcast && item.templateCode === 'FUTURE_14D'
+            ? '暂无通过时效校验的房态'
+            : item.reasonCode === 'NO_CURRENT_RISK' ? '当前无真实风险' : '本次未采集到所需数据'
+          return `${templateLabel(item.templateCode)}（${reason}）`
+        })
         .join('、')
       const failed = result.failedTemplates
         .map((item) =>
@@ -312,7 +316,8 @@ export function HistoryPage({
       const deliveryDetails = `${failed ? `；生成或发送失败：${failed}` : ''}`
         + `${rejected ? `；未送达：${rejected}` : ''}`
       if (zhuzheBroadcast) {
-        setNotice(`住哲测试简报送达 ${deliveredCount}/${result.requestedTemplateCount}${deliveryDetails}。`)
+        setNotice(`住哲测试简报送达 ${deliveredCount}/${result.requestedTemplateCount}${deliveryDetails}`
+          + `${skipped ? `；已跳过${skipped}` : ''}。`)
       } else if (result.collectionRun) {
         setNotice(
           `已重新采集 ${result.collectionRun.successfulSourceCount}/`
@@ -419,7 +424,9 @@ export function HistoryPage({
     ) return
     const confirmed = window.confirm(
       `将按${zhuzheBroadcast ? '最新核验的住哲数据' : '最新完整数据'}（截止${formatBusinessTime(latestCompleteBrief.cutoffAt)}）`
-      + '补发正式播报到企业微信群。请确认群内尚未收到同一播报，是否继续？',
+      + '补发正式播报到企业微信群。'
+      + (zhuzheBroadcast ? '有已核验的远期房态时会一并发送。' : '')
+      + '请确认群内尚未收到同一播报，是否继续？',
     )
     if (!confirmed) return
 
@@ -702,8 +709,8 @@ export function HistoryPage({
             </div>
             <p className="form-note">
               {zhuzheBroadcast ? latestCompleteBrief
-                ? '测试使用最新核验的住哲经营数据，发送一条带测试标识的简报。'
-                : '采集到通过时效校验的住哲数据后，可在此发送测试简报。' : <>
+                ? '测试发送带测试标识的当日经营简报。远期房态通过核验后也会发送。'
+                : '采集到通过时效校验的住哲当日经营数据后，可在此发送测试简报。' : <>
                 测试消息带有醒目标识且不提醒全员；售罄预警、经营综合简报等
                 @所有人 模板不会由此按钮发送。
               </>}
@@ -823,20 +830,23 @@ export function HistoryPage({
                   key={`${brief.briefId}:${brief.revisionNo}:${brief.simulationRunId}`}
                 >
                   <summary>
-                    <span>{brief.businessDate} · 截止 {formatBusinessTime(brief.cutoffAt)}</span>
+                    <span>{zhuzheBroadcast
+                      ? `${brief.templateCode === 'FUTURE_14D' ? '当日+未来14天房态' : '当日经营简报'} · `
+                      : ''}{brief.businessDate} · 截止 {formatBusinessTime(brief.cutoffAt)}</span>
                     <b>{businessCodeLabel(brief.deliveryStatus, '尚未发送')}</b>
                   </summary>
                   <pre>{brief.content}</pre>
                   <small>
-                    {zhuzheBroadcast ? '住哲实时经营数据 · 已核验' : <>
+                    {zhuzheBroadcast ? (brief.templateCode === 'FUTURE_14D' ? '住哲远期房态 · 已核验' : '住哲实时经营数据 · 已核验') : <>
                       第 {brief.revisionNo} 版 · {businessCodeLabel(brief.completenessCode, '完整度待确认')} ·
                       {brief.simulationMode ? ' 测试数据' : ' 正式数据'}
                     </>}
                   </small>
                 </details>
               ))}
-              {briefs.length === 0 ? <div className="state-panel">
-                {zhuzheBroadcast ? '暂无通过时效校验的住哲简报。请采集后刷新记录。' : '尚无小时简报。'}
+              {briefs.length === 0 || (zhuzheBroadcast && !latestCompleteBrief) ? <div className="state-panel">
+                {zhuzheBroadcast ? (briefs.length > 0 ? '暂无通过时效校验的当日经营简报。请采集后刷新记录。'
+                  : '暂无通过时效校验的住哲简报。请采集后刷新记录。') : '尚无小时简报。'}
                 {zhuzheBroadcast && canConfigure && onOpenOverview ? (
                   <button className="text-link" type="button" onClick={onOpenOverview}>前往门店概览</button>
                 ) : null}

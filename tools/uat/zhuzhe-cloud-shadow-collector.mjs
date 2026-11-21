@@ -12,6 +12,8 @@ const PMS_ORIGIN = 'https://pmsplus.zhuzher.com'
 const PMS_URL = 'https://pmsplus.zhuzher.com/roomstate/forward'
 const FUTURE_ROOMSTATE_URL = 'https://bapi.zktsoft.com/pms-gateway/roomState/diagram/queryLaterRoomStateDetail'
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+const FUTURE_ROOMSTATE_INVALID = 'ZHUZHE_FUTURE_ROOMSTATE_INVALID'
+const FORECAST_DAYS = 15
 
 const canonicalDate = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return null
@@ -59,14 +61,14 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
     || !Array.isArray(root?.data)
     || root.data.length < 2
     || root.data.length > 200) {
-    throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
+    throw new Error(FUTURE_ROOMSTATE_INVALID)
   }
-  const invalid = () => { throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID') }
-  const metric = (row, type) => {
+  const invalid = () => { throw new Error(FUTURE_ROOMSTATE_INVALID) }
+  const metric = (row, type, stayDate = reportDate) => {
     if (!Array.isArray(row?.items)) invalid()
     const groups = row.items.filter(item => item?.type === type)
     if (groups.length !== 1 || !Array.isArray(groups[0]?.items)) invalid()
-    const dates = groups[0].items.filter(item => item?.date === reportDate)
+    const dates = groups[0].items.filter(item => item?.date === stayDate)
     const value = dates[0]?.value
     if (dates.length !== 1 || typeof value !== 'string'
       || !/^(?:0|[1-9][0-9]{0,4})$/u.test(value)) invalid()
@@ -82,14 +84,15 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
   let occupiedRooms = 0
   const seen = new Set()
   const roomTypes = []
-  for (const row of root.data.slice(0, -1)) {
+  const roomRows = root.data.slice(0, -1)
+  for (const row of roomRows) {
     const code = row?.roomTypeCode
     const count = row?.roomCount
     if (typeof code !== 'string' || code.length < 1 || code.length > 80
       || code.trim() !== code || /[\u0000-\u001f\u007f-\u009f]/u.test(code)
       || seen.has(code) || !Number.isSafeInteger(count) || count < 1
       || count > 10000 || !Array.isArray(row?.items) || row.items.length === 0) {
-      throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
+      throw new Error(FUTURE_ROOMSTATE_INVALID)
     }
     seen.add(code)
     const sellable = metric(row, 'roomAvailCount')
@@ -104,9 +107,9 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
     || totalRow.roomCount !== physicalRooms
     || metric(totalRow, 'roomAvailCount') !== sellableRooms
     || metric(totalRow, 'orderCount') !== occupiedRooms) {
-    throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
+    throw new Error(FUTURE_ROOMSTATE_INVALID)
   }
-  return {
+  const summary = {
     hotelId: hotel.hotelId,
     tenantId: hotel.tenantId,
     vendorHotelCode,
@@ -118,6 +121,30 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
     roomTypes,
     state: 'SHADOW_ROOMSTATE_ONLY',
   }
+
+  const startMs = Date.parse(reportDate + 'T00:00:00Z')
+  const dates = Array.from({ length: FORECAST_DAYS }, (_, offset) =>
+    new Date(startMs + offset * 86_400_000).toISOString().slice(0, 10))
+  const finalDate = dates.at(-1)
+  if (!canonicalDate(finalDate) || requestBody.endDate < finalDate) return summary
+
+  // Preserve a verified single day if the response lacks a complete window.
+  try {
+    summary.forecast = dates.map(stayDate => {
+      let sellableRooms = 0
+      let bookedRooms = 0
+      for (const row of roomRows) {
+        sellableRooms += metric(row, 'roomAvailCount', stayDate)
+        bookedRooms += metric(row, 'orderCount', stayDate)
+      }
+      if (sellableRooms !== metric(totalRow, 'roomAvailCount', stayDate)
+        || bookedRooms !== metric(totalRow, 'orderCount', stayDate)) invalid()
+      return { stayDate, sellableRooms, bookedRooms }
+    })
+  } catch (error) {
+    if (error?.message !== FUTURE_ROOMSTATE_INVALID) throw error
+  }
+  return summary
 }
 
 const privateProfileDirectory = path => {

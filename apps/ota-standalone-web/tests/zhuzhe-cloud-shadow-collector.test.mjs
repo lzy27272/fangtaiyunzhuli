@@ -122,6 +122,65 @@ test('future roomstate shadow summary omits all room and guest detail', () => {
   assert.doesNotMatch(JSON.stringify(unicodeSummary), /房型\/豪华/u)
 })
 
+const completeForecastFixture = () => {
+  const data = structuredClone(root.data)
+  const days = Array.from({ length: 15 }, (_, offset) =>
+    new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10))
+  const dailyCountsByRoom = [
+    offset => [offset % 2, offset % 3],
+    offset => [0, offset % 2],
+    offset => [offset % 2, offset % 3 + offset % 2],
+  ]
+  for (const [rowIndex, room] of data.entries()) {
+    for (const [metricIndex, group] of room.items.entries()) {
+      group.items = days.map((date, offset) => ({
+        date,
+        value: String(dailyCountsByRoom[rowIndex](offset)[metricIndex]),
+        guestName: 'PRIVATE_GUEST_NAME',
+      })).reverse()
+    }
+  }
+  return {
+    root: { code: '200', data },
+    requestBody: { ...requestBody, endDate: '2026-12-05' },
+    hotel, vendorHotelCode, reportDate,
+  }
+}
+
+test('validates and orders all 15 official date totals without retaining guest or room rows', () => {
+  const summary = summarizeZhuzheFutureRoomstate(completeForecastFixture())
+  assert.equal(summary.forecast.length, 15)
+  assert.deepEqual(summary.forecast[0], { stayDate: '2026-11-21', sellableRooms: 0, bookedRooms: 0 })
+  assert.deepEqual(summary.forecast[1], { stayDate: '2026-11-22', sellableRooms: 1, bookedRooms: 2 })
+  assert.deepEqual(summary.forecast.at(-1), { stayDate: '2026-12-05', sellableRooms: 0, bookedRooms: 2 })
+  assert.deepEqual(summary.forecast.map(day => day.stayDate),
+    Array.from({ length: 15 }, (_, offset) => new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10)))
+  assert.doesNotMatch(JSON.stringify(summary.forecast), /PRIVATE_GUEST_NAME|roomType|guestName/u)
+})
+
+test('keeps verified same-day totals when later dates are missing, duplicated, or inconsistent', () => {
+  const changes = [
+    fixture => { fixture.requestBody.endDate = '2026-12-04' },
+    fixture => { fixture.root.data[0].items[0].items.shift() },
+    fixture => { fixture.root.data[0].items[0].items[0].date = '2026-12-5' },
+    fixture => { fixture.root.data[0].items[0].items.unshift(fixture.root.data[0].items[0].items[0]) },
+    fixture => { fixture.root.data[0].items[1].items[0].value = '-1' },
+    fixture => { fixture.root.data.at(-1).items[1].items[0].value = '3' },
+    fixture => { fixture.root.data.at(-1).items[0].items[0].value = '1' },
+  ]
+  for (const change of changes) {
+    const fixture = completeForecastFixture()
+    change(fixture)
+    const summary = summarizeZhuzheFutureRoomstate(fixture)
+    assert.equal(summary.forecast, undefined)
+    assert.equal(summary.sellableRooms, 0)
+    assert.equal(summary.occupiedRooms, 0)
+  }
+
+  const badToday = completeForecastFixture()
+  badToday.root.data[0].items[0].items.pop()
+  assert.throws(() => summarizeZhuzheFutureRoomstate(badToday), /ZHUZHE_FUTURE_ROOMSTATE_INVALID/u)
+})
 const fakeBrowser = ({
   entryUrl = 'https://pmsplus.zhuzher.com/hotelShift',
   hotelVisible = true,

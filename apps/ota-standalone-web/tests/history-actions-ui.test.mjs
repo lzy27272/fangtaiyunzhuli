@@ -26,7 +26,7 @@ function findControl(tree, type, matches) {
   return undefined
 }
 
-async function loadPage({ zhuzheBroadcast = false, brief, canConfigure = true } = {}) {
+async function loadPage({ zhuzheBroadcast = false, brief, futureBrief, canConfigure = true } = {}) {
   const states = []
   const refs = []
   const effects = []
@@ -70,7 +70,7 @@ async function loadPage({ zhuzheBroadcast = false, brief, canConfigure = true } 
       formatBusinessTime: (value) => value,
     }
     if (id === '../api/business') return {
-      loadBriefs: async () => brief ? [brief] : [],
+      loadBriefs: async () => [brief, futureBrief].filter(Boolean),
       loadIncidents: async () => [],
       loadOutboxPreview: async () => [{
         messageKey: 'fixture-message', messageType: 'TODAY_REVENUE',
@@ -179,4 +179,35 @@ test('016 viewer can see the verified preview without delivery controls', async 
   assert.equal(button(tree, '发送住哲测试简报').disabled, true)
   assert.equal(button(tree, '补发最新住哲简报'), undefined)
   assert.match(renderToStaticMarkup(tree), /预计房费 4220 元/u)
+})
+
+const verifiedZhuzheFutureBrief = {
+  ...verifiedZhuzheBrief,
+  briefId: 'zhuzhe-future-sample', simulationRunId: 'zhuzhe-future-sample',
+  templateCode: 'FUTURE_14D', cutoffAt: '2026-11-21T08:39:00Z',
+  content: '日期｜预订/可售',
+}
+
+test('016 forecast-only preview stays visible without enabling today send controls', async () => {
+  const page = await loadPage({ zhuzheBroadcast: true, futureBrief: verifiedZhuzheFutureBrief })
+  const tree = page.render()
+  const html = renderToStaticMarkup(tree)
+  assert.match(html, /当日\+未来14天房态/u)
+  assert.match(html, /日期｜预订\/可售/u)
+  assert.match(html, /暂无通过时效校验的当日经营简报/u)
+  assert.equal(button(tree, '发送住哲测试简报').disabled, true)
+  assert.equal(button(tree, '补发最新住哲简报').disabled, true)
+})
+
+test('016 replay stays pinned to the today brief when the forecast is newer', async () => {
+  const page = await loadPage({ zhuzheBroadcast: true, brief: verifiedZhuzheBrief, futureBrief: verifiedZhuzheFutureBrief })
+  const tree = page.render()
+  const html = renderToStaticMarkup(tree)
+  assert.match(html, /当日经营简报/u)
+  assert.match(html, /当日\+未来14天房态/u)
+  const replay = button(tree, '补发最新住哲简报')
+  assert.equal(replay.disabled, false)
+  replay.onClick()
+  assert.equal(page.replayCalls[0]?.runId, verifiedZhuzheBrief.simulationRunId)
+  assert.match(page.confirmations[0], /有已核验的远期房态时会一并发送/u)
 })

@@ -109,6 +109,22 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
         reportDate: day(item.reportDate),
         roomTypeCount, physicalRooms, sellableRooms, occupiedRooms,
       }
+      if (item.forecast !== undefined) {
+        if (!Array.isArray(item.forecast) || item.forecast.length !== 15) fail()
+        const start = Date.parse(`${result.roomstate.reportDate}T00:00:00Z`)
+        const forecast = Array.from(item.forecast, (entry, offset) => {
+          const stayDate = day(entry?.stayDate)
+          if (Date.parse(`${stayDate}T00:00:00Z`) !== start + offset * 86_400_000) fail()
+          return {
+            stayDate,
+            sellableRooms: integer(entry.sellableRooms),
+            bookedRooms: integer(entry.bookedRooms),
+          }
+        })
+        if (forecast[0].sellableRooms !== sellableRooms
+          || forecast[0].bookedRooms !== occupiedRooms) fail()
+        result.roomstate.forecast = forecast
+      }
     } else if (section === 'orders') {
       assertScope(item)
       if (item.state !== 'SHADOW_READ_ONLY' || item.persisted !== false

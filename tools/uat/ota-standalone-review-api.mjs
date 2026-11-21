@@ -37,8 +37,10 @@ import {
 import {
   createZhuzhe016WeComPayloads,
   selectZhuzhe016WeComScheduledCandidate,
+  zhuzhe016WeComForecastSnapshot,
   zhuzhe016WeComSnapshot,
 } from './zhuzhe-016-wecom-brief.mjs'
+import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_PILOTS, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
@@ -1534,6 +1536,9 @@ const zhuzhe016BroadcastSnapshotFor = (hotel, now = new Date()) =>
     hotel,
     now,
   )
+
+const zhuzhe016ForecastSnapshotFor = (hotel, now = new Date()) =>
+  zhuzhe016WeComForecastSnapshot(loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, hotel, now), hotel, now)
 
 const normalizeZhuzhePortalUrl = (value) => {
   if (
@@ -7011,7 +7016,9 @@ const deliverWeComSnapshot = async ({
 }) => {
   assertCurrentPmsSnapshot(hotelId, snapshot)
   if (selectedHotel(hotelId).pmsChangedAt
-    && ['FUTURE_14D', 'FUTURE_14D_TEST'].includes(deliveryType)) {
+    && ['FUTURE_14D', 'FUTURE_14D_TEST'].includes(deliveryType)
+    && !(isZhuzhe016ShadowScope(selectedHotel(hotelId))
+      && payloadFactory === createZhuzhe016FutureWeComPayloads)) {
     const businessDateMs = Date.parse(`${snapshot?.businessDate}T00:00:00Z`)
     const hasFutureInventory = Array.isArray(snapshot?.futureDaily) && snapshot.futureDaily.some(row => {
       const stayDate = row?.stayDate
@@ -11308,6 +11315,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
   const templates = [
     {
       templateCode: 'TODAY_REVENUE',
+      snapshot,
       messageKey: manualReplayMessageKey({
         hotelId,
         operationKey: request.operationKey,
@@ -11328,10 +11336,11 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
     },
   ]
   const skippedTemplates = []
-  if (
-    Array.isArray(snapshot.futureBookingChanges?.daily)
-    && snapshot.futureBookingChanges.daily.length > 0
-  ) {
+  const futureSnapshot = zhuzheRealtime
+    ? snapshot.futureSnapshot
+    : Array.isArray(snapshot.futureBookingChanges?.daily)
+      && snapshot.futureBookingChanges.daily.length > 0 ? snapshot : null
+  if (futureSnapshot) {
     const messageKey = manualReplayMessageKey({
       hotelId,
       operationKey: request.operationKey,
@@ -11340,13 +11349,15 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
     templates.push({
       templateCode: 'FUTURE_14D',
       messageKey,
+      snapshot: futureSnapshot,
       delivery: () => deliverWeComSnapshot({
         hotelId,
-        snapshot,
+        snapshot: futureSnapshot,
         messageKey,
         messagePrefix: MANUAL_REPLAY_MESSAGE_PREFIX,
         deliveryType: 'FUTURE_14D',
-        payloadFactory: ({ hotel: selected, snapshot: current }) =>
+        payloadFactory: zhuzheRealtime ? createZhuzhe016FutureWeComPayloads
+          : ({ hotel: selected, snapshot: current }) =>
           futureBookingPayloads({
             hotel: selected,
             snapshot: current,
@@ -11354,7 +11365,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
           }),
       }),
     })
-  } else if (!zhuzheRealtime) {
+  } else {
     skippedTemplates.push({
       templateCode: 'FUTURE_14D',
       reasonCode: 'FUTURE_BOOKING_SNAPSHOT_REQUIRED',
@@ -11389,7 +11400,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
       manualReplayDeliveryDecision({
         delivery: existingBefore.get(template.messageKey),
         hotelId,
-        snapshot,
+        snapshot: template.snapshot,
       }) === 'OPERATION_SCOPE_CONFLICT')
     if (hasOperationScopeConflict) {
       for (const template of templates) {
@@ -11411,7 +11422,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
       const decision = manualReplayDeliveryDecision({
         delivery: existing,
         hotelId,
-        snapshot,
+        snapshot: template.snapshot,
       })
       if (existing) {
         result.deliveries.push(manualReplayDeliveryView(existing))
@@ -11432,7 +11443,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
           result.failedTemplates.push({
             templateCode: template.templateCode,
             reasonCode: manualReplayFailureForDecision(
-              manualReplayDeliveryDecision({ delivery, hotelId, snapshot }),
+              manualReplayDeliveryDecision({ delivery, hotelId, snapshot: template.snapshot }),
             ),
           })
           result.overallStatus = 'PARTIAL'
@@ -12497,23 +12508,32 @@ const scheduledFutureBookingDeliveryTick = async () => {
       !config.webhookConfigured
       || !isBriefDeliveryTimeForConfig(now, 8, config)
     ) continue
-    const cycleSnapshots = briefingCycleSnapshotsForConfig(
-      liveSnapshotStore[hotel.hotelId] ?? [],
-      now,
-      config,
-    ).filter(
-      (snapshot) =>
-        Array.isArray(snapshot?.futureBookingChanges?.daily)
-        && snapshot.futureBookingChanges.daily.length > 0,
-    )
-    const candidates = selectHourlyDeliveryCandidates({
-      hotelId: hotel.hotelId,
-      snapshots: postStartupBriefingSnapshots(cycleSnapshots),
-      deliveredMessageKeys: new Set(weComDeliveriesByKey.keys()),
-      businessDayControl: businessDayControlFor(hotel.hotelId),
-      messageKeySuffix: 'FUTURE_14D_V1',
-      limit: 4,
-    })
+    const zhuzheRealtime = isZhuzhe016ShadowScope(hotel)
+    const deliveredMessageKeys = new Set(weComDeliveriesByKey.keys())
+    const candidates = zhuzheRealtime
+      ? [selectZhuzhe016WeComScheduledCandidate({
+          hotel,
+          snapshot: zhuzhe016ForecastSnapshotFor(hotel, now),
+          now,
+          config,
+          processStartedAt: schedulerStartedAt,
+          deliveredMessageKeys,
+          sendMinute: 8,
+          messageKeySuffix: 'FUTURE_14D_V1',
+        })].filter(Boolean)
+      : selectHourlyDeliveryCandidates({
+          hotelId: hotel.hotelId,
+          snapshots: postStartupBriefingSnapshots(briefingCycleSnapshotsForConfig(
+            liveSnapshotStore[hotel.hotelId] ?? [],
+            now,
+            config,
+          ).filter((snapshot) => Array.isArray(snapshot?.futureBookingChanges?.daily)
+            && snapshot.futureBookingChanges.daily.length > 0)),
+          deliveredMessageKeys,
+          businessDayControl: businessDayControlFor(hotel.hotelId),
+          messageKeySuffix: 'FUTURE_14D_V1',
+          limit: 4,
+        })
     for (const candidate of candidates) {
       const messagePrefix =
         candidate.snapshotHour === hourKey ? null : '补发远期房态'
@@ -12524,7 +12544,8 @@ const scheduledFutureBookingDeliveryTick = async () => {
           messageKey: candidate.messageKey,
           messagePrefix,
           deliveryType: 'FUTURE_14D',
-          payloadFactory: ({ hotel: selected, snapshot: current }) =>
+          payloadFactory: zhuzheRealtime ? createZhuzhe016FutureWeComPayloads
+            : ({ hotel: selected, snapshot: current }) =>
             futureBookingPayloads({
               hotel: selected,
               snapshot: current,
@@ -12756,15 +12777,15 @@ const scheduledHotSellingDeliveryWorkflowTick = async () => {
   }
 }
 
-const briefFor = (hotelId) => {
+const briefFor = (hotelId, { forecast = false } = {}) => {
   const hotel = selectedHotel(hotelId)
   const zhuzheRealtime = isZhuzhe016ShadowScope(hotel)
   const snapshot = zhuzheRealtime
-    ? zhuzhe016BroadcastSnapshotFor(hotel)
+    ? forecast ? zhuzhe016ForecastSnapshotFor(hotel) : zhuzhe016BroadcastSnapshotFor(hotel)
     : (liveSnapshotStore[hotelId] ?? []).at(-1)
   if (!snapshot) return null
   const payloads = zhuzheRealtime
-    ? createZhuzhe016WeComPayloads({ hotel, snapshot })
+    ? (forecast ? createZhuzhe016FutureWeComPayloads : createZhuzhe016WeComPayloads)({ hotel, snapshot })
     : createReportMonitorWeComPayloads(
         monitorFromSnapshot(snapshot, hotel, null, hotSellingRoomTypesFor(hotelId).roomTypeCodes),
         {
@@ -12778,12 +12799,13 @@ const briefFor = (hotelId) => {
       (item) =>
         item.hotelId === hotelId
         && item.cutoffAt === snapshot.observedAt
-        && (!zhuzheRealtime || item.deliveryType === 'TODAY_REVENUE'),
+        && (!zhuzheRealtime || item.deliveryType === (forecast ? 'FUTURE_14D' : 'TODAY_REVENUE')),
     )
     .sort((left, right) =>
       String(right.attemptedAt).localeCompare(String(left.attemptedAt)))[0]
   return {
     briefId: snapshot.collectionRunId,
+    ...(forecast ? { templateCode: 'FUTURE_14D' } : {}),
     businessDate: snapshot.businessDate,
     cutoffAt: snapshot.observedAt,
     revisionNo: 1,
@@ -15910,14 +15932,23 @@ const server = createServer(async (request, response) => {
         const deliveries = []
         const failedTemplates = []
         const suitePlan = zhuzheRealtime ? {
-          requestedTemplateCount: 1,
+          requestedTemplateCount: 2,
           templates: [{
             templateCode: 'TODAY_REVENUE',
             deliveryType: 'TODAY_REVENUE_TEST',
             messagePrefix: '测试消息',
             payloadFactory: createZhuzhe016WeComPayloads,
+          }, ...(snapshot.futureSnapshot ? [{
+            templateCode: 'FUTURE_14D',
+            deliveryType: 'FUTURE_14D_TEST',
+            messagePrefix: '测试消息',
+            payloadFactory: createZhuzhe016FutureWeComPayloads,
+            snapshot: snapshot.futureSnapshot,
+          }] : [])],
+          skippedTemplates: snapshot.futureSnapshot ? [] : [{
+            templateCode: 'FUTURE_14D',
+            reasonCode: 'FUTURE_BOOKING_SNAPSHOT_REQUIRED',
           }],
-          skippedTemplates: [],
         } : createWeComTestSuitePlan({ hotelId, snapshot })
         const deliverTemplate = async (templateCode, task) => {
           try {
@@ -15937,7 +15968,7 @@ const server = createServer(async (request, response) => {
           await deliverTemplate(template.templateCode, () =>
             deliverWeComSnapshot({
               hotelId,
-              snapshot,
+              snapshot: template.snapshot ?? snapshot,
               messageKey:
                 `${hotelId}:TEST_SUITE:${suiteId}:${template.templateCode}`,
               messagePrefix: template.messagePrefix,
@@ -15996,7 +16027,8 @@ const server = createServer(async (request, response) => {
       }
       if (request.method === 'GET' && suffix === '/briefs') {
         const brief = briefFor(hotelId)
-        json(response, 200, { data: brief ? [brief] : [] })
+        const forecast = isZhuzhe016ShadowScope(selected) ? briefFor(hotelId, { forecast: true }) : null
+        json(response, 200, { data: [brief, forecast].filter(Boolean) })
         return
       }
       if (request.method === 'GET' && suffix === '/incidents') {

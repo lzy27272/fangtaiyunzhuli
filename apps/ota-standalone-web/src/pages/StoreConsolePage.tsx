@@ -169,6 +169,7 @@ function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string;
   const failedIncident = summary.incidents.some((item) =>
     /BROADCAST|DELIVERY|WECOM|MESSAGE/i.test(item.type) && !/CLOSED|RESOLVED/i.test(item.status))
   const latestBrief = [...summary.briefs]
+    .filter((brief) => !zhuzheBroadcast || brief.templateCode !== 'FUTURE_14D')
     .sort((left, right) => right.publishedAt.localeCompare(left.publishedAt))[0]
   const deliveryStatus = zhuzheBroadcast ? latestBrief?.deliveryStatus : summary.wecom?.lastDelivery?.deliveryStatus
   const failedDelivery = ['REJECTED', 'AMBIGUOUS'].includes(deliveryStatus ?? '')
@@ -727,6 +728,7 @@ export function StoreDetailPage({
     data.otaSources,
   )
   const latestBrief = [...data.briefs]
+    .filter((brief) => !zhuzhePilot || brief.templateCode !== 'FUTURE_14D')
     .sort((left, right) => left.cutoffAt.localeCompare(right.cutoffAt))
     .at(-1)
   const latestDelivered = [...data.outbox]
