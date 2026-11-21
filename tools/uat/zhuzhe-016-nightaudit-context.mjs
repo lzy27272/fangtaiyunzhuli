@@ -1,5 +1,5 @@
 // Read only the 016 hotel's night-audit record and current business date.
-// The caller has selected hotel 8061028 and supplies its captured business response.
+// The caller has selected hotel 8061028 and supplies its verified business date.
 const HOTEL = Object.freeze({
   tenantId: '10000000-0000-4000-8000-000000000001',
   hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
@@ -26,23 +26,62 @@ const previousDay = now => {
     .toISOString().slice(0, 10)
 }
 const postBody = (request, endpoint) => {
-  if (request.url() !== endpoint || request.method() !== 'POST') fail('AUDIT_REQUEST_CONTRACT_MISMATCH')
-  const body = request.postDataJSON()
+  if (!request || typeof request.url !== 'function'
+    || typeof request.method !== 'function'
+    || typeof request.postDataJSON !== 'function') {
+    fail('AUDIT_REQUEST_CONTRACT_MISMATCH')
+  }
+  let url
+  let method
+  try { url = request.url(); method = request.method() }
+  catch { fail('AUDIT_REQUEST_CONTRACT_MISMATCH') }
+  if (url !== endpoint || method !== 'POST') fail('AUDIT_REQUEST_CONTRACT_MISMATCH')
+  let body
+  try { body = request.postDataJSON() }
+  catch { fail('AUDIT_REQUEST_CONTRACT_MISMATCH') }
   if (!body || typeof body !== 'object' || Array.isArray(body)
     || String(body.hotelCode ?? '') !== HOTEL.vendorHotelCode) {
     fail('ZHUZHE_HOTEL_SCOPE_MISMATCH')
   }
   return body
 }
-const rootOf = async response => {
-  if (response.status() !== 200) fail('AUDIT_HTTP_FAILED')
-  const bytes = await response.body()
+const rootOf = async (response, source = 'AUDIT') => {
+  if (!response || typeof response.status !== 'function'
+    || typeof response.body !== 'function') fail(`${source}_RESPONSE_INVALID`)
+  let status
+  try { status = response.status() }
+  catch { fail(`${source}_RESPONSE_INVALID`) }
+  if (status !== 200) fail(`${source}_HTTP_FAILED`)
+  let bytes
+  try { bytes = await response.body() }
+  catch { fail(`${source}_BODY_UNAVAILABLE`) }
+  if (!Buffer.isBuffer(bytes)) fail(`${source}_BODY_INVALID`)
   try {
-    if (bytes.length > MAX_BYTES) fail('AUDIT_RESPONSE_TOO_LARGE')
-    const root = JSON.parse(bytes.toString('utf8'))
-    if (String(root?.code) !== '200') fail('AUDIT_BUSINESS_ERROR')
+    if (bytes.length > MAX_BYTES) fail(`${source}_RESPONSE_TOO_LARGE`)
+    let root
+    try { root = JSON.parse(bytes.toString('utf8')) }
+    catch { fail(`${source}_JSON_INVALID`) }
+    if (String(root?.code) !== '200') fail(`${source}_BUSINESS_ERROR`)
     return root
   } finally { bytes.fill(0) }
+}
+
+// Capture only the verified business date while the response body is still
+// available. Playwright can discard the body after later page navigations.
+export const captureZhuzhe016BusinessContext = async ({ response, hotel }) => {
+  if (!hotel || Object.entries(HOTEL).some(([key, value]) => hotel[key] !== value)) {
+    fail('AUDIT_SCOPE_INVALID')
+  }
+  let request
+  try { request = response?.request?.() }
+  catch { fail('AUDIT_REQUEST_CONTRACT_MISMATCH') }
+  postBody(request, BUSINESS)
+  const root = await rootOf(response, 'AUDIT_BUSINESS_CONTEXT')
+  const businessDate = root?.data?.businessDate
+  if (!validDay(businessDate)) fail('AUDIT_BUSINESS_DATE_INVALID')
+  return {
+    state: 'ZHUZHE_BUSINESS_CONTEXT_VERIFIED', ...HOTEL, businessDate,
+  }
 }
 const auditModifiedAt = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/u.test(value)) {
@@ -127,15 +166,18 @@ export const summarizeZhuzhe016NightAudit = ({
 }
 
 export const probeZhuzhe016NightAuditInContext = async ({
-  context, page, businessResponse, hotel, now = new Date(),
+  context, page, businessContext, hotel, now = new Date(),
 }) => {
   if (!context?.request?.post || !page?.goto || !page?.waitForRequest) {
     fail('AUDIT_BROWSER_CONTEXT_REQUIRED')
   }
-  postBody(businessResponse?.request(), BUSINESS)
-  const businessRoot = await rootOf(businessResponse)
-  const businessDate = businessRoot?.data?.businessDate
-  if (!validDay(businessDate)) fail('AUDIT_BUSINESS_DATE_INVALID')
+  if (!businessContext
+    || businessContext.state !== 'ZHUZHE_BUSINESS_CONTEXT_VERIFIED'
+    || Object.entries(HOTEL).some(([key, value]) => businessContext[key] !== value)
+    || !validDay(businessContext.businessDate)) {
+    fail('AUDIT_BUSINESS_CONTEXT_INVALID')
+  }
+  const businessDate = businessContext.businessDate
   const date = previousDay(now)
   const pending = page.waitForRequest(request => request.url() === AUDIT
     && request.method() === 'POST', { timeout: 20_000 })

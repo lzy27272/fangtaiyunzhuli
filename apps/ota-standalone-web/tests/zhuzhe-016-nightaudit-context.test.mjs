@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { summarizeZhuzhe016NightAudit } from '../../../tools/uat/zhuzhe-016-nightaudit-context.mjs'
+import {
+  captureZhuzhe016BusinessContext,
+  probeZhuzhe016NightAuditInContext,
+  summarizeZhuzhe016NightAudit,
+} from '../../../tools/uat/zhuzhe-016-nightaudit-context.mjs'
 
 const hotel = {
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -19,6 +23,65 @@ const root = () => ({
 const input = () => ({
   hotel, businessDate: '2026-11-21', requestedBusinessDate: '2026-11-20',
   roots: [root()], now,
+})
+
+const businessResponse = ({ vendorHotelCode = '8061028', status = 200,
+  body = { code: 200, data: { businessDate: '2026-11-21', guestName: 'private-guest' } },
+} = {}) => ({
+  request: () => ({
+    url: () => 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get',
+    method: () => 'POST',
+    postDataJSON: () => ({ hotelCode: vendorHotelCode }),
+  }),
+  status: () => status,
+  body: async () => Buffer.from(JSON.stringify(body)),
+})
+
+test('captures only verified 016 business date before later navigation', async () => {
+  const context = await captureZhuzhe016BusinessContext({
+    response: businessResponse(), hotel,
+  })
+  assert.deepEqual(context, {
+    state: 'ZHUZHE_BUSINESS_CONTEXT_VERIFIED', ...hotel, businessDate: '2026-11-21',
+  })
+  assert.doesNotMatch(JSON.stringify(context), /private-guest/u)
+})
+
+test('business context rejects cross-store, expired and invalid responses with safe codes', async () => {
+  await assert.rejects(captureZhuzhe016BusinessContext({
+    response: businessResponse({ vendorHotelCode: 'another-store' }), hotel,
+  }), /ZHUZHE_HOTEL_SCOPE_MISMATCH/u)
+  await assert.rejects(captureZhuzhe016BusinessContext({
+    response: businessResponse({ status: 403 }), hotel,
+  }), /AUDIT_BUSINESS_CONTEXT_HTTP_FAILED/u)
+  await assert.rejects(captureZhuzhe016BusinessContext({
+    response: { ...businessResponse(), body: async () => { throw new Error('private-browser-detail') } },
+    hotel,
+  }), error => error.message === 'AUDIT_BUSINESS_CONTEXT_BODY_UNAVAILABLE')
+  await assert.rejects(captureZhuzhe016BusinessContext({
+    response: businessResponse({ body: { code: 500, data: {} } }), hotel,
+  }), /AUDIT_BUSINESS_CONTEXT_BUSINESS_ERROR/u)
+})
+
+test('night audit refuses an unverified or cross-store business context before navigation', async () => {
+  let visited = false
+  const browser = {
+    context: { request: { post: async () => { throw new Error('must-not-run') } } },
+    page: {
+      goto: async () => { visited = true },
+      waitForRequest: async () => { throw new Error('must-not-run') },
+    },
+  }
+  const verified = await captureZhuzhe016BusinessContext({
+    response: businessResponse(), hotel,
+  })
+  await assert.rejects(probeZhuzhe016NightAuditInContext({
+    ...browser, hotel, now, businessContext: { ...verified, vendorHotelCode: 'another-store' },
+  }), /AUDIT_BUSINESS_CONTEXT_INVALID/u)
+  await assert.rejects(probeZhuzhe016NightAuditInContext({
+    ...browser, hotel, now, businessContext: { businessDate: '2026-11-21' },
+  }), /AUDIT_BUSINESS_CONTEXT_INVALID/u)
+  assert.equal(visited, false)
 })
 
 test('night audit summary retains only fixed 016 proof and no source rows', () => {

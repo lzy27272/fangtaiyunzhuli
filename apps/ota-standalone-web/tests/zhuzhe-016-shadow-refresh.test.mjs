@@ -23,10 +23,20 @@ const chinaDate = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
 const today = `${chinaDate.year}-${chinaDate.month}-${chinaDate.day}`
 const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000)
   .toISOString().slice(0, 10)
-const browser = () => {
+const browser = ({ expireBodyOnNavigation = false, bodyUnavailable = false } = {}) => {
+  let navigated = false
   const businessResponse = hotelCode => ({
     url: () => 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get',
-    request: () => ({ method: () => 'POST', postDataJSON: () => ({ hotelCode }) }),
+    request: () => ({
+      url: () => 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get',
+      method: () => 'POST', postDataJSON: () => ({ hotelCode }),
+    }),
+    status: () => 200,
+    body: async () => {
+      if (bodyUnavailable) throw new Error('private-browser-detail')
+      if (expireBodyOnNavigation && navigated) throw new Error('private-browser-detail')
+      return Buffer.from(JSON.stringify({ code: 200, data: { businessDate: today } }))
+    },
   })
   const context = {
     waitForEvent: async (event, options) => {
@@ -37,10 +47,51 @@ const browser = () => {
     },
     close: async () => {},
   }
-  const page = { goto: async () => {}, context: () => context }
+  const page = { goto: async () => { navigated = true }, context: () => context }
   context.pages = () => [page]
   return context
 }
+
+test('night audit uses early verified business date after later navigations invalidate response body', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
+  try {
+    let received
+    const outcome = await refreshZhuzhe016Shadow({
+      now, statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
+      openBrowser: async () => browser({ expireBodyOnNavigation: true }),
+      recoverPms: ready,
+      roomstateProbe: async ({ page }) => { await page.goto('about:blank'); return roomstate() },
+      orderProbe: async () => orders(), reportProbe: async () => report(),
+      auditProbe: async args => { received = args; return audit() },
+    })
+    assert.equal(outcome.nightAudit, 'READ')
+    assert.equal(outcome.businessDaily, 'READ')
+    assert.deepEqual(received.businessContext, {
+      state: 'ZHUZHE_BUSINESS_CONTEXT_VERIFIED', ...scope, businessDate: today,
+    })
+    assert.equal('businessResponse' in received, false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('business response failure leaves independent sections readable and exposes only a fixed night audit code', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
+  try {
+    const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
+    const outcome = await refreshZhuzhe016Shadow({
+      now, statusPath, openBrowser: async () => browser({ bodyUnavailable: true }),
+      recoverPms: ready,
+      roomstateProbe: async () => roomstate(),
+      orderProbe: async () => orders(), reportProbe: async () => report(),
+      auditProbe: async () => { throw new Error('must-not-run') },
+    })
+    assert.deepEqual(outcome, {
+      roomstate: 'READ', orders: 'READ', businessDaily: 'READ', nightAudit: 'FAILED',
+    })
+    const saved = loadZhuzhe016ShadowStatus(statusPath, scope, new Date())
+    assert.equal(saved.failures.nightAudit.code, 'AUDIT_BUSINESS_CONTEXT_BODY_UNAVAILABLE')
+    assert.doesNotMatch(JSON.stringify(saved), /private-browser-detail/u)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 const ready = async ({ page }) => ({ state: 'PMS_READY', page })
 const roomstate = () => ({
   ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: today,

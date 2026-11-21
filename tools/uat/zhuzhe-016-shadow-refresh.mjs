@@ -17,7 +17,10 @@ import {
   zhuzhe016ProbeWindow,
 } from './probe-zhuzhe016-order-counts.mjs'
 import { probeZhuzhe016FinalFact } from './zhuzhe-016-business-daily-probe.mjs'
-import { probeZhuzhe016NightAuditInContext } from './zhuzhe-016-nightaudit-context.mjs'
+import {
+  captureZhuzhe016BusinessContext,
+  probeZhuzhe016NightAuditInContext,
+} from './zhuzhe-016-nightaudit-context.mjs'
 import { validateZhuzhe016NightAuditGate } from './zhuzhe-016-night-audit-gate.mjs'
 import {
   loadZhuzhe016ShadowStatus,
@@ -140,7 +143,8 @@ export const refreshZhuzhe016Shadow = async ({
   }
   let context
   let page
-  let businessResponse = null
+  let businessContext = null
+  let businessContextError = null
   try {
     context = await openBrowser(chromium)
     page = context.pages()[0] ?? await context.newPage()
@@ -166,12 +170,19 @@ export const refreshZhuzhe016Shadow = async ({
     }
     let remainingTimeout
     try {
-      businessResponse = await Promise.race([
+      const businessResponse = await Promise.race([
         pendingBusiness.catch(() => null),
         new Promise(resolve => {
           remainingTimeout = setTimeout(() => resolve(null), 15_000)
         }),
       ])
+      if (businessResponse) {
+        try {
+          businessContext = await captureZhuzhe016BusinessContext({
+            response: businessResponse, hotel: HOTEL,
+          })
+        } catch (error) { businessContextError = error }
+      }
     } finally { clearTimeout(remainingTimeout) }
   } catch (error) {
     await context?.close().catch(() => {})
@@ -213,8 +224,10 @@ export const refreshZhuzhe016Shadow = async ({
       catch (error) { persist(section, null, error) }
     }
     try {
-      if (!businessResponse) throw new Error('ZHUZHE_BUSINESS_CONTEXT_MISSING')
-      const audit = await auditProbe({ context, page, businessResponse, hotel: HOTEL, now })
+      if (!businessContext) {
+        throw businessContextError ?? new Error('ZHUZHE_BUSINESS_CONTEXT_MISSING')
+      }
+      const audit = await auditProbe({ context, page, businessContext, hotel: HOTEL, now })
       persist('nightAudit', audit)
       if (currentReport) {
         try { persist('businessDaily', confirmReport({ candidate: currentReport, audit })) }
