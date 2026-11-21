@@ -57,8 +57,24 @@ const todayInChina = (now = new Date()) => {
     .map(part => [part.type, part.value]))
   return `${fields.year}-${fields.month}-${fields.day}`
 }
-const safeError = error => SAFE_ERROR.test(String(error?.message ?? ''))
-  ? error.message : 'ZHUZHE_SHADOW_REFRESH_FAILED'
+export const zhuzhe016RefreshErrorCode = error => {
+  const message = String(error?.message ?? '')
+  if (SAFE_ERROR.test(message)) return message
+  if (/XAUTHORITY|X server|X11|display/iu.test(message)) {
+    return 'ZHUZHE_BROWSER_DISPLAY_FAILED'
+  }
+  if (/sandbox|namespace|zygote|setuid/iu.test(message)) {
+    return 'ZHUZHE_BROWSER_SANDBOX_FAILED'
+  }
+  if (/EACCES|EPERM|permission denied/iu.test(message)) {
+    return 'ZHUZHE_BROWSER_PERMISSION_FAILED'
+  }
+  if (/browser.*launch|executable|ENOENT/iu.test(message)) {
+    return 'ZHUZHE_BROWSER_LAUNCH_FAILED'
+  }
+  return 'ZHUZHE_SHADOW_REFRESH_FAILED'
+}
+const safeError = zhuzhe016RefreshErrorCode
 const initialStatus = now => ({
   schemaVersion: 1,
   tenantId: HOTEL.tenantId, hotelId: HOTEL.hotelId,
@@ -215,6 +231,19 @@ const openBrowser = async chromium => {
     || !/^:[0-9]{1,3}$/u.test(process.env.DISPLAY)) {
     throw new Error('ZHUZHE_DISPLAY_REQUIRED')
   }
+  const xauthority = process.env.XAUTHORITY
+  if (typeof xauthority !== 'string'
+    || !/^\/(?:tmp|var\/tmp)\/xvfb-run\.[^/\u0000\r\n]+\/Xauthority$/u.test(xauthority)) {
+    throw new Error('ZHUZHE_XAUTHORITY_REQUIRED')
+  }
+  try {
+    const authFile = lstatSync(xauthority)
+    if (!authFile.isFile() || authFile.isSymbolicLink()
+      || typeof process.getuid !== 'function' || authFile.uid !== process.getuid()
+      || (authFile.mode & 0o077) !== 0) {
+      throw new Error('ZHUZHE_XAUTHORITY_UNSAFE')
+    }
+  } catch { throw new Error('ZHUZHE_XAUTHORITY_UNSAFE') }
   return chromium.launchPersistentContext(PROFILE_PATH, {
     executablePath: '/usr/bin/google-chrome', headless: false,
     chromiumSandbox: true, acceptDownloads: false,
@@ -223,6 +252,7 @@ const openBrowser = async chromium => {
     env: {
       PATH: '/usr/bin:/bin', HOME: '/var/lib/sifangguan-ota',
       LANG: 'C.UTF-8', DISPLAY: process.env.DISPLAY,
+      XAUTHORITY: xauthority,
     },
     args: [
       '--disable-dev-shm-usage', '--disable-background-networking',

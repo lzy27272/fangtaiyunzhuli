@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import {
   refreshZhuzhe016Shadow,
+  zhuzhe016RefreshErrorCode,
   zhuzhe016RefreshExitCode,
 } from '../../../tools/uat/zhuzhe-016-shadow-refresh.mjs'
 import { loadZhuzhe016ShadowStatus } from '../../../tools/uat/zhuzhe-016-shadow-status.mjs'
@@ -14,7 +15,14 @@ const scope = {
   hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
   hotelCode: '016', vendorHotelCode: '8061028',
 }
-const now = new Date('2026-11-21T08:00:00.000Z')
+const now = new Date()
+const chinaDate = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+}).formatToParts(now).filter(part => part.type !== 'literal')
+  .map(part => [part.type, part.value]))
+const today = `${chinaDate.year}-${chinaDate.month}-${chinaDate.day}`
+const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000)
+  .toISOString().slice(0, 10)
 const browser = () => {
   const businessResponse = hotelCode => ({
     url: () => 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get',
@@ -35,30 +43,31 @@ const browser = () => {
 }
 const ready = async ({ page }) => ({ state: 'PMS_READY', page })
 const roomstate = () => ({
-  ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: '2026-11-21',
+  ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: today,
   roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,
 })
 const orders = () => ({
   state: 'SHADOW_ORDER_COUNTS_ONLY', tenantId: scope.tenantId, hotelId: scope.hotelId,
-  bookingDateCounts: [{ date: '2026-11-20', count: 8 }],
-  checkinDateStatusQualifiedCounts: [{ date: '2026-11-20', count: 5 }],
+  bookingDateCounts: [{ date: yesterday, count: 8 }],
+  checkinDateStatusQualifiedCounts: [{ date: yesterday, count: 5 }],
   schema: { checkinDateMeaning: 'UNVERIFIED', refundAndTerminationExclusion: 'UNVERIFIED' },
 })
 const report = () => ({
   ...scope, state: 'SHADOW_REPORT_CANDIDATE',
   source: 'ZHUZHE_BUSINESS_DAILY', finality: 'UNVERIFIED',
   observedAt: new Date().toISOString(),
-  occupancyRateUnit: 'PERCENT', businessDate: '2026-11-20',
+  occupancyRateUnit: 'PERCENT', businessDate: yesterday,
   metrics: { roomNights: '18', occupancyRate: '43.9', totalRevenue: '4000.00',
     roomRevenue: '2800.00', avgDailyRate: '155.56', revpar: '68.29' },
 })
 const audit = () => ({
   ...scope, state: 'SHADOW_NIGHT_AUDIT_READ_ONLY', scopeVerified: true,
   paginationVerified: true, observedAt: new Date().toISOString(),
-  businessDate: '2026-11-20', requestedBusinessDate: '2026-11-20',
-  currentBusinessDate: '2026-11-21', currentBusinessDateAdvanced: true,
+  businessDate: yesterday, requestedBusinessDate: yesterday,
+  currentBusinessDate: today, currentBusinessDateAdvanced: true,
   recordCount: 1, stateCounts: { completed: 1, failed: 0, inProgress: 0, unknown: 0 },
-  uniqueCompletedRecord: true, completedAuditModifiedAt: '2026-11-20T16:00:00.000Z',
+  uniqueCompletedRecord: true,
+  completedAuditModifiedAt: `${yesterday}T00:00:00.000Z`,
   completedAuditModifiedAtFormat: 'LOCAL_SHANGHAI',
 })
 
@@ -71,6 +80,21 @@ test('service exits nonzero when all four probes fail, but allows partial succes
   }), 0)
 })
 
+test('browser startup errors become fixed codes without exposing diagnostic text', () => {
+  assert.equal(zhuzhe016RefreshErrorCode(new Error(
+    'BrowserType.launchPersistentContext: Missing X server or DISPLAY',
+  )), 'ZHUZHE_BROWSER_DISPLAY_FAILED')
+  assert.equal(zhuzhe016RefreshErrorCode(new Error(
+    'No usable sandbox! See https://example.invalid/details',
+  )), 'ZHUZHE_BROWSER_SANDBOX_FAILED')
+  assert.equal(zhuzhe016RefreshErrorCode(new Error(
+    'EACCES: permission denied',
+  )), 'ZHUZHE_BROWSER_PERMISSION_FAILED')
+  assert.equal(zhuzhe016RefreshErrorCode(new Error(
+    'BrowserType.launchPersistentContext: browser launch failed',
+  )), 'ZHUZHE_BROWSER_LAUNCH_FAILED')
+})
+
 test('shadow service can decrypt configured credentials without passing the key to Chrome', () => {
   const service = readFileSync(new URL(
     '../../../infra/ota-standalone-server/systemd/sifangguan-zhuzhe016-shadow.service',
@@ -81,6 +105,8 @@ test('shadow service can decrypt configured credentials without passing the key 
   ), 'utf8')
   assert.match(service, /^EnvironmentFile=\/etc\/sifangguan-ota\/runtime\.env$/mu)
   assert.match(runner, /env:\s*\{\s*PATH: '[^']+', HOME: '[^']+',\s*LANG: '[^']+', DISPLAY: process\.env\.DISPLAY/u)
+  assert.match(runner, /XAUTHORITY: xauthority/u)
+  assert.match(runner, /ZHUZHE_XAUTHORITY_REQUIRED/u)
   assert.doesNotMatch(runner, /env:\s*\{\s*\.\.\.process\.env/u)
 })
 
