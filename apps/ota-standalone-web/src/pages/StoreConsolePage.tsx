@@ -168,10 +168,10 @@ function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string;
   const zhuzheBroadcast = isZhuzhePilotStore(summary.hotel)
   const failedIncident = summary.incidents.some((item) =>
     /BROADCAST|DELIVERY|WECOM|MESSAGE/i.test(item.type) && !/CLOSED|RESOLVED/i.test(item.status))
-  const failedDelivery = ['REJECTED', 'AMBIGUOUS']
-    .includes(summary.wecom?.lastDelivery?.deliveryStatus ?? '')
   const latestBrief = [...summary.briefs]
     .sort((left, right) => right.publishedAt.localeCompare(left.publishedAt))[0]
+  const deliveryStatus = zhuzheBroadcast ? latestBrief?.deliveryStatus : summary.wecom?.lastDelivery?.deliveryStatus
+  const failedDelivery = ['REJECTED', 'AMBIGUOUS'].includes(deliveryStatus ?? '')
   const briefReady = latestBrief?.completenessCode === 'COMPLETE'
     && (!zhuzheBroadcast || !latestBrief.simulationMode)
   const monitorReady = zhuzheBroadcast ? briefReady : summary.monitor?.completeness === 'COMPLETE'
@@ -185,7 +185,7 @@ function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string;
     }
   }
   if (zhuzheBroadcast && summary.wecom?.enabled && !briefReady) {
-    return { tone: 'warning', label: '住哲数据待更新', tab: 'overview' }
+    return { tone: 'warning', label: '住哲数据待更新', tab: 'broadcast' }
   }
 
   if ((failedIncident || failedDelivery) && !monitorReady) {
@@ -197,7 +197,6 @@ function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string;
   if (failedIncident || failedDelivery) {
     return { tone: 'error', label: '播报异常', tab: 'broadcast' }
   }
-  const deliveryStatus = zhuzheBroadcast ? latestBrief?.deliveryStatus : summary.wecom?.lastDelivery?.deliveryStatus
   if (deliveryStatus === 'DELIVERED') {
     return { tone: 'ok', label: '正常', tab: 'broadcast' }
   }
@@ -246,7 +245,7 @@ function directTarget(summary: HotelSummary): {
   }
   const broadcast = broadcastDiagnosis(summary)
   if (broadcast.label === '住哲数据待更新') {
-    return { tab: broadcast.tab, label: '检查住哲采集' }
+    return { tab: 'overview', label: '检查住哲采集' }
   }
   if (broadcast.label === '上游数据待处理') {
     return {
@@ -731,7 +730,8 @@ export function StoreDetailPage({
     .sort((left, right) => left.cutoffAt.localeCompare(right.cutoffAt))
     .at(-1)
   const latestDelivered = [...data.outbox]
-    .filter((message) => message.deliveryStatus === 'DELIVERED')
+    .filter((message) => message.deliveryStatus === 'DELIVERED'
+      && (!zhuzhePilot || message.messageType === 'TODAY_REVENUE'))
     .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
     .at(-1)
   const trustedDeviceCollection = data.trustedDeviceStatus?.eligible
@@ -894,7 +894,7 @@ export function StoreDetailPage({
               </div>
             </section>
             <section className="content-panel">
-              <div className="section-heading small"><div><h2>播报状态</h2><p>最新数据与企业微信送达分别记录</p></div><button className="text-link" onClick={() => setTab(broadcast.tab === 'overview' ? 'broadcast' : broadcast.tab)} type="button">{broadcast.tab === 'collection' ? '检查上游数据' : canConfigure ? '设置播报' : '查看记录'}</button></div>
+              <div className="section-heading small"><div><h2>播报状态</h2><p>最新数据与企业微信送达分别记录</p></div><button className="text-link" onClick={() => setTab(broadcast.tab)} type="button">{broadcast.tab === 'collection' ? '检查上游数据' : canConfigure ? '设置播报' : '查看记录'}</button></div>
               <div className="broadcast-summary"><Status tone={broadcast.tone}>{broadcast.label}</Status><dl><div><dt>最新数据时间</dt><dd>{formatTime(lastCollectionAt)}</dd></div><div><dt>最新简报状态</dt><dd>{businessCodeLabel(latestBrief?.deliveryStatus, '尚未生成')}</dd></div><div><dt>最近企微送达</dt><dd>{formatTime(latestDelivered?.createdAt)}</dd></div></dl></div>
             </section>
           </div>

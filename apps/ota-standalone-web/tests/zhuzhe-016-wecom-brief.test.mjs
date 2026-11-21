@@ -185,4 +185,3 @@ test('only the first attempt per hotel and Beijing clock hour is eligible across
     scope.hotelId + ':2026-11-21:2026-11-21T17:HOURLY_UAT_V1',
   ]) }))
 })
-

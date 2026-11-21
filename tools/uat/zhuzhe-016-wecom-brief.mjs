@@ -191,4 +191,3 @@ export const selectZhuzhe016WeComScheduledCandidate = ({
   }
   return { snapshot, snapshotHour, messageKey }
 }
-

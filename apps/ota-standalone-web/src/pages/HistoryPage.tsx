@@ -701,7 +701,9 @@ export function HistoryPage({
               </button>
             </div>
             <p className="form-note">
-              {zhuzheBroadcast ? '测试使用最新核验的住哲经营数据，发送一条带测试标识的简报。' : <>
+              {zhuzheBroadcast ? latestCompleteBrief
+                ? '测试使用最新核验的住哲经营数据，发送一条带测试标识的简报。'
+                : '采集到通过时效校验的住哲数据后，可在此发送测试简报。' : <>
                 测试消息带有醒目标识且不提醒全员；售罄预警、经营综合简报等
                 @所有人 模板不会由此按钮发送。
               </>}
@@ -826,8 +828,10 @@ export function HistoryPage({
                   </summary>
                   <pre>{brief.content}</pre>
                   <small>
-                    第 {brief.revisionNo} 版 · {businessCodeLabel(brief.completenessCode, '完整度待确认')} ·
-                    {brief.simulationMode ? ' 测试数据' : ' 正式数据'}
+                    {zhuzheBroadcast ? '住哲实时经营数据 · 已核验' : <>
+                      第 {brief.revisionNo} 版 · {businessCodeLabel(brief.completenessCode, '完整度待确认')} ·
+                      {brief.simulationMode ? ' 测试数据' : ' 正式数据'}
+                    </>}
                   </small>
                 </details>
               ))}
