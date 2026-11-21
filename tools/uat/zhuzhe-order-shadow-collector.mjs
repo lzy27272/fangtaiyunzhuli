@@ -1,4 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises'
+import { enterZhuzhe016Pms } from './zhuzhe-cloud-shadow-collector.mjs'
 
 const PILOT = Object.freeze({
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -246,22 +247,24 @@ export const probeZhuzhe016Orders = async ({
   const page = await context.newPage()
   let listener
   let timer
-  const reference = new Promise((resolve, reject) => {
-    listener = request => {
-      if (request.url() === ORDER_API && request.method() === 'POST') {
-        clearTimeout(timer)
-        page.off('request', listener)
-        resolve(request)
-      }
-    }
-    page.on('request', listener)
-    timer = setTimeout(() => {
-      page.off('request', listener)
-      reject(new Error('ZHUZHE_ORDER_UI_REQUEST_NOT_SEEN'))
-    }, 15_000)
-  })
-  void reference.catch(() => {})
   try {
+    const entryState = await enterZhuzhe016Pms(page, vendorHotelCode)
+    if (entryState !== 'PMS_READY') return { state: entryState }
+    const reference = new Promise((resolve, reject) => {
+      listener = request => {
+        if (request.url() === ORDER_API && request.method() === 'POST') {
+          clearTimeout(timer)
+          page.off('request', listener)
+          resolve(request)
+        }
+      }
+      page.on('request', listener)
+      timer = setTimeout(() => {
+        page.off('request', listener)
+        reject(new Error('ZHUZHE_ORDER_UI_REQUEST_NOT_SEEN'))
+      }, 15_000)
+    })
+    void reference.catch(() => {})
     await page.goto(ORDER_PAGE, { waitUntil: 'domcontentloaded', timeout: 30_000 })
     const current = new URL(page.url())
     if (current.origin !== 'https://pmsplus.zhuzher.com'
