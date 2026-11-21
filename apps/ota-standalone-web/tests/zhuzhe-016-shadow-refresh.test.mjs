@@ -3,7 +3,10 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { refreshZhuzhe016Shadow } from '../../../tools/uat/zhuzhe-016-shadow-refresh.mjs'
+import {
+  refreshZhuzhe016Shadow,
+  zhuzhe016RefreshExitCode,
+} from '../../../tools/uat/zhuzhe-016-shadow-refresh.mjs'
 import { loadZhuzhe016ShadowStatus } from '../../../tools/uat/zhuzhe-016-shadow-status.mjs'
 
 const scope = {
@@ -41,6 +44,15 @@ const audit = () => ({
   recordCount: 1, stateCounts: { completed: 1, failed: 0, inProgress: 0, unknown: 0 },
   uniqueCompletedRecord: true, completedAuditModifiedAt: '2026-11-20T16:00:00.000Z',
   completedAuditModifiedAtFormat: 'LOCAL_SHANGHAI',
+})
+
+test('service exits nonzero when all four probes fail, but allows partial success', () => {
+  assert.equal(zhuzhe016RefreshExitCode({
+    roomstate: 'FAILED', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
+  }), 1)
+  assert.equal(zhuzhe016RefreshExitCode({
+    roomstate: 'READ', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
+  }), 0)
 })
 
 test('first failed login writes four scoped failure states without inventing zeros', async () => {

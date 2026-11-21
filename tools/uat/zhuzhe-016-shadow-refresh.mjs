@@ -41,6 +41,8 @@ const PROFILE_PATH = zhuzhe016ProfilePath({
 })
 const SAFE_ERROR = /^[A-Z][A-Z0-9_]{2,63}$/u
 const SECTIONS = ['roomstate', 'orders', 'businessDaily', 'nightAudit']
+export const zhuzhe016RefreshExitCode = summary =>
+  SECTIONS.every(section => summary?.[section] === 'FAILED') ? 1 : 0
 const EXPECTED_STATE = {
   roomstate: 'SHADOW_ROOMSTATE_ONLY',
   orders: 'SHADOW_READ_ONLY',
@@ -214,6 +216,7 @@ if (process.argv[1]?.endsWith('/zhuzhe-016-shadow-refresh.mjs')) {
     const { chromium } = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright')
     const summary = await refreshZhuzhe016Shadow({ chromium, openBrowser })
     process.stdout.write(`${JSON.stringify({ event: 'ZHUZHE_SHADOW_REFRESH', ...summary })}\n`)
+    process.exitCode = zhuzhe016RefreshExitCode(summary)
   } catch (error) {
     process.stderr.write(`${safeError(error)}\n`)
     process.exitCode = 1
