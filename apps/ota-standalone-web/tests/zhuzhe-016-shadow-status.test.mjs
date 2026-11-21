@@ -84,6 +84,70 @@ test('preserves only a consecutive 15-day inventory aggregate with a matching fi
   assert.throws(() => normalizeZhuzhe016ShadowStatus(input, now), /ZHUZHE_SHADOW_STATUS_INVALID/u)
 })
 
+const historySample = (observedAt, length = 15) => ({
+  reportDate: new Date(Date.parse(observedAt) + 8 * 60 * 60_000).toISOString().slice(0, 10),
+  observedAt,
+  bookedRooms: Array.from({ length }, (_, offset) => offset),
+})
+
+test('preserves the optional extra forecast days and only validated nightly ADR', () => {
+  const input = candidate()
+  const prices = ['0', '123.45', 'vendor-format', '123.45', '-1', 90]
+  input.roomstate.forecast = Array.from({ length: 17 }, (_, offset) => ({
+    stayDate: new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10),
+    sellableRooms: 14, bookedRooms: offset === 3 ? 0 : 27, adr: prices[offset],
+  }))
+  const forecast = normalizeZhuzhe016ShadowStatus(input, now).roomstate.forecast
+  assert.equal(forecast.length, 17)
+  assert.equal(forecast.at(-1).stayDate, '2026-12-07')
+  assert.deepEqual(forecast.slice(0, 6).map(row => row.adr),
+    ['0', '123.45', undefined, undefined, undefined, undefined])
+  input.roomstate.forecast.push(input.roomstate.forecast.at(-1))
+  assert.throws(() => normalizeZhuzhe016ShadowStatus(input, now), /ZHUZHE_SHADOW_STATUS_INVALID/u)
+})
+
+test('retains latest scheduled and non-scheduled observations per hour, expiring samples after 72h', () => {
+  const input = candidate()
+  input.forecastHistory = [
+    historySample('2026-11-18T07:59:00.000Z'),
+    historySample('2026-11-18T08:00:00.000Z'),
+    historySample('2026-11-20T16:01:00.000Z'),
+    historySample('2026-11-20T16:04:00.000Z', 16),
+    historySample('2026-11-20T16:07:00.000Z'),
+    { ...historySample('2026-11-20T16:43:00.000Z', 17), orderNo: 'do-not-store' },
+    historySample('2026-11-21T07:00:00.000Z'),
+  ]
+  const normalized = normalizeZhuzhe016ShadowStatus(input, now)
+  assert.deepEqual(normalized.forecastHistory.map(sample => sample.observedAt), [
+    '2026-11-18T08:00:00.000Z',
+    '2026-11-20T16:04:00.000Z',
+    '2026-11-20T16:43:00.000Z',
+    '2026-11-21T07:00:00.000Z',
+  ])
+  assert.equal(normalized.forecastHistory[1].reportDate, '2026-11-21')
+  assert.equal(normalized.forecastHistory[2].bookedRooms.length, 17)
+  assert.equal(normalized.forecastHistory[2].bookedRooms[0], 0)
+  assert.doesNotMatch(JSON.stringify(normalized.forecastHistory), /orderNo|do-not-store/u)
+})
+
+test('rejects duplicate, unordered, future or invalid forecast history entries', () => {
+  const input = candidate()
+  const first = historySample('2026-11-21T05:01:00.000Z')
+  const last = historySample('2026-11-21T07:00:00.000Z')
+  const cases = [
+    [last, first],
+    [first, first],
+    [historySample('2026-11-21T08:01:00.000Z')],
+    [{ ...first, reportDate: '2026-11-22' }],
+    [{ ...first, bookedRooms: first.bookedRooms.slice(1) }],
+    [{ ...first, bookedRooms: first.bookedRooms.map(value => value === 2 ? -1 : value) }],
+    Array.from({ length: 145 }, () => first),
+  ]
+  for (const forecastHistory of cases) {
+    assert.throws(() => normalizeZhuzhe016ShadowStatus({ ...input, forecastHistory }, now),
+      /ZHUZHE_SHADOW_STATUS_INVALID/u)
+  }
+})
 test('validates live metrics and preserves the verified PMS business day across midnight', () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-'))
   try {

@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto'
-import { isBriefDeliveryTimeForConfig, shanghaiScheduleParts } from './report-schedule.mjs'
+import {
+  briefingCycleStartForConfig,
+  isBriefDeliveryTimeForConfig,
+  pmsCollectionSlotFor,
+  shanghaiScheduleParts,
+} from './report-schedule.mjs'
 import { hourlyDeliveryMessageKey } from './wecom/src/hourly-delivery-candidates.mjs'
 import { createTodayRevenueWeComPayload } from './wecom/src/report-monitor-brief.mjs'
 import { assertZhuzhe016Pilot } from './zhuzhe-cloud-shadow-collector.mjs'
@@ -7,6 +12,8 @@ import { assertZhuzhe016Pilot } from './zhuzhe-cloud-shadow-collector.mjs'
 const SOURCE = 'ZHUZHE_016_REALTIME'
 const HOURLY_SUFFIX = 'HOURLY_UAT_V1'
 const MAX_AGE_MS = 3 * 60 * 60_000
+const MAX_HOURLY_BASELINE_AGE_MS = 135 * 60_000
+const DAY_MS = 86_400_000
 const METRIC_KEYS = ['estimatedRoomRevenue', 'estimatedRoomNights', 'avgDailyRate', 'occupancyRate', 'revpar']
 
 const isPilot = (hotel, vendorHotelCode) => {
@@ -66,7 +73,44 @@ const collectionRunIdFor = snapshot => {
   return chunks.join('-')
 }
 
-export const zhuzhe016WeComForecastSnapshot = (status, hotel, now = new Date()) => {
+const forecastChanges = (roomstate, history, pmsChangedAtMs, config) => {
+  const observed = new Date(roomstate.observedAt)
+  const observedMs = observed.getTime()
+  const cycleStartMs = Date.parse(briefingCycleStartForConfig(observed, config))
+  const previousDay = new Date(Date.parse(`${roomstate.reportDate}T00:00:00Z`) - DAY_MS)
+    .toISOString().slice(0, 10)
+  const prior = [...(history ?? [])].reverse().filter(entry => {
+    const seenMs = isoMs(entry.observedAt)
+    return seenMs >= pmsChangedAtMs && seenMs < observedMs
+  })
+  const hourly = prior.find(entry => observedMs - Date.parse(entry.observedAt) <= MAX_HOURLY_BASELINE_AGE_MS
+    && pmsCollectionSlotFor(new Date(entry.observedAt)) !== null)
+  const cumulative = prior.find(entry => Date.parse(entry.observedAt) < cycleStartMs
+    && pmsCollectionSlotFor(new Date(entry.observedAt)) !== null)
+  const yesterday = prior.find(entry => entry.reportDate === previousDay)
+  const difference = (row, baseline) => {
+    if (!baseline) return null
+    const offset = (Date.parse(`${row.stayDate}T00:00:00Z`) - Date.parse(`${baseline.reportDate}T00:00:00Z`))
+      / DAY_MS
+    const booked = baseline.bookedRooms[offset]
+    return Number.isSafeInteger(booked) ? row.bookedRooms - booked : null
+  }
+  return {
+    baselines: {
+      hourlyBaselineAt: hourly?.observedAt ?? null,
+      cumulativeBaselineAt: cumulative?.observedAt ?? null,
+      previousDayEndAt: yesterday?.observedAt ?? null,
+    },
+    rows: roomstate.forecast.slice(0, 15).map(row => ({
+      ...row,
+      hourlyNetRoomNights: difference(row, hourly),
+      cumulativeNetRoomNights: difference(row, cumulative),
+      previousDayNetRoomNights: difference(row, yesterday),
+    })),
+  }
+}
+
+export const zhuzhe016WeComForecastSnapshot = (status, hotel, now = new Date(), config = {}) => {
   if (status?.state !== 'SHADOW_ONLY'
     || !isPilot(hotel, status.vendorHotelCode)
     || !sameStore(status, { ...hotel, vendorHotelCode: status.vendorHotelCode })
@@ -77,7 +121,8 @@ export const zhuzhe016WeComForecastSnapshot = (status, hotel, now = new Date()) 
   if (!sameStore(roomstate, status)
     || roomstate.state !== 'SHADOW_ROOMSTATE_ONLY'
     || roomstate.reportDate !== dateKey
-    || !Array.isArray(roomstate.forecast) || roomstate.forecast.length !== 15) return null
+    || !Array.isArray(roomstate.forecast)
+    || roomstate.forecast.length < 15 || roomstate.forecast.length > 17) return null
   const pmsChangedAtMs = hotel.pmsChangedAt == null ? 0 : Date.parse(hotel.pmsChangedAt)
   const observedAtMs = freshAt(roomstate, now.getTime(), pmsChangedAtMs)
   if (!Number.isFinite(observedAtMs)
@@ -88,12 +133,15 @@ export const zhuzhe016WeComForecastSnapshot = (status, hotel, now = new Date()) 
     tenantId: hotel.tenantId, hotelId: hotel.hotelId, hotelCode: hotel.hotelCode,
     vendorHotelCode: status.vendorHotelCode,
     businessDate: roomstate.reportDate, observedAt: roomstate.observedAt,
-    futureRoomstate: { physicalRooms: roomstate.physicalRooms, rows: roomstate.forecast },
+    futureRoomstate: {
+      physicalRooms: roomstate.physicalRooms,
+      ...forecastChanges(roomstate, status.forecastHistory, pmsChangedAtMs, config),
+    },
   }
   return { ...snapshot, collectionRunId: collectionRunIdFor(snapshot) }
 }
 
-export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date()) => {
+export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date(), config = {}) => {
   if (status?.state !== 'SHADOW_ONLY'
     || !isPilot(hotel, status.vendorHotelCode)
     || !sameStore(status, { ...hotel, vendorHotelCode: status.vendorHotelCode })
@@ -146,7 +194,7 @@ export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date()) => {
       }
     : null
 
-  const futureSnapshot = zhuzhe016WeComForecastSnapshot(status, hotel, now)
+  const futureSnapshot = zhuzhe016WeComForecastSnapshot(status, hotel, now, config)
   const snapshot = {
     source: SOURCE, sourceSystem: hotel.pmsSystemCode,
     tenantId: hotel.tenantId, hotelId: hotel.hotelId, hotelCode: hotel.hotelCode,

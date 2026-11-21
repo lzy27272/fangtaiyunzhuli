@@ -52,6 +52,63 @@ test('016 forecast omits occupancy calculations without safe physical capacity',
   assert.doesNotMatch(content, /实体 0 间/u)
 })
 
+test('016 forecast renders verified ADR and signed same-stay changes with Beijing baseline times', () => {
+  const current = snapshot()
+  current.futureRoomstate.baselines = {
+    hourlyBaselineAt: '2026-12-28T09:01:00.000Z',
+    cumulativeBaselineAt: '2026-12-27T16:00:00.000Z',
+    previousDayEndAt: '2026-12-27T15:59:00.000Z',
+  }
+  Object.assign(current.futureRoomstate.rows[0], { adr: '325.00', hourlyNetRoomNights: 0 })
+  Object.assign(current.futureRoomstate.rows[4], {
+    adr: '196.50', hourlyNetRoomNights: 2, cumulativeNetRoomNights: -3, previousDayNetRoomNights: 0,
+  })
+  Object.assign(current.futureRoomstate.rows[5], {
+    adr: '0.00', hourlyNetRoomNights: null, cumulativeNetRoomNights: '0', previousDayNetRoomNights: null,
+  })
+  const [{ text: { content } }] = createZhuzhe016FutureWeComPayloads({ hotel, snapshot: current })
+  assert.match(content, /^上时 2026-12-28 17:01｜累起 2026-12-28 00:00｜昨末 2026-12-27 23:59$/mu)
+  assert.match(content, /^12-28｜0\/20｜0\.0%｜—｜0｜—｜—$/mu)
+  assert.match(content, /^01-01｜4\/16｜9\.8%｜¥196\.50｜\+2｜-3｜0$/mu)
+  assert.match(content, /^01-02｜5\/15｜12\.2%｜¥0\.00｜—｜—｜—$/mu)
+  assert.match(content, /时\/累\/昨为同一入住日的预订间数净变化/u)
+})
+
+test('016 forecast leaves absent or unverified times and their changes unavailable', () => {
+  const current = snapshot()
+  current.futureRoomstate.baselines = {
+    hourlyBaselineAt: current.observedAt,
+    cumulativeBaselineAt: '2026-12-27T16:00:00Z',
+    previousDayEndAt: null,
+  }
+  Object.assign(current.futureRoomstate.rows[2], {
+    adr: '007.20', hourlyNetRoomNights: 4, cumulativeNetRoomNights: 0, previousDayNetRoomNights: -1,
+  })
+  const [{ text: { content } }] = createZhuzhe016FutureWeComPayloads({ hotel, snapshot: current })
+  assert.match(content, /^上时 待建立｜累起 待建立｜昨末 待建立$/mu)
+  assert.match(content, /^12-30｜2\/18｜4\.9%｜—｜—｜—｜—$/mu)
+})
+
+test('016 forecast worst-length verified input fits one 1900-byte message', () => {
+  const current = snapshot()
+  current.futureRoomstate.physicalRooms = 1
+  current.futureRoomstate.baselines = {
+    hourlyBaselineAt: '2026-12-28T09:01:00.000Z',
+    cumulativeBaselineAt: '2026-12-27T16:00:00.000Z',
+    previousDayEndAt: '2026-12-27T15:59:00.000Z',
+  }
+  for (const row of current.futureRoomstate.rows) Object.assign(row, {
+    bookedRooms: 100_000, sellableRooms: 100_000, adr: '999999999.9999',
+    hourlyNetRoomNights: 100_000, cumulativeNetRoomNights: -100_000, previousDayNetRoomNights: 100_000,
+  })
+  const payloads = createZhuzhe016FutureWeComPayloads({
+    hotel: { ...hotel, hotelName: '住'.repeat(41) }, snapshot: current, messagePrefix: '带测试标识长名称',
+  })
+  assert.equal(payloads.length, 1)
+  assert.match(payloads[0].text.content, /¥999999999\.9999｜\+100000｜-100000｜\+100000/u)
+  assert.ok(Buffer.byteLength(payloads[0].text.content, 'utf8') <= 1900)
+})
+
 test('016 forecast rejects incomplete, mismatched, or invalid forecast data', () => {
   for (const change of [
     current => { current.futureRoomstate.rows.pop() },

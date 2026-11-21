@@ -1535,10 +1535,16 @@ const zhuzhe016BroadcastSnapshotFor = (hotel, now = new Date()) =>
     loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, hotel, now),
     hotel,
     now,
+    storedWeComConfig(weComConfigsByHotel.get(hotel.hotelId)),
   )
 
 const zhuzhe016ForecastSnapshotFor = (hotel, now = new Date()) =>
-  zhuzhe016WeComForecastSnapshot(loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, hotel, now), hotel, now)
+  zhuzhe016WeComForecastSnapshot(
+    loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, hotel, now),
+    hotel,
+    now,
+    storedWeComConfig(weComConfigsByHotel.get(hotel.hotelId)),
+  )
 
 const normalizeZhuzhePortalUrl = (value) => {
   if (
@@ -15430,9 +15436,10 @@ const server = createServer(async (request, response) => {
           json(response, 404, { code: 'ZHUZHE_SHADOW_NOT_AVAILABLE' })
           return
         }
+        const { forecastHistory, ...status } = loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, selected)
         json(response, 200, {
           data: {
-            ...loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, selected),
+            ...status,
             request: loadZhuzhe016ShadowRequest(zhuzhe016ShadowRequestFilePaths),
           },
         })

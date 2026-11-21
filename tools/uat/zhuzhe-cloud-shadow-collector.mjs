@@ -14,6 +14,7 @@ const FUTURE_ROOMSTATE_URL = 'https://bapi.zktsoft.com/pms-gateway/roomState/dia
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const FUTURE_ROOMSTATE_INVALID = 'ZHUZHE_FUTURE_ROOMSTATE_INVALID'
 const FORECAST_DAYS = 15
+const BASELINE_COVERAGE_DAYS = 17
 
 const canonicalDate = value => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return null
@@ -64,17 +65,26 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
     throw new Error(FUTURE_ROOMSTATE_INVALID)
   }
   const invalid = () => { throw new Error(FUTURE_ROOMSTATE_INVALID) }
-  const metric = (row, type, stayDate = reportDate) => {
-    if (!Array.isArray(row?.items)) invalid()
+  const metricValue = (row, type, stayDate) => {
+    if (!Array.isArray(row?.items)) return null
     const groups = row.items.filter(item => item?.type === type)
-    if (groups.length !== 1 || !Array.isArray(groups[0]?.items)) invalid()
+    if (groups.length !== 1 || !Array.isArray(groups[0]?.items)) return null
     const dates = groups[0].items.filter(item => item?.date === stayDate)
-    const value = dates[0]?.value
-    if (dates.length !== 1 || typeof value !== 'string'
+    return dates.length === 1 ? dates[0]?.value : null
+  }
+  const metric = (row, type, stayDate = reportDate) => {
+    const value = metricValue(row, type, stayDate)
+    if (typeof value !== 'string'
       || !/^(?:0|[1-9][0-9]{0,4})$/u.test(value)) invalid()
     const parsed = Number(value)
     if (parsed > 10000) invalid()
     return parsed
+  }
+  const roomRate = (row, stayDate) => {
+    const value = metricValue(row, 'avgDailyRate', stayDate)
+    return typeof value === 'string' && /^(?:0|[1-9]\d{0,6})(?:\.\d{1,2})?$/u.test(value)
+      ? { value, cents: Math.round(Number(value) * 100) }
+      : null
   }
   const totalRow = root.data.at(-1)
   if (totalRow?.roomTypeCode !== null || totalRow?.roomTypeName !== '合计'
@@ -123,27 +133,44 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
   }
 
   const startMs = Date.parse(reportDate + 'T00:00:00Z')
-  const dates = Array.from({ length: FORECAST_DAYS }, (_, offset) =>
+  const dates = Array.from({ length: BASELINE_COVERAGE_DAYS }, (_, offset) =>
     new Date(startMs + offset * 86_400_000).toISOString().slice(0, 10))
-  const finalDate = dates.at(-1)
+  const finalDate = dates[FORECAST_DAYS - 1]
   if (!canonicalDate(finalDate) || requestBody.endDate < finalDate) return summary
 
   // Preserve a verified single day if the response lacks a complete window.
-  try {
-    summary.forecast = dates.map(stayDate => {
+  const forecast = []
+  for (const stayDate of dates) {
+    if (!canonicalDate(stayDate) || stayDate > requestBody.endDate) break
+    try {
       let sellableRooms = 0
       let bookedRooms = 0
+      let weightedRateCents = 0
+      let rateCoverageComplete = true
       for (const row of roomRows) {
         sellableRooms += metric(row, 'roomAvailCount', stayDate)
-        bookedRooms += metric(row, 'orderCount', stayDate)
+        const booked = metric(row, 'orderCount', stayDate)
+        bookedRooms += booked
+        if (booked > 0) {
+          const rate = roomRate(row, stayDate)
+          if (rate) weightedRateCents += rate.cents * booked
+          else rateCoverageComplete = false
+        }
       }
       if (sellableRooms !== metric(totalRow, 'roomAvailCount', stayDate)
         || bookedRooms !== metric(totalRow, 'orderCount', stayDate)) invalid()
-      return { stayDate, sellableRooms, bookedRooms }
-    })
-  } catch (error) {
-    if (error?.message !== FUTURE_ROOMSTATE_INVALID) throw error
+      const rate = roomRate(totalRow, stayDate)
+      // Room-type averages and the published total can be rounded independently.
+      const adr = bookedRooms > 0 && rateCoverageComplete && rate
+        && Math.abs(rate.cents - weightedRateCents / bookedRooms) <= 1.5
+        ? rate.value : undefined
+      forecast.push({ stayDate, sellableRooms, bookedRooms, ...(adr !== undefined ? { adr } : {}) })
+    } catch (error) {
+      if (error?.message !== FUTURE_ROOMSTATE_INVALID) throw error
+      break
+    }
   }
+  if (forecast.length >= FORECAST_DAYS) summary.forecast = forecast
   return summary
 }
 

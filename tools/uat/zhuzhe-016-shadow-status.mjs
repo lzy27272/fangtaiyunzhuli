@@ -9,6 +9,12 @@ const SCOPE = Object.freeze({
   vendorHotelCode: '8061028',
 })
 const SECTIONS = ['liveKpi', 'roomstate', 'orders', 'businessDaily', 'nightAudit']
+const DECIMAL = /^(?:0|[1-9]\d{0,8})(?:\.\d{1,4})?$/u
+const FORECAST_MIN_DAYS = 15
+const FORECAST_MAX_DAYS = 17
+const FORECAST_HISTORY_MAX_AGE_MS = 72 * 60 * 60_000
+const FORECAST_HISTORY_MAX_ENTRIES = 144
+const STATUS_FILE_MAX_BYTES = 128 * 1024
 const DAILY_METRIC_KEYS = [
   'roomNights', 'occupancyRate', 'totalRevenue',
   'roomRevenue', 'avgDailyRate', 'revpar',
@@ -32,7 +38,7 @@ const normalizeMetrics = (source, keys) => {
   for (const key of keys) {
     const value = source?.[key]
     if (typeof value !== 'string'
-      || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,4})?$/u.test(value)) fail()
+      || !DECIMAL.test(value)) fail()
     metrics[key] = value
   }
   return metrics
@@ -44,11 +50,12 @@ const observedAt = (value, now) => {
     || parsed.getTime() > now.getTime() + 5 * 60_000) fail()
   return value
 }
+const shanghaiDate = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+})
 const todayInChina = now => {
-  const fields = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
-    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(now).filter(part => part.type !== 'literal')
-    .map(part => [part.type, part.value]))
+  const fields = Object.fromEntries(shanghaiDate.formatToParts(now)
+    .filter(part => part.type !== 'literal').map(part => [part.type, part.value]))
   return `${fields.year}-${fields.month}-${fields.day}`
 }
 const assertScope = (value, requireVendorCode = true) => {
@@ -57,6 +64,60 @@ const assertScope = (value, requireVendorCode = true) => {
     || (requireVendorCode && value.vendorHotelCode !== SCOPE.vendorHotelCode)) fail()
 }
 
+const hasForecastWindow = value => Array.isArray(value)
+  && value.length >= FORECAST_MIN_DAYS && value.length <= FORECAST_MAX_DAYS
+
+const compactForecastHistory = (history, now) => {
+  const oldest = now.getTime() - FORECAST_HISTORY_MAX_AGE_MS
+  const hours = new Map()
+  for (const entry of history) {
+    if (Date.parse(entry.observedAt) < oldest) continue
+    // UTC and Beijing clock hours have the same minute boundaries.
+    const hour = entry.observedAt.slice(0, 13)
+    const retained = hours.get(hour) ?? {}
+    retained.latest = entry
+    if (Number(entry.observedAt.slice(14, 16)) <= 5) retained.scheduled = entry
+    hours.set(hour, retained)
+  }
+  return [...hours.values()]
+    .flatMap(({ scheduled, latest }) => scheduled && scheduled !== latest ? [scheduled, latest] : [latest])
+    .slice(-FORECAST_HISTORY_MAX_ENTRIES)
+}
+
+const normalizeForecastHistory = (input, roomstate, now) => {
+  if (!Array.isArray(input) || input.length > FORECAST_HISTORY_MAX_ENTRIES || !roomstate) fail()
+  let previous = ''
+  const history = Array.from(input, sample => {
+    const at = observedAt(sample?.observedAt, now)
+    const timestamp = new Date(at)
+    const reportDate = day(sample?.reportDate)
+    if (at <= previous || at > roomstate.observedAt || timestamp > now
+      || reportDate !== todayInChina(timestamp)
+      || !hasForecastWindow(sample.bookedRooms)) fail()
+    previous = at
+    return { reportDate, observedAt: at, bookedRooms: Array.from(sample.bookedRooms, integer) }
+  })
+  return compactForecastHistory(history, now)
+}
+
+const addForecastHistory = (history, previousRoomstate, roomstate, now) => {
+  if (!roomstate) return history
+  const samples = new Map(history.map(sample => [sample.observedAt, sample]))
+  for (const sample of [previousRoomstate, roomstate]) {
+    if (!hasForecastWindow(sample?.forecast)) continue
+    assertScope(sample)
+    const at = observedAt(sample.observedAt, now)
+    const timestamp = new Date(at)
+    const { reportDate } = sample
+    if (at > roomstate.observedAt || timestamp > now || reportDate !== todayInChina(timestamp)) continue
+    samples.set(at, {
+      reportDate,
+      observedAt: at,
+      bookedRooms: Array.from(sample.forecast, row => integer(row?.bookedRooms)),
+    })
+  }
+  return compactForecastHistory([...samples.values()].sort((a, b) => a.observedAt.localeCompare(b.observedAt)), now)
+}
 export const zhuzhe016ShadowStatusPath = dataPath =>
   dataPath ? join(dirname(dataPath), 'zhuzhe-016-shadow-status.json') : null
 
@@ -110,15 +171,18 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
         roomTypeCount, physicalRooms, sellableRooms, occupiedRooms,
       }
       if (item.forecast !== undefined) {
-        if (!Array.isArray(item.forecast) || item.forecast.length !== 15) fail()
+        if (!hasForecastWindow(item.forecast)) fail()
         const start = Date.parse(`${result.roomstate.reportDate}T00:00:00Z`)
         const forecast = Array.from(item.forecast, (entry, offset) => {
           const stayDate = day(entry?.stayDate)
           if (Date.parse(`${stayDate}T00:00:00Z`) !== start + offset * 86_400_000) fail()
+          const bookedRooms = integer(entry.bookedRooms)
+          const { adr } = entry
           return {
             stayDate,
             sellableRooms: integer(entry.sellableRooms),
-            bookedRooms: integer(entry.bookedRooms),
+            bookedRooms,
+            ...(bookedRooms > 0 && typeof adr === 'string' && DECIMAL.test(adr) ? { adr } : {}),
           }
         })
         if (forecast[0].sellableRooms !== sellableRooms
@@ -216,6 +280,10 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
       if (completed === 1 && item.completedAuditModifiedAtFormat !== 'LOCAL_SHANGHAI') fail()
     }
   }
+  if (source.forecastHistory !== undefined) {
+    const history = normalizeForecastHistory(source.forecastHistory, result.roomstate, now)
+    if (history.length) result.forecastHistory = history
+  }
   if (result.businessDaily?.finality === 'NIGHT_AUDIT_CONFIRMED') {
     const daily = result.businessDaily
     const audit = result.nightAudit
@@ -245,7 +313,7 @@ export const loadZhuzhe016ShadowStatus = (path, hotel, now = new Date()) => {
   assertScope({ ...hotel, vendorHotelCode: SCOPE.vendorHotelCode })
   if (!path) return { state: 'NOT_RUN' }
   try {
-    privateFile(path, 32 * 1024)
+    privateFile(path, STATUS_FILE_MAX_BYTES)
     const normalized = normalizeZhuzhe016ShadowStatus(
       JSON.parse(readFileSync(path, 'utf8')), now,
     )
@@ -287,7 +355,7 @@ export const loadZhuzhe016ShadowStatus = (path, hotel, now = new Date()) => {
 }
 
 // Only a validated, whitelisted aggregate may be written to the service user's private directory.
-export const writeZhuzhe016ShadowStatus = (path, source, now = new Date()) => {
+export const writeZhuzhe016ShadowStatus = (path, source, now = new Date(), { previousRoomstate } = {}) => {
   if (!path) fail()
   const directory = dirname(path)
   const stat = lstatSync(directory)
@@ -296,11 +364,15 @@ export const writeZhuzhe016ShadowStatus = (path, source, now = new Date()) => {
       stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
     ))) fail()
   try {
-    privateFile(path, 32 * 1024)
+    privateFile(path, STATUS_FILE_MAX_BYTES)
   } catch (error) {
     if (error?.code !== 'ENOENT') throw error
   }
   const normalized = normalizeZhuzhe016ShadowStatus(source, now)
+  if (previousRoomstate !== undefined) {
+    const history = addForecastHistory(normalized.forecastHistory ?? [], previousRoomstate, normalized.roomstate, now)
+    if (history.length) normalized.forecastHistory = history
+  }
   const temporary = join(directory, `.zhuzhe-016-shadow-${randomUUID()}.tmp`)
   try {
     writeFileSync(temporary, `${JSON.stringify(normalized)}\n`, {

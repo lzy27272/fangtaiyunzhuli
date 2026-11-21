@@ -154,7 +154,8 @@ export const refreshZhuzhe016Shadow = async ({
       next.failures = { ...current.failures }
       delete next.failures[section]
     }
-    current = writeZhuzhe016ShadowStatus(statusPath, next, at)
+    const previousRoomstate = section === 'roomstate' && !error ? current.roomstate ?? null : undefined
+    current = writeZhuzhe016ShadowStatus(statusPath, next, at, { previousRoomstate })
     result[section] = error ? 'FAILED' : 'READ'
   }
   let context

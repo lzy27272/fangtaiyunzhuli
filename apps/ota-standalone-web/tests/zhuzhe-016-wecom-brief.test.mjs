@@ -210,3 +210,38 @@ test('a verified forecast uses an independent :08 slot and fails closed on a roo
   fixture.failures = { roomstate: { at: fixture.roomstate.observedAt } }
   assert.equal(zhuzhe016WeComForecastSnapshot(fixture, hotel, now), null)
 })
+
+test('compares the same stay date to Beijing hourly, cycle, and prior-day observations', () => {
+  const fixture = data()
+  fixture.roomstate.reportDate = '2026-11-22'
+  fixture.roomstate.observedAt = '2026-11-21T17:02:00.000Z'
+  fixture.roomstate.forecast = Array.from({ length: 17 }, (_, offset) => ({
+    stayDate: new Date(Date.UTC(2026, 10, 22 + offset)).toISOString().slice(0, 10),
+    bookedRooms: 8,
+    sellableRooms: 33,
+    adr: '218.50',
+  }))
+  fixture.forecastHistory = [
+    { reportDate: '2026-11-21', observedAt: '2026-11-21T00:05:00.000Z', bookedRooms: Array(17).fill(4) },
+    { reportDate: '2026-11-21', observedAt: '2026-11-21T15:48:00.000Z', bookedRooms: Array(16).fill(9) },
+    { reportDate: '2026-11-22', observedAt: '2026-11-21T16:04:00.000Z', bookedRooms: Array(17).fill(8) },
+    { reportDate: '2026-11-22', observedAt: '2026-11-21T17:02:00.000Z', bookedRooms: Array(17).fill(8) },
+  ]
+  const at = new Date('2026-11-21T17:09:00.000Z')
+  const { futureRoomstate } = zhuzhe016WeComForecastSnapshot(fixture, hotel, at, {
+    ...scheduleConfig, broadcastQuietHour: 2,
+  })
+  assert.deepEqual(futureRoomstate.baselines, {
+    hourlyBaselineAt: '2026-11-21T16:04:00.000Z',
+    cumulativeBaselineAt: '2026-11-21T00:05:00.000Z',
+    previousDayEndAt: '2026-11-21T15:48:00.000Z',
+  })
+  assert.equal(futureRoomstate.rows.length, 15)
+  assert.deepEqual(futureRoomstate.rows.at(-1), {
+    stayDate: '2026-12-06', bookedRooms: 8, sellableRooms: 33, adr: '218.50',
+    hourlyNetRoomNights: 0, cumulativeNetRoomNights: 4, previousDayNetRoomNights: -1,
+  })
+  fixture.forecastHistory[1].bookedRooms.pop()
+  assert.equal(zhuzhe016WeComForecastSnapshot(fixture, hotel, at)
+    .futureRoomstate.rows.at(-1).previousDayNetRoomNights, null)
+})

@@ -8,7 +8,7 @@ import {
   zhuzhe016RefreshErrorCode,
   zhuzhe016RefreshExitCode,
 } from '../../../tools/uat/zhuzhe-016-shadow-refresh.mjs'
-import { loadZhuzhe016ShadowStatus } from '../../../tools/uat/zhuzhe-016-shadow-status.mjs'
+import { loadZhuzhe016ShadowStatus, writeZhuzhe016ShadowStatus } from '../../../tools/uat/zhuzhe-016-shadow-status.mjs'
 
 const scope = {
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -230,6 +230,60 @@ test('failed refresh preserves old section while other verified sections update'
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+test('seeds compatible old forecasts and preserves the history when a new observation is missing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
+  try {
+    const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
+    const forecastFor = (reportDate, length, bookedRooms) => Array.from({ length }, (_, offset) => ({
+      stayDate: new Date(Date.parse(reportDate + 'T00:00:00Z') + offset * 86_400_000)
+        .toISOString().slice(0, 10),
+      sellableRooms: 14, bookedRooms, guestName: 'do-not-store',
+    }))
+    const previousAt = new Date(now.getTime() - 90 * 60_000)
+    const previousDay = new Date(previousAt.getTime() + 8 * 60 * 60_000).toISOString().slice(0, 10)
+    writeZhuzhe016ShadowStatus(statusPath, {
+      ...scope, schemaVersion: 1, updatedAt: previousAt.toISOString(),
+      roomstate: {
+        ...roomstate(), observedAt: previousAt.toISOString(), reportDate: previousDay,
+        forecast: forecastFor(previousDay, 15, 27),
+      },
+    }, now)
+    assert.equal(loadZhuzhe016ShadowStatus(statusPath, scope, now).forecastHistory, undefined)
+
+    const options = {
+      now, statusPath, openBrowser: async () => browser(),
+      recoverPms: ready,
+      liveKpiProbe: async () => liveKpi(),
+      orderProbe: async () => orders(), reportProbe: async () => report(), auditProbe: async () => audit(),
+    }
+    const successful = await refreshZhuzhe016Shadow({
+      ...options,
+      roomstateProbe: async () => ({
+        ...roomstate(), occupiedRooms: 25, forecast: forecastFor(today, 17, 25),
+      }),
+    })
+    assert.equal(successful.roomstate, 'READ')
+    const saved = loadZhuzhe016ShadowStatus(statusPath, scope, new Date())
+    assert.deepEqual(saved.forecastHistory, [
+      { reportDate: previousDay, observedAt: previousAt.toISOString(), bookedRooms: Array(15).fill(27) },
+      { reportDate: today, observedAt: saved.roomstate.observedAt, bookedRooms: Array(17).fill(25) },
+    ])
+
+    const failed = await refreshZhuzhe016Shadow({
+      ...options, now: new Date(), roomstateProbe: async () => { throw new Error('FORECAST_NOT_AVAILABLE') },
+    })
+    assert.equal(failed.roomstate, 'FAILED')
+    assert.deepEqual(loadZhuzhe016ShadowStatus(statusPath, scope, new Date()).forecastHistory,
+      saved.forecastHistory)
+
+    const singleDay = await refreshZhuzhe016Shadow({ ...options, now: new Date(), roomstateProbe: async () => roomstate() })
+    assert.equal(singleDay.roomstate, 'READ')
+    const singleDayStatus = loadZhuzhe016ShadowStatus(statusPath, scope, new Date())
+    assert.equal(singleDayStatus.roomstate.forecast, undefined)
+    assert.deepEqual(singleDayStatus.forecastHistory, saved.forecastHistory)
+    assert.doesNotMatch(readFileSync(statusPath, 'utf8'), /do-not-store|guestName/u)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
 test('night audit gate failure leaves the new report as an unverified candidate', async () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
   try {

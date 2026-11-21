@@ -268,6 +268,9 @@ const customBriefingCycleStart = (date, config) => {
   return `${scheduleDate}T${String(config.broadcastStartHour).padStart(2, '0')}:00:00+08:00`
 }
 
+export const briefingCycleStartForConfig = (date, config) =>
+  validCustomBroadcastSchedule(config) ? customBriefingCycleStart(date, config) : briefingCycleStart(date)
+
 export const briefingCycleSnapshotsForConfig = (
   snapshots,
   date = new Date(),

@@ -122,9 +122,9 @@ test('future roomstate shadow summary omits all room and guest detail', () => {
   assert.doesNotMatch(JSON.stringify(unicodeSummary), /房型\/豪华/u)
 })
 
-const completeForecastFixture = () => {
+const completeForecastFixture = (length = 15) => {
   const data = structuredClone(root.data)
-  const days = Array.from({ length: 15 }, (_, offset) =>
+  const days = Array.from({ length }, (_, offset) =>
     new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10))
   const dailyCountsByRoom = [
     offset => [offset % 2, offset % 3],
@@ -142,7 +142,7 @@ const completeForecastFixture = () => {
   }
   return {
     root: { code: '200', data },
-    requestBody: { ...requestBody, endDate: '2026-12-05' },
+    requestBody: { ...requestBody, endDate: days.at(-1) },
     hotel, vendorHotelCode, reportDate,
   }
 }
@@ -180,6 +180,30 @@ test('keeps verified same-day totals when later dates are missing, duplicated, o
   const badToday = completeForecastFixture()
   badToday.root.data[0].items[0].items.pop()
   assert.throws(() => summarizeZhuzheFutureRoomstate(badToday), /ZHUZHE_FUTURE_ROOMSTATE_INVALID/u)
+})
+
+test('keeps verified projected ADR only for booked dates and retains boundary days for comparisons', () => {
+  const fixture = completeForecastFixture(17)
+  const rates = [
+    ['0', '150', '150'],
+    ['0', '250', '0'],
+    ['0', '200', '201'],
+  ]
+  fixture.root.data.forEach((room, index) => {
+    room.items.push({
+      type: 'avgDailyRate',
+      items: rates[index].map((value, offset) => ({
+        date: new Date(Date.UTC(2026, 10, 21 + offset)).toISOString().slice(0, 10),
+        value,
+      })),
+    })
+  })
+  const { forecast } = summarizeZhuzheFutureRoomstate(fixture)
+  assert.equal(forecast.length, 17)
+  assert.equal(forecast[0].adr, undefined)
+  assert.equal(forecast[1].adr, '200')
+  assert.equal(forecast[2].adr, undefined)
+  assert.equal(forecast.at(-1).stayDate, '2026-12-07')
 })
 const fakeBrowser = ({
   entryUrl = 'https://pmsplus.zhuzher.com/hotelShift',
