@@ -15,9 +15,11 @@ const scope = {
   hotelCode: '016', vendorHotelCode: '8061028',
 }
 const now = new Date('2026-11-21T08:00:00.000Z')
-const browser = () => ({ pages: () => [{
-  waitForResponse: async () => ({ request: () => ({ method: () => 'POST' }) }),
-}], close: async () => {} })
+const browser = () => ({
+  pages: () => [{}],
+  waitForEvent: async () => ({ request: () => ({ method: () => 'POST' }) }),
+  close: async () => {},
+})
 const roomstate = () => ({
   ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: '2026-11-21',
   roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,

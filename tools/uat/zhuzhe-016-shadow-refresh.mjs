@@ -128,9 +128,12 @@ export const refreshZhuzhe016Shadow = async ({
   try {
     context = await openBrowser(chromium)
     page = context.pages()[0] ?? await context.newPage()
-    const pendingBusiness = page.waitForResponse(response =>
-      response.url() === 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get'
-        && response.request().method() === 'POST', { timeout: 30_000 })
+    const pendingBusiness = context.waitForEvent('response', {
+      predicate: response => response.url()
+        === 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get'
+        && response.request().method() === 'POST',
+      timeout: 30_000,
+    })
     void pendingBusiness.catch(() => {})
     const entered = await enterPms(page, HOTEL.vendorHotelCode, now)
     if (entered !== 'PMS_READY') throw new Error(`ZHUZHE_${entered}`)

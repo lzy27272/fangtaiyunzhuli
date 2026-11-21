@@ -13,6 +13,15 @@ const time = (value: string) => new Date(value).toLocaleString('zh-CN', {
 })
 const condition = (stale: boolean) => stale ? '样本已过期' : '只读试点样本'
 const failureHelp = (code: string) => {
+  if (/CAPTCHA|CHALLENGE|SMS|VERIFY/u.test(code)) {
+    return '官方登录需要人工完成验证码或安全验证。请打开 016 的住哲登录页完成验证，再等待下一轮刷新。'
+  }
+  if (/CREDENTIAL|PASSWORD|ACCOUNT/u.test(code)) {
+    return '已保存的登录资料未通过官方验证。请在 016 的 PMS 系统配置中更新账号密码。'
+  }
+  if (/BACKOFF|RATE_LIMIT/u.test(code)) {
+    return '登录尝试已暂缓，系统将在退避时间后重试；请勿连续重复提交。'
+  }
   if (/AUDIT_NOT_UNIQUE_COMPLETE|BUSINESS_DATE_NOT_ADVANCED|AUDIT_VERSION_ORDER_UNVERIFIED/u.test(code)) {
     return '昨日夜审尚未形成唯一完成记录，或日报早于夜审。请核对官方夜审状态，完成后等待下一轮刷新。'
   }

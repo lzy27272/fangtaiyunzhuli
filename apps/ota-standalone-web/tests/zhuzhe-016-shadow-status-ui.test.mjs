@@ -130,3 +130,34 @@ test('night audit confirmation is labelled as revisable and remains outside form
   assert.match(html, /后续调账可能修订/u)
   assert.match(html, /仍未进入正式经营事实/u)
 })
+
+test('login challenge, wrong credentials and backoff show distinct repair steps', () => {
+  let index = 0
+  const view = {
+    ...status,
+    failures: {
+      roomstate: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_CAPTCHA_REQUIRED' },
+      orders: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_CREDENTIALS_REJECTED' },
+      nightAudit: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_BACKOFF_ACTIVE' },
+    },
+  }
+  const exports = {}
+  runInNewContext(output, {
+    exports, Date, window: {},
+    require: id => id === 'react' ? {
+      ...React,
+      useState: () => [[view, false, ''][index++], () => {}],
+      useRef: () => ({ current: 0 }),
+      useCallback: fn => fn,
+      useEffect: () => {},
+    } : id === '../api/business' ? { loadZhuzheShadowStatus: async () => view }
+      : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
+        : require(id),
+  })
+  const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
+    context: { tenantId: status.tenantId, hotelId: status.hotelId },
+  }))
+  assert.match(html, /人工完成验证码/u)
+  assert.match(html, /更新账号密码/u)
+  assert.match(html, /退避时间后重试/u)
+})
