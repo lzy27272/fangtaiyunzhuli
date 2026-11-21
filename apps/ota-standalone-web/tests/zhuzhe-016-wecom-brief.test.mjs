@@ -24,7 +24,7 @@ const data = () => ({
   },
   roomstate: {
     ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: '2026-11-21', observedAt: '2026-11-21T11:08:00.000Z',
-    sellableRooms: 0, hotelGuest: 'must-not-appear',
+    physicalRooms: 41, sellableRooms: 0, hotelGuest: 'must-not-appear',
   },
   orders: ['must-not-appear'],
   businessDaily: { businessDate: '2026-11-20', estimatedRoomRevenue: '99999' },
@@ -43,7 +43,7 @@ test('projects only verified 016 aggregates with a stable manual replay ID', () 
     estimatedRoomRevenue: '3500.30', estimatedRoomNights: '0', occupancyRate: '1.2',
     avgDailyRate: '185.02', revpar: '85.37',
   })
-  assert.deepEqual(snapshot.roomstate, { sellableRooms: 0, observedAt: '2026-11-21T11:08:00.000Z' })
+  assert.deepEqual(snapshot.roomstate, { physicalRooms: 41, sellableRooms: 0, observedAt: '2026-11-21T11:08:00.000Z' })
   assert.equal(snapshot.observedAt, fixture.liveKpi.observedAt)
   assert.equal(snapshot.businessDate, fixture.liveKpi.businessDate)
   assert.doesNotMatch(JSON.stringify(snapshot), /must-not-appear|99999|COMPLETE/u)
@@ -124,7 +124,8 @@ test('omits unavailable inventory independently from the live operating metrics'
     change(fixture)
     const snapshot = zhuzhe016WeComSnapshot(fixture, hotel, now)
     assert.equal(snapshot.roomstate, null)
-    assert.doesNotMatch(createZhuzhe016WeComPayloads({ hotel, snapshot })[0].text.content, /剩余可售/u)
+    const [payload] = createZhuzhe016WeComPayloads({ hotel, snapshot })
+    assert.match(payload.text.content, /实体｜待核验｜可售｜待核验/u)
   }
 })
 
@@ -133,12 +134,13 @@ test('renders one approved, unmentioned, aggregate-only WeCom payload in Beijing
   const [payload] = createZhuzhe016WeComPayloads({ hotel, snapshot, messagePrefix: '人工补发' })
   assert.deepEqual(payload.text.mentioned_list, [])
   assert.match(payload.text.content, /^艺龙安云｜今日收益分析｜住哲实时·人工补发\n/u)
-  assert.match(payload.text.content, /营业日 2026-11-21｜采集 2026-11-21 19:07（北京时间）/u)
-  assert.match(payload.text.content, /预计房费 3500\.30 元｜预计房晚 0 间夜/u)
-  assert.match(payload.text.content, /出租率 1\.2%｜平均房价（ADR） 185\.02 元/u)
-  assert.match(payload.text.content, /RevPAR 85\.37 元/u)
-  assert.match(payload.text.content, /剩余可售 0 间/u)
-  assert.doesNotMatch(payload.text.content, /must-not-appear|订单|夜审/u)
+  assert.match(payload.text.content, /截止 11-21 19:00｜营业日 11-21｜采集 19:07（北京时间 · 住哲 PMS）/u)
+  assert.match(payload.text.content, /预计房费｜¥3500\.30｜ADR｜¥185\.02/u)
+  assert.match(payload.text.content, /出租率｜1\.2%/u)
+  assert.match(payload.text.content, /RevPAR｜¥85\.37｜预计房晚｜0间夜/u)
+  assert.match(payload.text.content, /实体｜41间｜可售｜0间/u)
+  assert.match(payload.text.content, /小时订单｜新增待核验｜取消待核验/u)
+  assert.doesNotMatch(payload.text.content, /must-not-appear|夜审/u)
 
   await assert.rejects(sendWeComGroupRobotMessage({
     rawWebhook: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=00000000-0000-4000-8000-000000000000',

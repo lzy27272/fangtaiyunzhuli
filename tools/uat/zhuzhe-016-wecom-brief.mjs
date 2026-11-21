@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { isBriefDeliveryTimeForConfig, shanghaiScheduleParts } from './report-schedule.mjs'
 import { hourlyDeliveryMessageKey } from './wecom/src/hourly-delivery-candidates.mjs'
+import { createTodayRevenueWeComPayload } from './wecom/src/report-monitor-brief.mjs'
 import { assertZhuzhe016Pilot } from './zhuzhe-cloud-shadow-collector.mjs'
 
 const SOURCE = 'ZHUZHE_016_REALTIME'
@@ -111,7 +112,11 @@ export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date()) => {
     && Number.isFinite(roomstateAtMs)
     && !hasCurrentFailure(status.failures?.roomstate, roomstateAtMs)
     && Number.isSafeInteger(roomstate.sellableRooms) && roomstate.sellableRooms >= 0
-    ? { sellableRooms: roomstate.sellableRooms, observedAt: roomstate.observedAt }
+    ? {
+        physicalRooms: roomstate.physicalRooms,
+        sellableRooms: roomstate.sellableRooms,
+        observedAt: roomstate.observedAt,
+      }
     : null
 
   const snapshot = {
@@ -144,20 +149,40 @@ export const createZhuzhe016WeComPayloads = ({ hotel, snapshot, messagePrefix })
 
   const prefix = headingText(messagePrefix).slice(0, 11)
   const description = prefix ? '住哲实时·' + prefix : '住哲实时'
-  const lines = [
-    hotelName + '｜今日收益分析｜' + description,
-    '营业日 ' + snapshot.businessDate + '｜采集 ' + displayTime(snapshot.observedAt) + '（北京时间）',
-    '预计房费 ' + metrics.estimatedRoomRevenue + ' 元｜预计房晚 ' + metrics.estimatedRoomNights + ' 间夜',
-    '出租率 ' + metrics.occupancyRate + '%｜平均房价（ADR） ' + metrics.avgDailyRate + ' 元',
-    'RevPAR ' + metrics.revpar + ' 元',
-  ]
+  const observedTime = displayTime(snapshot.observedAt)
   const roomstate = snapshot.roomstate
-  if (Number.isSafeInteger(roomstate?.sellableRooms) && roomstate.sellableRooms >= 0
-    && Number.isFinite(isoMs(roomstate.observedAt))) {
-    lines.push('剩余可售 ' + roomstate.sellableRooms + ' 间｜房态采集 ' + displayTime(roomstate.observedAt))
-  }
-  lines.push('来源：住哲 PMS 实时经营报表')
-  return [{ msgtype: 'text', text: { content: lines.join('\n'), mentioned_list: [] } }]
+  const sellable = Number.isSafeInteger(roomstate?.sellableRooms)
+    && roomstate.sellableRooms >= 0 && Number.isFinite(isoMs(roomstate.observedAt))
+    ? `${roomstate.sellableRooms}间` : '待核验'
+  const physical = sellable !== '待核验'
+    && Number.isSafeInteger(roomstate.physicalRooms) && roomstate.physicalRooms > 0
+    ? `${roomstate.physicalRooms}间` : '待核验'
+  return [createTodayRevenueWeComPayload({
+    title: `${hotelName}｜今日收益分析｜${description}`,
+    timing: `⏰截止 ${observedTime.slice(5, 13)}:00｜营业日 ${snapshot.businessDate.slice(5)}`
+      + `｜采集 ${observedTime.slice(11)}（北京时间 · 住哲 PMS）`,
+    businessDate: snapshot.businessDate,
+    pressure: [`可售｜${sellable}｜差额目标｜待配置｜剩余均价｜待配置`],
+    progress: [
+      '目标任务｜待配置｜目标均价｜待配置',
+      `完成指标｜待配置｜售卖进度｜待核验｜出租率｜${metrics.occupancyRate}%`,
+    ],
+    comparisonPeriod: '小时变化待核验',
+    comparison: [
+      `预计房费｜¥${metrics.estimatedRoomRevenue}｜ADR｜¥${metrics.avgDailyRate}`,
+      `RevPAR｜¥${metrics.revpar}｜预计房晚｜${metrics.estimatedRoomNights}间夜`,
+      `实体｜${physical}｜可售｜${sellable}`,
+    ],
+    judgment: [
+      '旺季待配置/目标待配置｜组合｜待核验',
+      `价格｜ADR ¥${metrics.avgDailyRate}，目标对比待配置`,
+      '时速｜待核验｜分房型库存｜待核验',
+      'P1｜待核验｜未来14天房态｜待核验',
+    ],
+    dailyOrders: ['渠道订单｜待核验｜入住订单｜待核验'],
+    hourlyOrders: ['小时订单｜新增待核验｜取消待核验'],
+    advice: '待核验经营目标与订单变化后生成。',
+  })]
 }
 
 export const selectZhuzhe016WeComScheduledCandidate = ({

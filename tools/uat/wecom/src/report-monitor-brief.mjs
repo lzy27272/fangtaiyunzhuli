@@ -308,6 +308,33 @@ const buildPayload = (lines) => {
   }
 }
 
+export const createTodayRevenueWeComPayload = ({
+  title, timing, businessDate, pressure, progress, comparisonPeriod,
+  comparison, judgment, dailyOrders, hourlyOrders, advice,
+}) => buildPayload([
+  title,
+  timing,
+  '',
+  '📌今日压力',
+  ...pressure,
+  '🎯今日进度',
+  ...progress,
+  '',
+  `🔄经营对比｜${comparisonPeriod}`,
+  ...comparison,
+  '',
+  '📝收益判断',
+  ...judgment,
+  '',
+  `【订单汇报｜统计日${shortDate(businessDate)}】`,
+  ...dailyOrders,
+  '',
+  ...hourlyOrders,
+  '',
+  '🤖AI建议',
+  advice,
+])
+
 const comparisonSuffix = (metricDelta, field, digits = 2) => {
   if (!metricDelta) return ''
   const text = delta(metricDelta[field], digits)
@@ -421,57 +448,52 @@ export const createReportMonitorWeComPayloads = (
         : `售罄${soldOutCount}/${monitor.inventory.length}个实体房型`
       : '库存数据不可用'
 
-  const lines = [
-    `${monitor.hotelName.trim().slice(0, 40)}｜今日收益分析${messagePrefix}`,
-    `⏰截止 ${cutoffHour(monitor.cutoffAt)}`
+  return [createTodayRevenueWeComPayload({
+    title: `${monitor.hotelName.trim().slice(0, 40)}｜今日收益分析${messagePrefix}`,
+    timing: `⏰截止 ${cutoffHour(monitor.cutoffAt)}`
       + `｜营业日 ${shortDate(monitor.businessDate)}`
       + `｜采集 ${localTime(collectionAt)}（${sourceStatus(monitor)}）`,
-    '',
-    '📌今日压力',
-    `可售｜${metricQuantity(monitor.metrics?.availableRooms, '间', 0)}`
-      + `${availableRooms === 0 ? '（满房）' : ''}`
-      + `｜差额目标｜${targets.gap === null ? '待配置' : currency(targets.gap)}`
-      + `｜剩余均价｜${targets.remainingAverage}`,
-    '🎯今日进度',
-    `目标任务｜${targets.targetRevenue === null ? '待配置' : currency(targets.targetRevenue)}`
-      + `｜目标均价｜${targets.targetAdr === null ? '待配置' : currency(targets.targetAdr)}`,
-    `完成指标｜${targetProgressText}`
-      + `｜售卖进度｜${percent(sellProgress)}`,
-    '',
-    `🔄经营对比｜${
-      hourly?.basis === 'HOURLY_SNAPSHOT_DIFF'
-        ? `${localHour(hourly.intervalStartAt)}→${localHour(hourly.intervalEndAt)}`
-        : '同PMS基线待建立'
-    }`,
-    `房费｜${metricCurrency(monitor.metrics?.totalRevenue)}`
-      + `${comparisonSuffix(metricDelta, 'roomFee')}`
-      + `｜ADR｜${metricCurrency(monitor.metrics?.adr)}`
-      + `${comparisonSuffix(metricDelta, 'adr')}`,
-    `RevPAR｜${metricCurrency(monitor.metrics?.revPar)}`
-      + `${comparisonSuffix(metricDelta, 'revPar')}`
-      + `｜已售｜${metricQuantity(monitor.metrics?.soldRooms, '间夜')}`
-      + `${comparisonSuffix(metricDelta, 'roomNights', 1)}`,
-    `实体｜${totalRooms === null ? '?' : compactNumber(totalRooms)}间`
-      + `｜可售｜${metricQuantity(monitor.metrics?.availableRooms, '间', 0)}`,
-    '',
-    '📝收益判断',
-    `${paceText}/${targetJudgment}｜组合｜${combination}`,
-    `价格｜${priceText}`,
-    `时速｜${speedText}`,
-    `库存｜${inventoryText}`,
-    p1Risk,
-    '',
-    `【订单汇报｜统计日${shortDate(monitor.businessDate)}】`,
-    ...dailyOrderLines(snapshot, {
+    businessDate: monitor.businessDate,
+    pressure: [
+      `可售｜${metricQuantity(monitor.metrics?.availableRooms, '间', 0)}`
+        + `${availableRooms === 0 ? '（满房）' : ''}`
+        + `｜差额目标｜${targets.gap === null ? '待配置' : currency(targets.gap)}`
+        + `｜剩余均价｜${targets.remainingAverage}`,
+    ],
+    progress: [
+      `目标任务｜${targets.targetRevenue === null ? '待配置' : currency(targets.targetRevenue)}`
+        + `｜目标均价｜${targets.targetAdr === null ? '待配置' : currency(targets.targetAdr)}`,
+      `完成指标｜${targetProgressText}`
+        + `｜售卖进度｜${percent(sellProgress)}`,
+    ],
+    comparisonPeriod: hourly?.basis === 'HOURLY_SNAPSHOT_DIFF'
+      ? `${localHour(hourly.intervalStartAt)}→${localHour(hourly.intervalEndAt)}`
+      : '同PMS基线待建立',
+    comparison: [
+      `房费｜${metricCurrency(monitor.metrics?.totalRevenue)}`
+        + `${comparisonSuffix(metricDelta, 'roomFee')}`
+        + `｜ADR｜${metricCurrency(monitor.metrics?.adr)}`
+        + `${comparisonSuffix(metricDelta, 'adr')}`,
+      `RevPAR｜${metricCurrency(monitor.metrics?.revPar)}`
+        + `${comparisonSuffix(metricDelta, 'revPar')}`
+        + `｜已售｜${metricQuantity(monitor.metrics?.soldRooms, '间夜')}`
+        + `${comparisonSuffix(metricDelta, 'roomNights', 1)}`,
+      `实体｜${totalRooms === null ? '?' : compactNumber(totalRooms)}间`
+        + `｜可售｜${metricQuantity(monitor.metrics?.availableRooms, '间', 0)}`,
+    ],
+    judgment: [
+      `${paceText}/${targetJudgment}｜组合｜${combination}`,
+      `价格｜${priceText}`,
+      `时速｜${speedText}`,
+      `库存｜${inventoryText}`,
+      p1Risk,
+    ],
+    dailyOrders: dailyOrderLines(snapshot, {
       orderDataRedacted: options.orderDataRedacted === true,
     }),
-    '',
-    ...hourlyOrderLines(hourly),
-    '',
-    '🤖AI建议',
-    aiAdvice(monitor, p1Risk),
-  ]
-  return [buildPayload(lines)]
+    hourlyOrders: hourlyOrderLines(hourly),
+    advice: aiAdvice(monitor, p1Risk),
+  })]
 }
 
 export const reportMonitorBriefLimits = Object.freeze({

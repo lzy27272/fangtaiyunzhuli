@@ -109,6 +109,28 @@ async function login(origin, account) {
 const hotelPath = (tenant = tenantId, hotel = hotelId) =>
   '/api/v1/ota/tenants/' + tenant + '/hotels/' + hotel
 
+const assertUnifiedBrief = (content) => {
+  const headers = content.split('\n').flatMap(line => {
+    const heading = line.match(/^\P{L}*(今日压力|今日进度|经营对比|收益判断|订单汇报|AI建议)(?:[｜】（]|$)/u)
+    return heading ? [heading[1]] : []
+  })
+  assert.deepEqual(headers, ['今日压力', '今日进度', '经营对比', '收益判断', '订单汇报', 'AI建议'])
+  assert.match(content, /预计房费\s*[：:｜]?\s*¥?\s*1,?265\.12/u)
+  assert.match(content, /预计房晚\s*[：:｜]?\s*12\.5\s*间夜/u)
+  assert.match(content, /出租率\s*[：:｜]?\s*30\.49\s*%/u)
+  assert.match(content, /ADR\s*[：:｜]?\s*¥?\s*101\.21/u)
+  assert.match(content, /RevPAR\s*[：:｜]?\s*¥?\s*30\.86/u)
+  assert.match(content, /采集[^\n]*住哲\s*PMS/u)
+  const orderSection = content.slice(content.indexOf('订单汇报'), content.indexOf('AI建议'))
+  assert.match(orderSection, /渠道订单\s*[：:｜]?\s*待核验/u)
+  assert.match(orderSection, /入住订单\s*[：:｜]?\s*待核验/u)
+  assert.match(orderSection, /新增\s*[：:｜]?\s*待核验/u)
+  assert.match(orderSection, /取消\s*[：:｜]?\s*待核验/u)
+  assert.doesNotMatch(orderSection, /(?:预订|入住|订单|新增|取消)(?:量|数)?\s*[：:｜]?\s*\d+\s*(?:单|笔|间夜)/u)
+  assert.match(content, /未来\s*14\s*天房态\s*[：:｜]?\s*待核验/u)
+  assert.doesNotMatch(content, /^[^\n]*｜远期房态(?:｜|$)/mu)
+}
+
 test('016 delivers a verified current Zhuzhe brief without substituting a formal snapshot', {
   timeout: 20_000,
 }, async (t) => {
@@ -181,11 +203,7 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
   assert.equal(brief.businessDate, businessDate)
   assert.equal(brief.cutoffAt, report.observedAt)
   assert.equal(brief.deliveryStatus, 'DELIVERY_DISABLED')
-  assert.match(brief.content, /预计房费 1265\.12 元｜预计房晚 12\.5 间夜/u)
-  assert.match(brief.content, /出租率 30\.49%｜平均房价（ADR） 101\.21 元/u)
-  assert.match(brief.content, /RevPAR 30\.86 元/u)
-  assert.match(brief.content, /来源：住哲 PMS 实时经营报表/u)
-  assert.doesNotMatch(brief.content, /入住订单|取消|远期|夜审/u)
+  assertUnifiedBrief(brief.content)
 
   const testPath = '/wecom-test-suite-deliveries'
   const testRequest = {
@@ -213,7 +231,7 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
   const [testPayload] = await allSent()
   assert.equal((await allSent()).length, 1)
   assert.match(testPayload.text.content, /今日收益分析.*测试/um)
-  assert.doesNotMatch(testPayload.text.content, /入住订单|取消|远期|夜审/u)
+  assertUnifiedBrief(testPayload.text.content)
 
   const active = await configure(2, { action: 'KEEP' })
   assert.equal(active.status, 200)
@@ -239,7 +257,7 @@ test('016 delivers a verified current Zhuzhe brief without substituting a formal
   const payloads = await allSent()
   assert.equal(payloads.length, 2)
   assert.match(payloads[1].text.content, /今日收益分析.*人工补发/um)
-  assert.doesNotMatch(payloads[1].text.content, /入住订单|取消|远期|夜审/u)
+  assertUnifiedBrief(payloads[1].text.content)
 
   const assertUnavailable = async () => {
     assert.deepEqual(await scoped('/briefs'), { status: 200, body: { data: [] } })
