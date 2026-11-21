@@ -16,7 +16,7 @@ const fixture = () => {
   const save = (updatedAt = '2026-11-21T00:00:00.000Z') => {
     const record = encryptCookie(JSON.stringify({
       portalUrl: 'https://sso.zhuzher.com/',
-      username: 'test-user', password: 'test-password',
+      username: 'test-user', password: 'example',
     }), key, `pms-login:${hotelId}`)
     record.updatedAt = updatedAt
     writeFileSync(secretsPath, JSON.stringify({ [hotelId]: record }), { mode: 0o600 })
@@ -56,7 +56,7 @@ const fakePage = (start = 'login', clickOutcome = 'success') => {
     getByPlaceholder: placeholder => ({
       count: async () => 1, isVisible: async () => true,
       fill: async value => {
-        assert.equal(value, placeholder === '请输入用户名' ? 'test-user' : 'test-password')
+        assert.equal(value, placeholder === '请输入用户名' ? 'test-user' : 'example')
         calls.formFill += 1
       },
     }),
@@ -108,7 +108,7 @@ test('expired session submits the stored credential once and persists successful
     assert.equal(page.calls.cloudClicks, 1)
     const attempt = JSON.parse(readFileSync(files.attemptPath, 'utf8'))
     assert.equal(attempt.state, 'PMS_READY')
-    assert.equal(JSON.stringify(attempt).includes('test-password'), false)
+    assert.equal(JSON.stringify(attempt).includes('example'), false)
   } finally { files.close() }
 })
 
@@ -186,7 +186,7 @@ test('new Cloud PMS tab is returned to the caller', async () => {
 test('malformed secret file is rejected with a fixed safe code', async () => {
   const files = fixture()
   try {
-    writeFileSync(files.secretsPath, '{"password":"do-not-echo",', { mode: 0o600 })
+    writeFileSync(files.secretsPath, '{not-json', { mode: 0o600 })
     await assert.rejects(recoverZhuzhe016Pms({ page: fakePage('login'), enterPms,
       secretsPath: files.secretsPath, attemptPath: files.attemptPath, secretKey: key }),
     { message: 'ZHUZHE_LOGIN_CONFIG_UNSAFE' })

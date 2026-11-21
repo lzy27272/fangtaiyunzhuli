@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -15,11 +15,25 @@ const scope = {
   hotelCode: '016', vendorHotelCode: '8061028',
 }
 const now = new Date('2026-11-21T08:00:00.000Z')
-const browser = () => ({
-  pages: () => [{}],
-  waitForEvent: async () => ({ request: () => ({ method: () => 'POST' }) }),
-  close: async () => {},
-})
+const browser = () => {
+  const businessResponse = hotelCode => ({
+    url: () => 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get',
+    request: () => ({ method: () => 'POST', postDataJSON: () => ({ hotelCode }) }),
+  })
+  const context = {
+    waitForEvent: async (event, options) => {
+      assert.equal(event, 'response')
+      assert.equal(options.predicate(businessResponse('other-hotel')), false)
+      assert.equal(options.predicate(businessResponse('8061028')), true)
+      return businessResponse('8061028')
+    },
+    close: async () => {},
+  }
+  const page = { goto: async () => {}, context: () => context }
+  context.pages = () => [page]
+  return context
+}
+const ready = async ({ page }) => ({ state: 'PMS_READY', page })
 const roomstate = () => ({
   ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: '2026-11-21',
   roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,
@@ -57,13 +71,26 @@ test('service exits nonzero when all four probes fail, but allows partial succes
   }), 0)
 })
 
+test('shadow service can decrypt configured credentials without passing the key to Chrome', () => {
+  const service = readFileSync(new URL(
+    '../../../infra/ota-standalone-server/systemd/sifangguan-zhuzhe016-shadow.service',
+    import.meta.url,
+  ), 'utf8')
+  const runner = readFileSync(new URL(
+    '../../../tools/uat/zhuzhe-016-shadow-refresh.mjs', import.meta.url,
+  ), 'utf8')
+  assert.match(service, /^EnvironmentFile=\/etc\/sifangguan-ota\/runtime\.env$/mu)
+  assert.match(runner, /env:\s*\{\s*PATH: '[^']+', HOME: '[^']+',\s*LANG: '[^']+', DISPLAY: process\.env\.DISPLAY/u)
+  assert.doesNotMatch(runner, /env:\s*\{\s*\.\.\.process\.env/u)
+})
+
 test('first failed login writes four scoped failure states without inventing zeros', async () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
   try {
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
     const outcome = await refreshZhuzhe016Shadow({
       now, statusPath, openBrowser: async () => browser(),
-      enterPms: async () => 'LOGIN_REQUIRED',
+      recoverPms: async ({ page }) => ({ state: 'LOGIN_REQUIRED', page }),
       roomstateProbe: async () => { throw new Error('must-not-run') },
     })
     assert.deepEqual(outcome, {
@@ -85,7 +112,7 @@ test('failed refresh preserves old section while other verified sections update'
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
     const options = {
       now, statusPath, openBrowser: async () => browser(),
-      enterPms: async () => 'PMS_READY',
+      recoverPms: ready,
       orderProbe: async () => orders(), reportProbe: async () => report(),
       auditProbe: async () => audit(),
     }
@@ -114,7 +141,7 @@ test('night audit gate failure leaves the new report as an unverified candidate'
     }
     const outcome = await refreshZhuzhe016Shadow({
       now, statusPath, openBrowser: async () => browser(),
-      enterPms: async () => 'PMS_READY',
+      recoverPms: ready,
       roomstateProbe: async () => roomstate(),
       orderProbe: async () => orders(), reportProbe: async () => report(),
       auditProbe: async () => incomplete,
@@ -124,5 +151,25 @@ test('night audit gate failure leaves the new report as an unverified candidate'
     assert.equal(saved.businessDaily.finality, 'UNVERIFIED')
     assert.equal(saved.businessDaily.state, 'SHADOW_REPORT_CANDIDATE')
     assert.equal(saved.failures.nightAudit.code, 'AUDIT_NOT_UNIQUE_COMPLETE')
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('recovered official PMS tab is passed to every read-only probe', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
+  try {
+    const context = browser()
+    const nextPage = { goto: async () => {}, context: () => context }
+    const probePages = []
+    const outcome = await refreshZhuzhe016Shadow({
+      now, statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
+      openBrowser: async () => context,
+      recoverPms: async () => ({ state: 'PMS_READY', page: nextPage }),
+      roomstateProbe: async ({ page }) => { probePages.push(page); return roomstate() },
+      orderProbe: async ({ page }) => { probePages.push(page); return orders() },
+      reportProbe: async ({ page }) => { probePages.push(page); return report() },
+      auditProbe: async ({ page }) => { probePages.push(page); return audit() },
+    })
+    assert.equal(outcome.nightAudit, 'READ')
+    assert.deepEqual(probePages, [nextPage, nextPage, nextPage, nextPage])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

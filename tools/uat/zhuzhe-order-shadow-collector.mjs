@@ -238,14 +238,17 @@ export const collectZhuzhe016OrderCounts = async ({
 }
 
 export const probeZhuzhe016Orders = async ({
-  hotel, vendorHotelCode, startDate, endDate, context,
+  hotel, vendorHotelCode, startDate, endDate, context, page: providedPage = null,
 }) => {
   assertZhuzhe016OrderScope(hotel, vendorHotelCode)
   datesInRange(startDate, endDate)
   if (!context?.request?.post || !context?.newPage) {
     throw new Error('ZHUZHE_ORDER_BROWSER_CONTEXT_REQUIRED')
   }
-  const page = await context.newPage()
+  if (providedPage && providedPage.context() !== context) {
+    throw new Error('ZHUZHE_ORDER_BROWSER_CONTEXT_REQUIRED')
+  }
+  const page = providedPage ?? await context.newPage()
   let listener
   let timer
   try {
@@ -301,6 +304,6 @@ export const probeZhuzhe016Orders = async ({
   } finally {
     clearTimeout(timer)
     if (listener) page.off('request', listener)
-    await page.close().catch(() => {})
+    if (!providedPage) await page.close().catch(() => {})
   }
 }

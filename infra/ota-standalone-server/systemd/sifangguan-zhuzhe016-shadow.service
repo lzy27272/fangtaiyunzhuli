@@ -8,6 +8,7 @@ Type=oneshot
 User=sifangguan-ota
 Group=sifangguan-ota
 WorkingDirectory=/opt/sifangguan-ota/current
+EnvironmentFile=/etc/sifangguan-ota/runtime.env
 Environment=HOME=/var/lib/sifangguan-ota
 Environment=LANG=C.UTF-8
 ExecStartPre=/usr/bin/test -f /opt/sifangguan-ota/current/tools/uat/zhuzhe-016-shadow-refresh.mjs

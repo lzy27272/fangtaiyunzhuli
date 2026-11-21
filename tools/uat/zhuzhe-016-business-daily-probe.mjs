@@ -10,14 +10,15 @@ const fail = code => { throw new Error(code) }
  * The returned aggregate is a shadow candidate until finalization is verified.
  */
 export const probeZhuzhe016FinalFact = async ({
-  context, hotel, now = new Date(), timeoutMs = 20_000,
+  context, page: providedPage = null, hotel, now = new Date(), timeoutMs = 20_000,
 }) => {
   if (!context || typeof context.pages !== 'function'
     || typeof context.newPage !== 'function') fail('INVALID_BROWSER_CONTEXT')
   if (!Number.isInteger(timeoutMs) || timeoutMs < 1_000 || timeoutMs > 60_000) {
     fail('INVALID_TIMEOUT')
   }
-  const page = context.pages()[0] ?? await context.newPage()
+  if (providedPage && providedPage.context() !== context) fail('INVALID_BROWSER_PAGE')
+  const page = providedPage ?? context.pages()[0] ?? await context.newPage()
   if (typeof page.waitForResponse !== 'function' || typeof page.goto !== 'function') {
     fail('INVALID_BROWSER_PAGE')
   }

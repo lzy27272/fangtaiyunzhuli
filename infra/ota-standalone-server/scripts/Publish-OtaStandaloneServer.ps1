@@ -81,6 +81,19 @@ $runtimeSourcePaths = @(
     'infra/ota-standalone-server/scripts/status-native.sh',
     'infra/ota-standalone-server/scripts/configure-ai-runtime.sh',
     'tools/uat/ota-standalone-review-api.mjs',
+    'tools/uat/zhuzhe-016-shadow-status.mjs',
+    'tools/uat/zhuzhe-016-shadow-refresh.mjs',
+    'tools/uat/zhuzhe-016-auto-reauth.mjs',
+    'tools/uat/zhuzhe-cloud-shadow-collector.mjs',
+    'tools/uat/zhuzhe-order-shadow-collector.mjs',
+    'tools/uat/probe-zhuzhe016-order-counts.mjs',
+    'tools/uat/zhuzhe-016-business-daily-probe.mjs',
+    'tools/uat/zhuzhe-016-final-fact.mjs',
+    'tools/uat/zhuzhe-016-nightaudit-context.mjs',
+    'tools/uat/zhuzhe-016-night-audit-gate.mjs',
+    'infra/ota-standalone-server/scripts/configure-zhuzhe016-shadow.sh',
+    'infra/ota-standalone-server/systemd/sifangguan-zhuzhe016-shadow.service',
+    'infra/ota-standalone-server/systemd/sifangguan-zhuzhe016-shadow.timer',
     'tools/uat/ota-cloud-browser-policy.mjs',
     'tools/uat/ota-cloud-browser-client.mjs',
     'tools/uat/ota-cloud-browser.mjs',
@@ -282,8 +295,9 @@ function Get-ReleaseChangePlan {
             --name-only `
             --diff-filter=ACMRD `
             "${BaseCommit}..${TargetCommit}" `
-            --
-    ) | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+            -- |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+    )
     if ($LASTEXITCODE -ne 0) {
         throw 'RELEASE_CHANGE_DISCOVERY_FAILED'
     }

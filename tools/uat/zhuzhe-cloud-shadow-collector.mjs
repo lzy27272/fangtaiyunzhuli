@@ -183,7 +183,8 @@ export const enterZhuzhe016Pms = async (page, vendorHotelCode, now = new Date())
 
 // Caller has already verified and selected hotel 8061028 in this browser context.
 export const probeZhuzhe016FutureRoomstateInContext = async ({
-  context, hotel, vendorHotelCode, reportDate, captureTimeoutMs = 15000,
+  context, page: providedPage = null, hotel, vendorHotelCode, reportDate,
+  captureTimeoutMs = 15000,
 }) => {
   assertZhuzhe016Pilot(hotel, vendorHotelCode)
   if (!canonicalDate(reportDate)) throw new Error('ZHUZHE_REPORT_DATE_INVALID')
@@ -191,7 +192,10 @@ export const probeZhuzhe016FutureRoomstateInContext = async ({
     || captureTimeoutMs < 1000 || captureTimeoutMs > 30000) {
     throw new Error('ZHUZHE_ROOMSTATE_CONTEXT_INVALID')
   }
-  const page = await context.newPage()
+  if (providedPage && providedPage.context() !== context) {
+    throw new Error('ZHUZHE_ROOMSTATE_CONTEXT_INVALID')
+  }
+  const page = providedPage ?? await context.newPage()
   const pending = page.waitForResponse(response =>
     exactUrl(response.url(), FUTURE_ROOMSTATE_URL)
       && response.request().method() === 'POST',
@@ -215,7 +219,7 @@ export const probeZhuzhe016FutureRoomstateInContext = async ({
         requestBody: body, hotel, vendorHotelCode, reportDate,
       })
     } finally { raw.fill(0) }
-  } finally { await page.close().catch(() => {}) }
+  } finally { if (!providedPage) await page.close().catch(() => {}) }
 }
 
 // Shadow probe only: no snapshot write, no raw response archival, no WeCom delivery.

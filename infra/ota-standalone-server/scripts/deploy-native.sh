@@ -26,6 +26,11 @@ backup_dir=""
 rollback_armed=false
 pre_switch_recovery_armed=false
 scheduler_pause_created=false
+zhuzhe_timer_unit_present=false
+zhuzhe_timer_was_enabled=false
+zhuzhe_timer_was_active=false
+zhuzhe_timer_quiesced=false
+zhuzhe_installer_touched=false
 
 protected_paths=(
   /etc/sifangguan-ota/runtime.env
@@ -407,6 +412,34 @@ release_owned_scheduler_pause() {
   scheduler_pause_created=false
 }
 
+wait_for_zhuzhe_service_stop() {
+  local state
+  for _ in $(seq 1 240); do
+    state="$(systemctl show --property=ActiveState --value sifangguan-zhuzhe016-shadow.service)" || return 1
+    if [[ ${state} == inactive || ${state} == failed ]]; then
+      return 0
+    fi
+    sleep 2
+  done
+  echo 'ZHUZHE_SHADOW_SERVICE_QUIESCE_TIMEOUT' >&2
+  return 1
+}
+
+restore_zhuzhe_timer_without_unit_change() {
+  if [[ ${zhuzhe_timer_quiesced} != true ]]; then return 0; fi
+  if [[ ${zhuzhe_timer_unit_present} == true ]]; then
+    if [[ ${zhuzhe_timer_was_enabled} == true ]]; then
+      systemctl enable sifangguan-zhuzhe016-shadow.timer
+    else
+      systemctl disable sifangguan-zhuzhe016-shadow.timer 2>/dev/null || true
+    fi
+    if [[ ${zhuzhe_timer_was_active} == true ]]; then
+      systemctl start sifangguan-zhuzhe016-shadow.timer
+    fi
+  fi
+  zhuzhe_timer_quiesced=false
+}
+
 recover_pre_switch_release() {
   local recovery_failed=0
   rollback_armed=false
@@ -416,6 +449,9 @@ recover_pre_switch_release() {
   fi
   if ! wait_for_health; then
     echo "PRE_SWITCH_RECOVERY_HEALTH_CHECK_FAILED" >&2
+    recovery_failed=1
+  fi
+  if ! restore_zhuzhe_timer_without_unit_change; then
     recovery_failed=1
   fi
   if [[ ${recovery_failed} -ne 0 ]]; then
@@ -430,6 +466,14 @@ recover_pre_switch_release() {
 rollback_release() {
   local rollback_failed=0
   rollback_armed=false
+  if [[ ${zhuzhe_timer_quiesced} == true \
+    && -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.timer ]]; then
+    if ! systemctl stop sifangguan-zhuzhe016-shadow.timer \
+      || ! wait_for_zhuzhe_service_stop; then
+      echo 'ZHUZHE_SHADOW_NOT_QUIESCED_ROLLBACK_STOPPED' >&2
+      return 1
+    fi
+  fi
   if [[ -n ${backup_dir} ]]; then
     if ! restore_protected_state; then
       rollback_failed=1
@@ -454,6 +498,19 @@ rollback_release() {
     if ! systemctl restart sifangguan-ota-web.service; then
       rollback_failed=1
     fi
+  fi
+  if [[ ${zhuzhe_timer_quiesced} == true ]]; then
+    if [[ ${zhuzhe_installer_touched} == true ]]; then
+      if ! ZHUZHE_RESTORE_TIMER_INSTALLED="${zhuzhe_timer_unit_present}" \
+        ZHUZHE_RESTORE_TIMER_ENABLED="${zhuzhe_timer_was_enabled}" \
+        ZHUZHE_RESTORE_TIMER_ACTIVE="${zhuzhe_timer_was_active}" \
+        bash "${release_dir}/infra/ota-standalone-server/scripts/configure-zhuzhe016-shadow.sh" rollback; then
+        rollback_failed=1
+      fi
+    elif ! restore_zhuzhe_timer_without_unit_change; then
+      rollback_failed=1
+    fi
+    zhuzhe_timer_quiesced=false
   fi
   if ! wait_for_health; then
     echo "ROLLBACK_HEALTH_CHECK_FAILED" >&2
@@ -505,6 +562,21 @@ if [[ ${requires_api_quiesce} == true ]]; then
   scheduler_pause_created=true
   scheduler_pause_tmp=""
   pre_switch_recovery_armed=true
+
+  if component_enabled full || component_enabled api; then
+    zhuzhe_timer_quiesced=true
+    if [[ -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.timer ]]; then
+      zhuzhe_timer_unit_present=true
+      if systemctl is-enabled --quiet sifangguan-zhuzhe016-shadow.timer; then
+        zhuzhe_timer_was_enabled=true
+      fi
+      if systemctl is-active --quiet sifangguan-zhuzhe016-shadow.timer; then
+        zhuzhe_timer_was_active=true
+      fi
+      systemctl stop sifangguan-zhuzhe016-shadow.timer
+      wait_for_zhuzhe_service_stop
+    fi
+  fi
 
   systemctl stop sifangguan-ota-api.service
   api_active_state="$(
@@ -651,6 +723,22 @@ if [[ ${configure_public} == true ]]; then
   fi
 fi
 
+if component_enabled full || component_enabled api; then
+  zhuzhe_installer_touched=true
+  desired_zhuzhe_timer_enabled=true
+  desired_zhuzhe_timer_active=true
+  if [[ ${zhuzhe_timer_unit_present} == true ]]; then
+    desired_zhuzhe_timer_enabled=${zhuzhe_timer_was_enabled}
+    desired_zhuzhe_timer_active=${zhuzhe_timer_was_active}
+  fi
+  if ! ZHUZHE_TARGET_TIMER_ENABLED="${desired_zhuzhe_timer_enabled}" \
+    ZHUZHE_TARGET_TIMER_ACTIVE="${desired_zhuzhe_timer_active}" bash \
+    "${release_dir}/infra/ota-standalone-server/scripts/configure-zhuzhe016-shadow.sh" install; then
+    echo "ZHUZHE_SHADOW_TIMER_CONFIGURATION_FAILED" >&2
+    false
+  fi
+fi
+
 systemctl is-active sifangguan-ota-api.service
 systemctl is-active sifangguan-ota-web.service
 if ! wait_for_health; then
@@ -658,6 +746,7 @@ if ! wait_for_health; then
   false
 fi
 release_owned_scheduler_pause
+zhuzhe_timer_quiesced=false
 rollback_armed=false
 pre_switch_recovery_armed=false
 trap - ERR

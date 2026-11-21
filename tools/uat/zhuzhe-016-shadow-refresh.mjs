@@ -5,10 +5,10 @@ import { createRequire } from 'node:module'
 import { lstatSync } from 'node:fs'
 import {
   assertZhuzhe016Pilot,
-  enterZhuzhe016Pms,
   probeZhuzhe016FutureRoomstateInContext,
   zhuzhe016ProfilePath,
 } from './zhuzhe-cloud-shadow-collector.mjs'
+import { recoverZhuzhe016Pms } from './zhuzhe-016-auto-reauth.mjs'
 import {
   probeZhuzhe016Orders,
 } from './zhuzhe-order-shadow-collector.mjs'
@@ -76,7 +76,7 @@ const privateProfile = path => {
 
 export const refreshZhuzhe016Shadow = async ({
   chromium, now = new Date(), openBrowser,
-  enterPms = enterZhuzhe016Pms,
+  recoverPms = recoverZhuzhe016Pms,
   roomstateProbe = probeZhuzhe016FutureRoomstateInContext,
   orderProbe = probeZhuzhe016Orders,
   reportProbe = probeZhuzhe016FinalFact,
@@ -129,15 +129,34 @@ export const refreshZhuzhe016Shadow = async ({
     context = await openBrowser(chromium)
     page = context.pages()[0] ?? await context.newPage()
     const pendingBusiness = context.waitForEvent('response', {
-      predicate: response => response.url()
-        === 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get'
-        && response.request().method() === 'POST',
-      timeout: 30_000,
+      predicate: response => {
+        if (response.url() !== 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get'
+          || response.request().method() !== 'POST') return false
+        try {
+          return String(response.request().postDataJSON()?.hotelCode)
+            === HOTEL.vendorHotelCode
+        } catch { return false }
+      },
+      timeout: 180_000,
     })
     void pendingBusiness.catch(() => {})
-    const entered = await enterPms(page, HOTEL.vendorHotelCode, now)
-    if (entered !== 'PMS_READY') throw new Error(`ZHUZHE_${entered}`)
-    businessResponse = await pendingBusiness.catch(() => null)
+    const recovered = await recoverPms({ page, now })
+    if (recovered?.state !== 'PMS_READY') {
+      throw new Error(`ZHUZHE_${recovered?.state ?? 'RECOVERY_INVALID'}`)
+    }
+    page = recovered.page
+    if (!page?.goto || page.context() !== context) {
+      throw new Error('ZHUZHE_RECOVERY_PAGE_INVALID')
+    }
+    let remainingTimeout
+    try {
+      businessResponse = await Promise.race([
+        pendingBusiness.catch(() => null),
+        new Promise(resolve => {
+          remainingTimeout = setTimeout(() => resolve(null), 15_000)
+        }),
+      ])
+    } finally { clearTimeout(remainingTimeout) }
   } catch (error) {
     await context?.close().catch(() => {})
     for (const section of SECTIONS) persist(section, null, error)
@@ -148,12 +167,12 @@ export const refreshZhuzhe016Shadow = async ({
     const window = zhuzhe016ProbeWindow(today)
     const probes = [
       ['roomstate', () => roomstateProbe({
-        context, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
+        context, page, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
         reportDate: today,
       })],
       ['orders', async () => {
         const raw = await orderProbe({
-          context, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
+          context, page, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
           startDate: window.startDate, endDate: window.endDate,
         })
         if (raw?.state !== 'SHADOW_ORDER_COUNTS_ONLY') {
@@ -166,7 +185,7 @@ export const refreshZhuzhe016Shadow = async ({
         return { ...summarizeZhuzhe016Probe(raw, window),
           tenantId: raw.tenantId, hotelId: raw.hotelId }
       }],
-      ['businessDaily', () => reportProbe({ context, hotel: HOTEL, now })],
+      ['businessDaily', () => reportProbe({ context, page, hotel: HOTEL, now })],
     ]
     let currentReport = null
     for (const [section, run] of probes) {

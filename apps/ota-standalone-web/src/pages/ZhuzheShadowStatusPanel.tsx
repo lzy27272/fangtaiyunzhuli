@@ -13,11 +13,14 @@ const time = (value: string) => new Date(value).toLocaleString('zh-CN', {
 })
 const condition = (stale: boolean) => stale ? '样本已过期' : '只读试点样本'
 const failureHelp = (code: string) => {
-  if (/CAPTCHA|CHALLENGE|SMS|VERIFY/u.test(code)) {
-    return '官方登录需要人工完成验证码或安全验证。请打开 016 的住哲登录页完成验证，再等待下一轮刷新。'
+  if (/CAPTCHA|CHALLENGE|SMS|VERIFY|VERIFICATION/u.test(code)) {
+    return '云端隔离浏览器需要人工验证码或安全验证。请联系管理员在云端修复窗口完成验证，再等待下一轮刷新。'
   }
   if (/CREDENTIAL|PASSWORD|ACCOUNT/u.test(code)) {
     return '已保存的登录资料未通过官方验证。请在 016 的 PMS 系统配置中更新账号密码。'
+  }
+  if (/RETRY_BLOCKED/u.test(code)) {
+    return '云端自动重登已暂停，可能是验证码、密码错误或短期退避。请联系管理员核对云端登录状态。'
   }
   if (/BACKOFF|RATE_LIMIT/u.test(code)) {
     return '登录尝试已暂缓，系统将在退避时间后重试；请勿连续重复提交。'
@@ -29,7 +32,7 @@ const failureHelp = (code: string) => {
     return '夜审或当前营业日接口未通过核验。请确认 016 的官方 PMS 页面可正常打开，再联系管理员检查任务。'
   }
   if (/LOGIN|SESSION|AUTH|PROFILE/u.test(code)) {
-    return '登录会话可能已失效。请在 016 的官方住哲页面重新登录或完成验证码，再等待下一轮刷新。'
+    return '云端登录会话可能已失效。请联系管理员在云端隔离浏览器重新登录或完成验证，再等待下一轮刷新。'
   }
   if (/HOTEL|SCOPE|SHIFT|SELECTION/u.test(code)) {
     return '当前平台门店或班次未通过核对。请确认选中 8061028 对应的 016 门店。'

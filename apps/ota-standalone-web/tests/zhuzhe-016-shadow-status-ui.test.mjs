@@ -55,7 +55,7 @@ test('the 016 card labels stale and unverified values and gives a login repair s
   assert.match(html, /入住日期字段/u)
   assert.match(html, /暂不用于好评率或 KPI/u)
   assert.match(html, /夜审固化状态仍待核验/u)
-  assert.match(html, /官方住哲页面重新登录/u)
+  assert.match(html, /云端隔离浏览器重新登录/u)
   assert.doesNotMatch(html, /LOGIN_REQUIRED|SHADOW_REPORT_CANDIDATE/u)
 })
 
@@ -138,7 +138,8 @@ test('login challenge, wrong credentials and backoff show distinct repair steps'
     failures: {
       roomstate: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_CAPTCHA_REQUIRED' },
       orders: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_CREDENTIALS_REJECTED' },
-      nightAudit: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_BACKOFF_ACTIVE' },
+      businessDaily: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_BACKOFF_ACTIVE' },
+      nightAudit: { at: '2026-11-21T08:00:00.000Z', code: 'ZHUZHE_LOGIN_RETRY_BLOCKED' },
     },
   }
   const exports = {}
@@ -157,7 +158,8 @@ test('login challenge, wrong credentials and backoff show distinct repair steps'
   const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
     context: { tenantId: status.tenantId, hotelId: status.hotelId },
   }))
-  assert.match(html, /人工完成验证码/u)
+  assert.match(html, /需要人工验证码/u)
   assert.match(html, /更新账号密码/u)
   assert.match(html, /退避时间后重试/u)
+  assert.match(html, /可能是验证码、密码错误或短期退避/u)
 })
