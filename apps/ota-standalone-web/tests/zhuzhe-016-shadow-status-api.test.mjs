@@ -106,16 +106,26 @@ test('016 shadow data is admin-only and cannot cross hotel or tenant', { timeout
     ]))
     await writeFile(join(dataRoot, 'report-sources.json'), '{}')
     const now = new Date()
+    const businessDate = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai',
+      year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
+    const liveMetrics = {
+      estimatedRoomRevenue: '1265.12', estimatedRoomNights: '12.5',
+      occupancyRate: '30.49', avgDailyRate: '101.21', revpar: '30.86',
+    }
     writeZhuzhe016ShadowStatus(join(dataRoot, 'zhuzhe-016-shadow-status.json'), {
       schemaVersion: 1, tenantId, hotelId, hotelCode: '016', vendorHotelCode: '8061028',
       updatedAt: now.toISOString(),
       roomstate: {
         tenantId, hotelId, hotelCode: '016', vendorHotelCode: '8061028',
         state: 'SHADOW_ROOMSTATE_ONLY', observedAt: now.toISOString(),
-        reportDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai',
-          year: 'numeric', month: '2-digit', day: '2-digit' }).format(now),
+        reportDate: businessDate,
         roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,
         guestName: 'must-not-leak',
+      },
+      liveKpi: {
+        tenantId, hotelId, hotelCode: '016', vendorHotelCode: '8061028',
+        state: 'SHADOW_LIVE_KPI', observedAt: now.toISOString(), businessDate,
+        metrics: { ...liveMetrics, dataList: [{ guestName: 'must-not-leak' }] },
       },
     }, now)
     app = await start(dataRoot)
@@ -123,6 +133,8 @@ test('016 shadow data is admin-only and cannot cross hotel or tenant', { timeout
     assert.equal(current.status, 200, JSON.stringify(current.body))
     assert.equal(current.body.data.state, 'SHADOW_ONLY')
     assert.equal(current.body.data.roomstate.sellableRooms, 14)
+    assert.equal(current.body.data.liveKpi.businessDate, businessDate)
+    assert.deepEqual(current.body.data.liveKpi.metrics, liveMetrics)
     assert.equal(current.body.data.request, null)
     assert.doesNotMatch(JSON.stringify(current.body), /must-not-leak/u)
     assert.equal((await get(app, tenantId, otherHotelId)).status, 404)

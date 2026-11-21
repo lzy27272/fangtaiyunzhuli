@@ -181,6 +181,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .zhuzhe-overview-data > p { margin: 0; color: var(--console-muted); font-size: .75rem; }
 .zhuzhe-overview-data summary { cursor: pointer; font-weight: 700; margin-bottom: .5rem; }
 @media (min-width: 821px) {
+  .zhuzhe-live-metrics .metric-table { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+  .zhuzhe-live-metrics .metric-table > div { border-right: 1px solid var(--console-line); border-bottom: 0; }
+  .zhuzhe-live-metrics .metric-table > div:last-child { border-right: 0; }
   .zhuzhe-daily-metrics .metric-table { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .zhuzhe-daily-metrics .metric-table > div { border-right: 1px solid var(--console-line); border-bottom: 1px solid var(--console-line); }
   .zhuzhe-daily-metrics .metric-table > div:nth-child(3n) { border-right: 0; }

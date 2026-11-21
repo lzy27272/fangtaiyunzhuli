@@ -8,10 +8,13 @@ const SCOPE = Object.freeze({
   hotelCode: '016',
   vendorHotelCode: '8061028',
 })
-const SECTIONS = ['roomstate', 'orders', 'businessDaily', 'nightAudit']
-const MONEY_KEYS = [
+const SECTIONS = ['liveKpi', 'roomstate', 'orders', 'businessDaily', 'nightAudit']
+const DAILY_METRIC_KEYS = [
   'roomNights', 'occupancyRate', 'totalRevenue',
   'roomRevenue', 'avgDailyRate', 'revpar',
+]
+const LIVE_KPI_KEYS = [
+  'estimatedRoomRevenue', 'estimatedRoomNights', 'avgDailyRate', 'occupancyRate', 'revpar',
 ]
 const fail = () => { throw new Error('ZHUZHE_SHADOW_STATUS_INVALID') }
 const day = value => {
@@ -23,6 +26,16 @@ const day = value => {
 const integer = value => {
   if (!Number.isSafeInteger(value) || value < 0 || value > 1_000_000) fail()
   return value
+}
+const normalizeMetrics = (source, keys) => {
+  const metrics = {}
+  for (const key of keys) {
+    const value = source?.[key]
+    if (typeof value !== 'string'
+      || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,4})?$/u.test(value)) fail()
+    metrics[key] = value
+  }
+  return metrics
 }
 const observedAt = (value, now) => {
   const parsed = new Date(value)
@@ -74,7 +87,15 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
     const item = source[section]
     if (item === null || item === undefined) continue
     const seenAt = observedAt(item.observedAt, now)
-    if (section === 'roomstate') {
+    if (section === 'liveKpi') {
+      assertScope(item)
+      if (item.state !== 'SHADOW_LIVE_KPI') fail()
+      const metrics = normalizeMetrics(item.metrics, LIVE_KPI_KEYS)
+      result.liveKpi = {
+        ...SCOPE, state: 'SHADOW_LIVE_KPI', observedAt: seenAt,
+        businessDate: day(item.businessDate), metrics,
+      }
+    } else if (section === 'roomstate') {
       assertScope({ ...item, hotelCode: item.hotelCode ?? SCOPE.hotelCode })
       if (item.state !== 'SHADOW_ROOMSTATE_ONLY') fail()
       const physicalRooms = integer(item.physicalRooms)
@@ -132,13 +153,7 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
         || item.source !== 'ZHUZHE_BUSINESS_DAILY'
         || item.finality !== 'UNVERIFIED')) fail()
       if (item.source !== 'ZHUZHE_BUSINESS_DAILY') fail()
-      const metrics = {}
-      for (const key of MONEY_KEYS) {
-        const value = item.metrics?.[key]
-        if (typeof value !== 'string'
-          || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,4})?$/u.test(value)) fail()
-        metrics[key] = value
-      }
+      const metrics = normalizeMetrics(item.metrics, DAILY_METRIC_KEYS)
       result.businessDaily = {
         ...SCOPE,
         state: confirmed ? 'SHADOW_NIGHT_AUDIT_CONFIRMED' : 'SHADOW_REPORT_CANDIDATE',
@@ -219,6 +234,7 @@ export const loadZhuzhe016ShadowStatus = (path, hotel, now = new Date()) => {
       JSON.parse(readFileSync(path, 'utf8')), now,
     )
     const staleAfter = {
+      liveKpi: 3 * 60 * 60_000,
       roomstate: 3 * 60 * 60_000,
       orders: 36 * 60 * 60_000,
       businessDaily: 36 * 60 * 60_000,
@@ -233,12 +249,16 @@ export const loadZhuzhe016ShadowStatus = (path, hotel, now = new Date()) => {
         const expectedDay = section === 'roomstate' ? today : yesterday
         const actualDay = section === 'roomstate' ? datum.reportDate
           : section === 'orders' ? datum.yesterday.date : datum.businessDate
+        // The PMS business date can stay open after local midnight until night audit.
+        const wrongDay = section === 'liveKpi'
+          ? actualDay < (normalized.nightAudit?.currentBusinessDate ?? actualDay)
+          : actualDay !== expectedDay
         const recentFailureAt = Math.max(
           Date.parse(normalized.failures?.[section]?.at ?? '') || 0,
           section === 'businessDaily'
             ? Date.parse(normalized.failures?.nightAudit?.at ?? '') || 0 : 0,
         )
-        datum.stale = actualDay !== expectedDay || now.getTime()
+        datum.stale = wrongDay || now.getTime()
           - Date.parse(datum.observedAt) > staleAfter[section]
           || recentFailureAt > Date.parse(datum.observedAt)
       }

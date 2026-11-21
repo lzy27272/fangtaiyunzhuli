@@ -37,12 +37,12 @@ test('queues one private request, claims it for the service, and publishes termi
   assert.equal(next.state, 'QUEUED')
 }))
 
-test('partial and failed runs expose fixed safe states without changing prior samples', () => fixture(paths => {
-  assert.equal(zhuzhe016RefreshRequestState({ roomstate: 'READ', orders: 'READ',
+test('a run only succeeds when live metrics and the other sections were read', () => fixture(paths => {
+  assert.equal(zhuzhe016RefreshRequestState({ liveKpi: 'READ', roomstate: 'READ', orders: 'READ',
     businessDaily: 'READ', nightAudit: 'READ' }), 'SUCCEEDED')
-  assert.equal(zhuzhe016RefreshRequestState({ roomstate: 'READ', orders: 'FAILED',
-    businessDaily: 'FAILED', nightAudit: 'FAILED' }), 'PARTIAL')
-  assert.equal(zhuzhe016RefreshRequestState({ roomstate: 'FAILED', orders: 'FAILED',
+  assert.equal(zhuzhe016RefreshRequestState({ liveKpi: 'FAILED', roomstate: 'READ', orders: 'READ',
+    businessDaily: 'READ', nightAudit: 'READ' }), 'PARTIAL')
+  assert.equal(zhuzhe016RefreshRequestState({ liveKpi: 'FAILED', roomstate: 'FAILED', orders: 'FAILED',
     businessDaily: 'FAILED', nightAudit: 'FAILED' }), 'FAILED')
   const queued = queueZhuzhe016ShadowRequest(paths, at())
   const active = beginZhuzhe016ShadowRequest(paths, at(1))

@@ -52,47 +52,63 @@ const browser = ({ expireBodyOnNavigation = false, bodyUnavailable = false } = {
   return context
 }
 
-test('night audit uses early verified business date after later navigations invalidate response body', async () => {
+test('live metrics and night audit use the business date captured before navigation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
   try {
     let received
+    let receivedLive
     const outcome = await refreshZhuzhe016Shadow({
       now, statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
       openBrowser: async () => browser({ expireBodyOnNavigation: true }),
       recoverPms: ready,
+      liveKpiProbe: async args => {
+        receivedLive = args
+        await args.page.goto('about:blank')
+        return liveKpi()
+      },
       roomstateProbe: async ({ page }) => { await page.goto('about:blank'); return roomstate() },
       orderProbe: async () => orders(), reportProbe: async () => report(),
       auditProbe: async args => { received = args; return audit() },
     })
     assert.equal(outcome.nightAudit, 'READ')
     assert.equal(outcome.businessDaily, 'READ')
+    assert.equal(outcome.liveKpi, 'READ')
     assert.deepEqual(received.businessContext, {
       state: 'ZHUZHE_BUSINESS_CONTEXT_VERIFIED', ...scope, businessDate: today,
     })
     assert.equal('businessResponse' in received, false)
+    assert.deepEqual(receivedLive.businessContext, received.businessContext)
+    assert.equal('businessResponse' in receivedLive, false)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
-test('business response failure leaves independent sections readable and exposes only a fixed night audit code', async () => {
+test('business response failure leaves independent sections readable and records safe errors', async () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
   try {
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
     const outcome = await refreshZhuzhe016Shadow({
       now, statusPath, openBrowser: async () => browser({ bodyUnavailable: true }),
       recoverPms: ready,
+      liveKpiProbe: async () => assert.fail('wrongly attempted live KPI probe'),
       roomstateProbe: async () => roomstate(),
       orderProbe: async () => orders(), reportProbe: async () => report(),
       auditProbe: async () => { throw new Error('must-not-run') },
     })
     assert.deepEqual(outcome, {
-      roomstate: 'READ', orders: 'READ', businessDaily: 'READ', nightAudit: 'FAILED',
+      liveKpi: 'FAILED', roomstate: 'READ', orders: 'READ', businessDaily: 'READ', nightAudit: 'FAILED',
     })
     const saved = loadZhuzhe016ShadowStatus(statusPath, scope, new Date())
     assert.equal(saved.failures.nightAudit.code, 'AUDIT_BUSINESS_CONTEXT_BODY_UNAVAILABLE')
+    assert.equal(saved.failures.liveKpi.code, 'AUDIT_BUSINESS_CONTEXT_BODY_UNAVAILABLE')
     assert.doesNotMatch(JSON.stringify(saved), /private-browser-detail/u)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 const ready = async ({ page }) => ({ state: 'PMS_READY', page })
+const liveKpi = () => ({
+  ...scope, state: 'SHADOW_LIVE_KPI', businessDate: today,
+  metrics: { estimatedRoomRevenue: '2881.76', estimatedRoomNights: '28',
+    avgDailyRate: '102.92', occupancyRate: '68.29', revpar: '70.29' },
+})
 const roomstate = () => ({
   ...scope, state: 'SHADOW_ROOMSTATE_ONLY', reportDate: today,
   roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,
@@ -122,12 +138,12 @@ const audit = () => ({
   completedAuditModifiedAtFormat: 'LOCAL_SHANGHAI',
 })
 
-test('service exits nonzero when all four probes fail, but allows partial success', () => {
+test('service exits nonzero when all probes fail, but allows partial success', () => {
   assert.equal(zhuzhe016RefreshExitCode({
-    roomstate: 'FAILED', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
+    liveKpi: 'FAILED', roomstate: 'FAILED', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
   }), 1)
   assert.equal(zhuzhe016RefreshExitCode({
-    roomstate: 'READ', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
+    liveKpi: 'FAILED', roomstate: 'READ', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
   }), 0)
 })
 
@@ -161,7 +177,7 @@ test('shadow service can decrypt configured credentials without passing the key 
   assert.doesNotMatch(runner, /env:\s*\{\s*\.\.\.process\.env/u)
 })
 
-test('first failed login writes four scoped failure states without inventing zeros', async () => {
+test('first failed login writes five scoped failure states without inventing zeros', async () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
   try {
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
@@ -171,7 +187,7 @@ test('first failed login writes four scoped failure states without inventing zer
       roomstateProbe: async () => { throw new Error('must-not-run') },
     })
     assert.deepEqual(outcome, {
-      roomstate: 'FAILED', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
+      liveKpi: 'FAILED', roomstate: 'FAILED', orders: 'FAILED', businessDaily: 'FAILED', nightAudit: 'FAILED',
     })
     const saved = loadZhuzhe016ShadowStatus(statusPath, scope, new Date())
     assert.equal(saved.state, 'SHADOW_ONLY')
@@ -179,6 +195,7 @@ test('first failed login writes four scoped failure states without inventing zer
     assert.equal(saved.orders, undefined)
     assert.equal(saved.businessDaily, undefined)
     assert.equal(saved.nightAudit, undefined)
+    assert.equal(saved.liveKpi, undefined)
     assert.equal(saved.failures.orders.code, 'ZHUZHE_LOGIN_REQUIRED')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
@@ -190,20 +207,26 @@ test('failed refresh preserves old section while other verified sections update'
     const options = {
       now, statusPath, openBrowser: async () => browser(),
       recoverPms: ready,
+      liveKpiProbe: async () => liveKpi(),
       orderProbe: async () => orders(), reportProbe: async () => report(),
       auditProbe: async () => audit(),
     }
     assert.deepEqual(await refreshZhuzhe016Shadow({
       ...options, roomstateProbe: async () => roomstate(),
-    }), { roomstate: 'READ', orders: 'READ', businessDaily: 'READ', nightAudit: 'READ' })
+    }), { liveKpi: 'READ', roomstate: 'READ', orders: 'READ', businessDaily: 'READ', nightAudit: 'READ' })
     assert.deepEqual(await refreshZhuzhe016Shadow({
       ...options, roomstateProbe: async () => ({ state: 'LOGIN_REQUIRED' }),
-    }), { roomstate: 'FAILED', orders: 'READ', businessDaily: 'READ', nightAudit: 'READ' })
+      liveKpiProbe: async () => ({ ...liveKpi(), businessDate: yesterday }),
+    }), { liveKpi: 'FAILED', roomstate: 'FAILED', orders: 'READ', businessDaily: 'READ', nightAudit: 'READ' })
     const saved = loadZhuzhe016ShadowStatus(statusPath, scope, new Date())
     assert.equal(saved.roomstate.sellableRooms, 14)
     assert.equal(saved.failures.roomstate.code, 'ZHUZHE_LOGIN_REQUIRED')
     assert.equal(saved.orders.yesterday.bookedOrderCount, 8)
     assert.equal(saved.businessDaily.finality, 'NIGHT_AUDIT_CONFIRMED')
+    assert.equal(saved.liveKpi.businessDate, today)
+    assert.equal(saved.liveKpi.metrics.estimatedRoomRevenue, '2881.76')
+    assert.equal(saved.liveKpi.stale, true)
+    assert.equal(saved.failures.liveKpi.code, 'ZHUZHE_LIVE_KPI_BUSINESS_DATE_MISMATCH')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -219,6 +242,7 @@ test('night audit gate failure leaves the new report as an unverified candidate'
     const outcome = await refreshZhuzhe016Shadow({
       now, statusPath, openBrowser: async () => browser(),
       recoverPms: ready,
+      liveKpiProbe: async () => liveKpi(),
       roomstateProbe: async () => roomstate(),
       orderProbe: async () => orders(), reportProbe: async () => report(),
       auditProbe: async () => incomplete,
@@ -241,12 +265,13 @@ test('recovered official PMS tab is passed to every read-only probe', async () =
       now, statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
       openBrowser: async () => context,
       recoverPms: async () => ({ state: 'PMS_READY', page: nextPage }),
+      liveKpiProbe: async ({ page }) => { probePages.push(page); return liveKpi() },
       roomstateProbe: async ({ page }) => { probePages.push(page); return roomstate() },
       orderProbe: async ({ page }) => { probePages.push(page); return orders() },
       reportProbe: async ({ page }) => { probePages.push(page); return report() },
       auditProbe: async ({ page }) => { probePages.push(page); return audit() },
     })
     assert.equal(outcome.nightAudit, 'READ')
-    assert.deepEqual(probePages, [nextPage, nextPage, nextPage, nextPage])
+    assert.deepEqual(probePages, [nextPage, nextPage, nextPage, nextPage, nextPage])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })

@@ -69,7 +69,7 @@ export function ZhuzheShadowStatusPanel({ context, overview = false }: Props) {
       setError('')
     } catch (cause) {
       if (serial === requestSerial.current) {
-        setError(businessErrorMessage(cause, '读取住哲试点结果失败'))
+        setError(businessErrorMessage(cause, '读取住哲采集结果失败'))
       }
     } finally {
       if (serial === requestSerial.current) setLoading(false)
@@ -89,6 +89,8 @@ export function ZhuzheShadowStatusPanel({ context, overview = false }: Props) {
   const visible = status?.state === 'SHADOW_ONLY'
     && (status.tenantId !== context?.tenantId || status.hotelId !== context?.hotelId)
     ? null : status
+  const live = visible?.liveKpi
+  const liveFailure = visible?.failures?.liveKpi
   const roomstate = visible?.roomstate
   const orders = visible?.orders
   const daily = visible?.businessDaily
@@ -142,12 +144,27 @@ export function ZhuzheShadowStatusPanel({ context, overview = false }: Props) {
         onClick={() => void refresh()}>{loading ? '正在读取…' : '刷新状态'}</button>
     </header> : null}
     {!overview ? <p>以下仅展示脱敏汇总。后台正式采集、KPI 和企业微信播报尚未使用这些试点样本；保存账号密码也不代表接口已采集。</p> : null}
-    {request && requestState ? <p role={request.state === 'FAILED' || request.state === 'PARTIAL' ? 'alert' : 'status'}>最近试点任务：{requestState} · 提交于 {time(request.requestedAt)}{request.completedAt ? ` · 结束于 ${time(request.completedAt)}` : ''}{requestErrorCode ? ` · 错误码 ${requestErrorCode}：${failureHelp(requestErrorCode)}` : ''}</p> : null}
+    {request && requestState ? <p role={request.state === 'FAILED' || request.state === 'PARTIAL' ? 'alert' : 'status'}>最近手动采集：{requestState} · 提交于 {time(request.requestedAt)}{request.completedAt ? ` · 结束于 ${time(request.completedAt)}` : ''}{requestErrorCode ? ` · 错误码 ${requestErrorCode}：${failureHelp(requestErrorCode)}` : ''}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
-    {visible?.state === 'INVALID' ? <p role="alert">试点结果文件校验失败，请管理员检查采集任务。</p> : null}
-    {visible?.state === 'NOT_RUN' ? <p>暂无可展示的试点采集结果。</p> : null}
+    {visible?.state === 'INVALID' ? <p role="alert">住哲采集结果校验失败，请管理员检查采集任务。</p> : null}
+    {!overview && visible?.state === 'NOT_RUN' ? <p>暂无可展示的试点采集结果。</p> : null}
     {overview ? <>
       {!visible && !error ? <p role="status">正在读取住哲 PMS 经营数据…</p> : null}
+      {visible && visible.state !== 'INVALID' ? <section className="zhuzhe-live-metrics" aria-labelledby="zhuzhe-live-heading">
+        <div className="section-heading small"><div>
+          <h2 id="zhuzhe-live-heading">{live?.stale ? '实时经营（上次记录）' : '当前营业日实时经营'}</h2>
+          {live ? <p>营业日 {overviewDate(live.businessDate, live.observedAt, live.stale)} · 住哲实时汇总</p> : null}
+          {liveFailure ? <p role="alert">最近一次实时采集未完成 · {time(liveFailure.at)}。{failureHelp(liveFailure.code)}</p> : null}
+          {!live && !liveFailure ? <p>暂无实时经营数据。</p> : null}
+        </div></div>
+        {live ? <MetricGrid metrics={[
+          ['预计房费', `${live.metrics.estimatedRoomRevenue} 元`],
+          ['预计间夜', `${live.metrics.estimatedRoomNights} 间夜`],
+          ['出租率（OCC）', `${live.metrics.occupancyRate}%`],
+          ['平均房价（ADR）', `${live.metrics.avgDailyRate} 元`],
+          ['单房收益（RevPAR）', `${live.metrics.revpar} 元`],
+        ]} /> : null}
+      </section> : null}
       {roomstate ? <section aria-labelledby="zhuzhe-roomstate-heading">
         <div className="section-heading small"><div>
           <h2 id="zhuzhe-roomstate-heading">房态快照</h2>
@@ -162,7 +179,7 @@ export function ZhuzheShadowStatusPanel({ context, overview = false }: Props) {
       </section> : null}
       {daily ? <section className="zhuzhe-daily-metrics" aria-labelledby="zhuzhe-daily-heading">
         <div className="section-heading small"><div>
-          <h2 id="zhuzhe-daily-heading">经营日报</h2>
+          <h2 id="zhuzhe-daily-heading">历史经营日报</h2>
           <p>营业日 {overviewDate(daily.businessDate, daily.observedAt, daily.stale)} · {daily.finality === 'NIGHT_AUDIT_CONFIRMED' ? '已核对夜审，后续调账可能修订' : '待核对夜审'}</p>
         </div></div>
         <MetricGrid metrics={[

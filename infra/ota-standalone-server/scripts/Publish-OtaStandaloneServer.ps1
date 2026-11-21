@@ -89,6 +89,7 @@ $runtimeSourcePaths = @(
     'tools/uat/zhuzhe-order-shadow-collector.mjs',
     'tools/uat/probe-zhuzhe016-order-counts.mjs',
     'tools/uat/zhuzhe-016-business-daily-probe.mjs',
+    'tools/uat/zhuzhe-016-live-kpi-probe.mjs',
     'tools/uat/zhuzhe-016-final-fact.mjs',
     'tools/uat/zhuzhe-016-nightaudit-context.mjs',
     'tools/uat/zhuzhe-016-night-audit-gate.mjs',

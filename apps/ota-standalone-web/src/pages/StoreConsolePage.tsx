@@ -572,13 +572,13 @@ export function StoreDetailPage({
     )
     try {
       if (zhuzhePilot) {
-        if (!canConfigure) throw new Error('016 住哲试点采集需要门店配置权限。')
-        setShadowProgress('正在提交 016 住哲只读试点采集任务…')
+        if (!canConfigure) throw new Error('016 住哲采集需要门店配置权限。')
+        setShadowProgress('正在提交 016 住哲采集任务…')
         const started = await triggerZhuzheShadowCollection(context, {
           signal: controller.signal,
         })
         if (!isCurrentOperation()) return
-        if (!started.request?.id) throw new Error('试点采集任务未返回编号，请刷新状态后重试。')
+        if (!started.request?.id) throw new Error('采集任务未返回编号，请刷新状态后重试。')
         const deadline = Date.now() + 9 * 60_000
         while (Date.now() < deadline) {
           const status = await loadZhuzheShadowStatus(context, {
@@ -595,26 +595,31 @@ export function StoreDetailPage({
                 && (status.state !== 'SHADOW_ONLY'
                   || status.tenantId !== context.tenantId
                   || status.hotelId !== context.hotelId)) {
-                throw new Error('试点任务已结束，但结果未通过当前门店核验；请刷新状态并联系管理员检查。')
+                throw new Error('任务已结束，结果未通过当前门店核验。请刷新状态并联系管理员检查。')
               }
+              const liveUpdated = status.liveKpi && !status.liveKpi.stale
+                && Date.parse(status.liveKpi.observedAt) >= Date.parse(request.requestedAt)
               if (request.state === 'SUCCEEDED') {
-                setNotice('住哲 PMS 试点采集已完成，已更新下方经营数据。')
+                if (liveUpdated) setNotice('住哲 PMS 采集已完成，实时经营数据已更新。')
+                else setError('本次采集结束，实时经营数据尚未更新。')
               } else {
                 setError(request.state === 'PARTIAL'
-                  ? '住哲 PMS 试点采集部分完成，请查看下方采集明细。'
-                  : '住哲 PMS 试点采集失败，请查看下方采集明细。')
+                  ? liveUpdated
+                    ? '实时经营数据已更新，其他项目部分失败。请查看下方采集明细。'
+                    : '部分项目已更新，实时经营数据尚未更新。请查看下方采集明细。'
+                  : '住哲 PMS 采集失败，请查看下方采集明细。')
               }
               return
             }
             setShadowProgress(request.state === 'RUNNING'
-              ? '016 住哲试点正在读取房态、订单、经营日报与夜审；结果完成后自动更新。'
-              : '016 住哲试点任务已排队，等待云端采集器开始。')
+              ? '正在读取 016 住哲当期实时经营、房态、订单和历史日报。完成后自动刷新。'
+              : '016 住哲采集任务已排队，等待开始。')
           }
           await new Promise<void>((resolve) => window.setTimeout(resolve, 8_000))
           if (!isCurrentOperation()) return
         }
         setShadowPanelVersion((current) => current + 1)
-        throw new Error('016 住哲试点采集等待超过 9 分钟，请查看下方采集任务状态。')
+        throw new Error('016 住哲采集已等待 9 分钟，请查看下方任务状态。')
       }
       const trusted = data.trustedDeviceStatus
       if (!trusted) {
@@ -693,7 +698,9 @@ export function StoreDetailPage({
   }
 
   const summary: HotelSummary = { hotel, monitor: data.monitor, otaSources: data.otaSources, wecom: data.wecom, briefs: data.briefs, incidents: data.incidents, trustedDeviceStatus: data.trustedDeviceStatus, unavailable: dataUnavailable }
-  const pms = pmsState(summary)
+  const pms: { tone: Tone; label: string } = zhuzhePilot
+    ? { tone: 'info', label: '住哲报表' }
+    : pmsState(summary)
   const pmsRepair = pmsRepairState(summary)
   const broadcast = broadcastState(summary)
   const lastCollectionAt = latestSuccessfulCollectionAt(
@@ -709,6 +716,11 @@ export function StoreDetailPage({
     .at(-1)
   const trustedDeviceCollection = data.trustedDeviceStatus?.eligible
     && data.trustedDeviceStatus.mode === 'STORE_TRUSTED_DEVICE'
+  const collectionLabel = zhuzhePilot && !canConfigure
+    ? '采集需管理员'
+    : trustedDeviceCollection && !zhuzhePilot
+      ? (collecting ? '正在调用本机…' : '本机立即采集')
+      : (collecting ? '正在采集…' : '立即采集')
   const pmsAttentionItems = useMemo(() =>
     collectionSection === 'pms'
       ? (data.monitor?.sources ?? [])
@@ -823,19 +835,19 @@ export function StoreDetailPage({
           ) : null}
 
           <div className="section-heading overview-data-heading">
-            <div><h2>{zhuzhePilot ? '住哲 PMS 经营数据' : '总数据预览'}</h2><p>{zhuzhePilot ? '试点数据按房态日期和日报营业日展示。' : 'PMS 与 OTA 最近一次成功采集结果；手工采集仅更新数据，不自动群发。'}</p></div>
+            <div><h2>{zhuzhePilot ? '住哲 PMS 经营数据' : '总数据预览'}</h2><p>{zhuzhePilot ? '住哲报表只读数据，按各报表的营业日或房态日期展示。' : 'PMS 与 OTA 最近一次成功采集结果；手工采集仅更新数据，不自动群发。'}</p></div>
             <div className="overview-data-actions">
               {!zhuzhePilot ? <div className="last-collection-time" aria-label={`最后采集时间：${lastCollectionAt ? formatTime(lastCollectionAt) : '尚未采集'}`}>
                 <span>最后采集时间</span>
                 <strong>{lastCollectionAt ? <time dateTime={lastCollectionAt}>{formatTime(lastCollectionAt)}</time> : '尚未采集'}</strong>
               </div> : null}
-              <button className="primary-button" disabled={collecting || (zhuzhePilot && !canConfigure)} onClick={() => void collect()} type="button"><Icon name="refresh" />{zhuzhePilot ? (collecting ? '正在核验试点…' : canConfigure ? '立即采集试点数据' : '试点采集需管理员') : collecting ? (trustedDeviceCollection ? '正在调用本机…' : '正在采集…') : (trustedDeviceCollection ? '本机立即采集' : '立即采集')}</button>
+              <button className="primary-button" disabled={collecting || (zhuzhePilot && !canConfigure)} onClick={() => void collect()} type="button"><Icon name="refresh" />{collectionLabel}</button>
             </div>
           </div>
           {zhuzhePilot ? (
             canConfigure
               ? <ZhuzheShadowStatusPanel key={`${contextKey}:${shadowPanelVersion}`} context={context} overview />
-              : <EmptyState title="住哲 PMS 试点数据" detail="请使用平台管理员账号查看。" />
+              : <EmptyState title="住哲 PMS 经营数据" detail="请使用平台管理员账号查看。" />
           ) : <div className="metric-table">
             {Object.entries(data.monitor?.metrics ?? {}).slice(0, 8).map(([code, metric]) => (
               <div key={code}><span>{metricLabel(code)}</span><strong>{metric.state === 'AVAILABLE' ? `${metric.value ?? '—'}${unitLabel(metric.unit) ? ` ${unitLabel(metric.unit)}` : ''}` : '—'}</strong><small>{metric.state === 'AVAILABLE' ? '已采集' : businessCodeLabel(metric.state, '数据待确认')}</small></div>

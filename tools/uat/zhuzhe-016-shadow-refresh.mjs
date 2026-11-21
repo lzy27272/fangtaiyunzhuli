@@ -17,6 +17,7 @@ import {
   zhuzhe016ProbeWindow,
 } from './probe-zhuzhe016-order-counts.mjs'
 import { probeZhuzhe016FinalFact } from './zhuzhe-016-business-daily-probe.mjs'
+import { probeZhuzhe016LiveKpi } from './zhuzhe-016-live-kpi-probe.mjs'
 import {
   captureZhuzhe016BusinessContext,
   probeZhuzhe016NightAuditInContext,
@@ -51,7 +52,7 @@ const PROFILE_PATH = zhuzhe016ProfilePath({
   hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
 })
 const SAFE_ERROR = /^[A-Z][A-Z0-9_]{2,63}$/u
-const SECTIONS = ['roomstate', 'orders', 'businessDaily', 'nightAudit']
+const SECTIONS = ['liveKpi', 'roomstate', 'orders', 'businessDaily', 'nightAudit']
 export const zhuzhe016RefreshExitCode = summary =>
   SECTIONS.every(section => summary?.[section] === 'FAILED') ? 1 : 0
 export const zhuzhe016RefreshRequestState = summary => {
@@ -60,6 +61,7 @@ export const zhuzhe016RefreshRequestState = summary => {
     : readCount > 0 ? 'PARTIAL' : 'FAILED'
 }
 const EXPECTED_STATE = {
+  liveKpi: 'SHADOW_LIVE_KPI',
   roomstate: 'SHADOW_ROOMSTATE_ONLY',
   orders: 'SHADOW_READ_ONLY',
   businessDaily: 'SHADOW_REPORT_CANDIDATE',
@@ -109,6 +111,7 @@ const privateProfile = path => {
 export const refreshZhuzhe016Shadow = async ({
   chromium, now = new Date(), openBrowser,
   recoverPms = recoverZhuzhe016Pms,
+  liveKpiProbe = probeZhuzhe016LiveKpi,
   roomstateProbe = probeZhuzhe016FutureRoomstateInContext,
   orderProbe = probeZhuzhe016Orders,
   reportProbe = probeZhuzhe016FinalFact,
@@ -206,6 +209,16 @@ export const refreshZhuzhe016Shadow = async ({
     const today = todayInChina(now)
     const window = zhuzhe016ProbeWindow(today)
     const probes = [
+      ['liveKpi', async () => {
+        if (!businessContext) {
+          throw businessContextError ?? new Error('ZHUZHE_BUSINESS_CONTEXT_MISSING')
+        }
+        const data = await liveKpiProbe({ context, page, hotel: HOTEL, businessContext, now })
+        if (data?.businessDate !== businessContext.businessDate) {
+          throw new Error('ZHUZHE_LIVE_KPI_BUSINESS_DATE_MISMATCH')
+        }
+        return data
+      }],
       ['roomstate', () => roomstateProbe({
         context, page, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
         reportDate: today,

@@ -53,6 +53,7 @@ test('keeps only fixed 016 aggregates and computes independent staleness', () =>
     assert.doesNotMatch(stored, /do-not-store|guestName|roomTypeName|orderNo|rawResponse/u)
     const current = loadZhuzhe016ShadowStatus(path, scope, now)
     assert.equal(current.state, 'SHADOW_ONLY')
+    assert.equal(current.liveKpi, undefined)
     assert.equal(current.roomstate.sellableRooms, 14)
     assert.equal(current.roomstate.stale, false)
     assert.equal(current.orders.stale, false)
@@ -62,6 +63,41 @@ test('keeps only fixed 016 aggregates and computes independent staleness', () =>
     )
     assert.equal(later.roomstate.stale, true)
     assert.equal(later.orders.stale, false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('validates live metrics and preserves the verified PMS business day across midnight', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-'))
+  try {
+    const path = join(root, 'zhuzhe-016-shadow-status.json')
+    const date = '2026-11-21'
+    const observedAt = '2026-11-21T15:59:00.000Z'
+    const afterMidnight = new Date('2026-11-21T16:05:00.000Z')
+    const metrics = { estimatedRoomRevenue: '0', estimatedRoomNights: '28.5',
+      avgDailyRate: '0', occupancyRate: '68.29', revpar: '0' }
+    const input = {
+      ...candidate(), updatedAt: observedAt,
+      liveKpi: {
+        ...scope, state: 'SHADOW_LIVE_KPI', businessDate: date, observedAt,
+        metrics: { ...metrics, guestName: 'do-not-store' },
+        rawResponse: 'do-not-store',
+      },
+    }
+    writeZhuzhe016ShadowStatus(path, input, afterMidnight)
+    const stored = readFileSync(path, 'utf8')
+    assert.doesNotMatch(stored, /rawResponse|do-not-store|guestName/u)
+    const status = loadZhuzhe016ShadowStatus(path, scope, afterMidnight)
+    assert.deepEqual(status.liveKpi.metrics, metrics)
+    assert.equal(status.liveKpi.businessDate, date)
+    assert.equal(status.liveKpi.stale, false)
+    assert.equal(loadZhuzhe016ShadowStatus(path, scope,
+      new Date('2026-11-21T19:01:00.000Z')).liveKpi.stale, true)
+    input.liveKpi.metrics.occupancyRate = '100.01'
+    assert.equal(normalizeZhuzhe016ShadowStatus(input, afterMidnight)
+      .liveKpi.metrics.occupancyRate, '100.01')
+    input.liveKpi.metrics.occupancyRate = '100.01%'
+    assert.throws(() => normalizeZhuzhe016ShadowStatus(input, afterMidnight),
+      /ZHUZHE_SHADOW_STATUS_INVALID/u)
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 

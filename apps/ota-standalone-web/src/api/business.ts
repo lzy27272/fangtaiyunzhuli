@@ -201,10 +201,23 @@ export interface ZhuzheShadowStatusView {
   tenantId?: string
   hotelId?: string
   updatedAt?: string
-  failures?: Partial<Record<'roomstate' | 'orders' | 'businessDaily' | 'nightAudit', {
+  failures?: Partial<Record<'liveKpi' | 'roomstate' | 'orders' | 'businessDaily' | 'nightAudit', {
     at: string
     code: string
   }>>
+  liveKpi?: {
+    state: 'SHADOW_LIVE_KPI'
+    observedAt: string
+    stale: boolean
+    businessDate: string
+    metrics: {
+      estimatedRoomRevenue: string
+      estimatedRoomNights: string
+      avgDailyRate: string
+      occupancyRate: string
+      revpar: string
+    }
+  }
   roomstate?: {
     state: 'SHADOW_ROOMSTATE_ONLY'
     observedAt: string

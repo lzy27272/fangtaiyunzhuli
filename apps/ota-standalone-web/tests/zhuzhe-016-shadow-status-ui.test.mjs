@@ -90,13 +90,8 @@ test('failed 016 manual collection shows its failure code without a previous sam
   assert.match(html, /暂无可展示的试点采集结果/u)
 })
 
-test('the overview displays zero sellable rooms and dated report values with distinct meanings', () => {
+function renderOverview(view) {
   let index = 0
-  const view = {
-    ...status,
-    roomstate: { ...status.roomstate, sellableRooms: 0 },
-    businessDaily: { ...status.businessDaily, occupancyRateUnit: 'UNVERIFIED' },
-  }
   const exports = {}
   runInNewContext(output, {
     exports, Date, window: {},
@@ -110,15 +105,52 @@ test('the overview displays zero sellable rooms and dated report values with dis
       : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
         : require(id),
   })
-  const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
+  return renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
     context: { tenantId: status.tenantId, hotelId: status.hotelId },
     overview: true,
   }))
+}
+
+test('an older capture only shows the historical report and labels missing live metrics', () => {
+  const html = renderOverview({
+    ...status,
+    roomstate: { ...status.roomstate, sellableRooms: 0 },
+    businessDaily: { ...status.businessDaily, occupancyRateUnit: 'UNVERIFIED' },
+  })
+  assert.match(html, /当前营业日实时经营.*暂无实时经营数据/u)
   assert.match(html, /房态快照.*2026-11-21.*上次记录，已过期.*剩余可售房<\/span><strong>0 间/u)
-  assert.match(html, /经营日报.*营业日 2026-11-20.*待核对夜审.*房费收入<\/span><strong>2800.00 元/u)
+  assert.match(html, /历史经营日报.*营业日 2026-11-20.*待核对夜审.*房费收入<\/span><strong>2800.00 元/u)
   assert.match(html, /房晚<\/span><strong>18 间夜/u)
   assert.match(html, /出租率（OCC）<\/span><strong>单位待核验/u)
-  assert.doesNotMatch(html, /当日预计房费|当日已售间夜|43\.9%/u)
+  assert.doesNotMatch(html, /预计房费|预计间夜|43\.9%/u)
+})
+
+test('current live figures show their own business date before the historical report', () => {
+  const liveKpi = {
+    state: 'SHADOW_LIVE_KPI', stale: false, businessDate: '2026-11-21',
+    observedAt: '2026-11-21T09:34:00.000Z',
+    metrics: {
+      estimatedRoomRevenue: '2881.76', estimatedRoomNights: '28',
+      occupancyRate: '68.29', avgDailyRate: '102.92', revpar: '70.29',
+    },
+  }
+  const html = renderOverview({ ...status, liveKpi })
+  const liveSection = html.match(/<section class="zhuzhe-live-metrics".*?<\/section>/u)?.[0]
+  assert.ok(liveSection)
+  assert.match(liveSection, /当前营业日实时经营.*营业日 2026-11-21.*采集于 2026\/11\/21 17:34:00/u)
+  for (const value of ['2881.76 元', '28 间夜', '68.29%', '102.92 元', '70.29 元']) {
+    assert.ok(liveSection.includes(`<strong>${value}</strong>`), value)
+  }
+  assert.doesNotMatch(liveSection, /2026-11-20|2800\.00 元/u)
+  assert.match(html.slice(html.indexOf(liveSection) + liveSection.length), /历史经营日报.*营业日 2026-11-20/u)
+
+  const retry = renderOverview({
+    ...status,
+    liveKpi: { ...liveKpi, stale: true, metrics: { ...liveKpi.metrics, estimatedRoomRevenue: '0' } },
+    failures: { liveKpi: { at: '2026-11-21T10:34:00.000Z', code: 'ZH_HOME_TIMEOUT' } },
+  })
+  assert.match(retry, /实时经营（上次记录）.*上次记录，已过期.*最近一次实时采集未完成.*平台暂时没有及时返回/u)
+  assert.match(retry, /预计房费<\/span><strong>0 元/u)
 })
 
 test('a delayed 016 response cannot overwrite status after switching hotels', async () => {
