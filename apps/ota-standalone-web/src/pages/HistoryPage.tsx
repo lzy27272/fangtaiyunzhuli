@@ -29,6 +29,7 @@ import { WeComStoreRepairSummary } from './WeComStoreRepairSummary'
 interface Props {
   context: HotelContext | null
   canConfigure: boolean
+  formalBroadcastPending?: boolean
   onStatusChanged?: () => void
   onOpenPeoplePermissions?: () => void
 }
@@ -124,7 +125,9 @@ const createManualReplayOperationKey = (): string => {
 const createHotSellingRetryOperationKey = (deliveryId: string): string =>
   `HOT_SELLING_RETRY_${deliveryId.replaceAll('-', '').toUpperCase()}`
 
-export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeoplePermissions }: Props) {
+export function HistoryPage({
+  context, canConfigure, formalBroadcastPending = false, onStatusChanged, onOpenPeoplePermissions,
+}: Props) {
   const [briefs, setBriefs] = useState<BriefView[]>([])
   const [incidents, setIncidents] = useState<IncidentView[]>([])
   const [outbox, setOutbox] = useState<OutboxPreview[]>([])
@@ -147,7 +150,8 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
   const [replayResult, setReplayResult] =
     useState<WeComManualReplayView | null>(null)
   const [notice, setNotice] = useState('')
-  const [error, setError] = useState('')
+  const [readError, setReadError] = useState('')
+  const [actionError, setActionError] = useState('')
   const replayOperationRef = useRef<{
     collectionRunId: string
     operationKey: string
@@ -162,7 +166,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
     if (!tenantId || !hotelId) return
     const activeContext = { tenantId, hotelId }
     setLoading(true)
-    setError('')
+    setReadError('')
     try {
       const [briefRows, incidentRows, outboxRows, config] = await Promise.all([
         loadBriefs(activeContext),
@@ -181,7 +185,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       setBroadcastIntervalHours(configuredBroadcastInterval(config))
     } catch (cause) {
       if (sequence !== refreshSequenceRef.current) return
-      setError(businessErrorMessage(cause, '读取历史失败'))
+      setReadError(businessErrorMessage(cause, '读取历史失败'))
     } finally {
       if (sequence === refreshSequenceRef.current) setLoading(false)
     }
@@ -201,23 +205,28 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
     setRetryingDeliveryId(null)
     setReplayResult(null)
     setNotice('')
+    setActionError('')
     return () => {
       replayAttemptRef.current += 1
     }
   }, [hotelId, tenantId])
 
   async function saveAutomation() {
-    if (!context) return
+    if (!context || !canConfigure || !weComConfig) return
+    if (formalBroadcastPending && broadcastIntervalHours > 0 && !configuredBroadcastInterval(weComConfig)) {
+      setActionError('正式企微播报待接入，暂不能开启自动播报。')
+      return
+    }
     if (
       broadcastIntervalHours > 0
       && broadcastStartHour === broadcastQuietHour
     ) {
       setNotice('')
-      setError('每日播报开始时间与静默时间不能相同。')
+      setActionError('每日播报开始时间与静默时间不能相同。')
       return
     }
     setSavingWeCom(true)
-    setError('')
+    setActionError('')
     setNotice('')
     try {
       const webhookUpdate = webhookDraft.trim()
@@ -247,26 +256,28 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       setWebhookDraft('')
       setClearWebhook(false)
       setNotice(
-        savedInterval > 0
-          ? `播报设置已保存：每日 ${String(savedStartHour).padStart(2, '0')}:00 开始、${String(savedQuietHour).padStart(2, '0')}:00 静默，${broadcastIntervalLabel(savedInterval)}；群内修复链接${savedRepairLinkEnabled ? '已开启' : '已停止'}。`
-          : `门店播报已暂停；群内修复链接${savedRepairLinkEnabled ? '仍保持开启' : '已停止'}。PMS 数据仍每小时采集一次。`,
+        formalBroadcastPending
+          ? '门店配置已保存。正式企微播报待接入。'
+          : savedInterval > 0
+            ? `播报设置已保存：每日 ${String(savedStartHour).padStart(2, '0')}:00 开始、${String(savedQuietHour).padStart(2, '0')}:00 静默，${broadcastIntervalLabel(savedInterval)}；群内修复链接${savedRepairLinkEnabled ? '已开启' : '已停止'}。`
+            : `门店播报已暂停；群内修复链接${savedRepairLinkEnabled ? '仍保持开启' : '已停止'}。PMS 数据仍每小时采集一次。`,
       )
       onStatusChanged?.()
     } catch (cause) {
-      setError(businessErrorMessage(cause, '保存企微配置失败'))
+      setActionError(businessErrorMessage(cause, '保存企微配置失败'))
     } finally {
       setSavingWeCom(false)
     }
   }
 
   async function sendTest() {
-    if (!context || !weComConfig?.endpointSha256) return
+    if (!context || !canConfigure || formalBroadcastPending || !weComConfig?.endpointSha256) return
     if (!window.confirm(
       '将向当前门店企微群发送带“测试消息”标识的非全员提醒模板。'
       + '售罄预警等 @所有人 模板不会从此入口发送。是否继续？',
     )) return
     setSendingTest(true)
-    setError('')
+    setActionError('')
     setNotice('')
     try {
       const result = await sendWeComTestSuite(
@@ -303,7 +314,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       )
       await refresh()
     } catch (cause) {
-      setError(businessErrorMessage(cause, '企微测试发送失败'))
+      setActionError(businessErrorMessage(cause, '企微测试发送失败'))
     } finally {
       setSendingTest(false)
     }
@@ -313,6 +324,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
     if (
       !context
       || !canConfigure
+      || formalBroadcastPending
       || !message.retryEligible
       || retryingDeliveryId
       || !weComConfig?.enabled
@@ -323,7 +335,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
     )
     if (!confirmed) return
     setRetryingDeliveryId(message.eventId)
-    setError('')
+    setActionError('')
     setNotice('')
     try {
       const result = await retryHotSellingSoldOutAlert(
@@ -340,7 +352,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       } else if (result.delivery?.deliveryStatus === 'DELIVERED') {
         setNotice('已重新采集并发送热销房型售罄预警，企业微信确认接收。')
       } else {
-        setError(
+        setActionError(
           result.delivery
             ? weComDeliveryDiagnostic(result.delivery)
             : '预警重试未完成，请刷新后查看发送记录。',
@@ -349,7 +361,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       await refresh()
       onStatusChanged?.()
     } catch (cause) {
-      setError(businessErrorMessage(cause, '热销房型预警重试失败'))
+      setActionError(businessErrorMessage(cause, '热销房型预警重试失败'))
       await refresh()
     } finally {
       setRetryingDeliveryId(null)
@@ -382,19 +394,23 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
     || Boolean(webhookDraft.trim())
     || clearWebhook
   )
-  const nextSavedBroadcast = legacyBroadcastSchedule
-    ? '沿用原播报时段；保存本页设置后显示'
-    : nextBroadcastLabel(
-        savedBroadcastStartHour,
-        savedBroadcastQuietHour,
-        savedBroadcastInterval,
-        weComConfig?.sendMinute ?? 6,
-      )
+  const broadcastScheduled = !formalBroadcastPending && savedBroadcastInterval > 0
+  const nextSavedBroadcast = formalBroadcastPending
+    ? '正式企微播报待接入'
+    : legacyBroadcastSchedule
+      ? '沿用原播报时段；保存本页设置后显示'
+      : nextBroadcastLabel(
+          savedBroadcastStartHour,
+          savedBroadcastQuietHour,
+          savedBroadcastInterval,
+          weComConfig?.sendMinute ?? 6,
+        )
 
   async function replayLatestBrief() {
     if (
       !context
       || !canConfigure
+      || formalBroadcastPending
       || replaying
       || !latestCompleteBrief
       || !weComConfig?.enabled
@@ -420,7 +436,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
     const attempt = ++replayAttemptRef.current
     setReplaying(true)
     setReplayResult(null)
-    setError('')
+    setActionError('')
     setNotice('')
     try {
       const result = await replayLatestWeComBrief(
@@ -448,7 +464,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       onStatusChanged?.()
     } catch (cause) {
       if (attempt !== replayAttemptRef.current) return
-      setError(businessErrorMessage(cause, '补发最新正式播报失败'))
+      setActionError(businessErrorMessage(cause, '补发最新正式播报失败'))
     } finally {
       if (attempt === replayAttemptRef.current) setReplaying(false)
     }
@@ -460,9 +476,14 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
         <div>
           <p className="eyebrow">门店播报设置</p>
           <h2>播报设置与记录</h2>
-          <p>优先设置当前门店的播报开关和时段，再查看企业微信发送记录。</p>
+          <p>{formalBroadcastPending
+            ? '查看当前门店的播报配置和企业微信发送记录。'
+            : '优先设置当前门店的播报开关和时段，再查看企业微信发送记录。'}</p>
         </div>
-        <button className="secondary" disabled={!context || loading} type="button" onClick={refresh}>
+        <button className="secondary" disabled={!context || loading} type="button" onClick={() => {
+          setActionError('')
+          void refresh()
+        }}>
           刷新记录
         </button>
       </div>
@@ -470,36 +491,43 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
       {!context ? (
         <div className="state-panel">请先在顶部载入租户和门店。</div>
       ) : (
-        <StatePanel loading={loading} error={error}>
+        <StatePanel loading={loading} error={readError}>
+          {actionError ? <div className="state-panel error-state" role="alert">{actionError}</div> : null}
           <section className="wecom-automation-card">
             <div className="page-heading">
               <div>
                 <p className="eyebrow">当前门店独立设置</p>
                 <h3>播报开关与频率</h3>
-                <p>
+                <p>{formalBroadcastPending
+                  ? '住哲经营报表已接入只读采集。企业微信群机器人配置和发送记录可在本页查看。'
+                  : <>
                   在这里直接开启或暂停当前门店播报，并设置每日开始、静默时间和播报频率。暂停后仅停止群消息，
                   PMS 数据仍按每小时一次采集。群内修复链接使用独立开关，关闭后不影响已绑定管理员私聊接手。
                   热销房型售罄预警固定 @所有人，例行简报不提醒全员。
-                </p>
+                </>}</p>
               </div>
-              <b className={savedBroadcastInterval > 0 ? 'broadcast-state-pill enabled' : 'broadcast-state-pill paused'}>
-                {savedBroadcastInterval > 0 ? '当前：播报已开启' : '当前：播报已暂停'}
+              <b className={broadcastScheduled ? 'broadcast-state-pill enabled' : 'broadcast-state-pill paused'}>
+                {formalBroadcastPending ? '正式播报待接入' : broadcastScheduled ? '当前：播报已开启' : '当前：播报已暂停'}
               </b>
             </div>
 
-            <div className={savedBroadcastInterval > 0 ? 'broadcast-current-state enabled' : 'broadcast-current-state paused'}>
+            <div className={broadcastScheduled ? 'broadcast-current-state enabled' : 'broadcast-current-state paused'}>
               <div>
-                <strong>{savedBroadcastInterval > 0 ? '企业微信群会按计划收到播报' : '企业微信群目前不会收到自动播报'}</strong>
+                <strong>{formalBroadcastPending
+                  ? '正式企微播报待接入'
+                  : broadcastScheduled ? '企业微信群会按计划收到播报' : '企业微信群目前不会收到自动播报'}</strong>
                 <span>
-                  {savedBroadcastInterval > 0
-                    ? `下一次计划播报：${nextSavedBroadcast}（北京时间）`
-                    : '采集没有停止，恢复播报后会继续使用最新 PMS 数据。'}
+                  {formalBroadcastPending
+                    ? '经营报表可在门店概览查看。正式简报接入后才支持自动播报、模板测试和补发。'
+                    : broadcastScheduled
+                      ? `下一次计划播报：${nextSavedBroadcast}（北京时间）`
+                      : '采集没有停止，恢复播报后会继续使用最新 PMS 数据。'}
                 </span>
               </div>
-              {scheduleChanged ? <b role="status">有修改尚未保存</b> : <b>设置已生效</b>}
+              {scheduleChanged ? <b role="status">有修改尚未保存</b> : <b>{formalBroadcastPending ? '配置已保存' : '设置已生效'}</b>}
             </div>
 
-            {legacyBroadcastSchedule ? (
+            {legacyBroadcastSchedule && !formalBroadcastPending ? (
               <div className="wecom-schedule-note" role="status">
                 当前沿用原播报时段，保存后按本页设置执行。
               </div>
@@ -508,12 +536,14 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
             <label className={broadcastEnabled ? 'broadcast-master-toggle enabled' : 'broadcast-master-toggle paused'}>
               <span>
                 <strong>启用当前门店自动播报</strong>
-                <small>{broadcastEnabled ? '保存后按下方时段自动发送' : '关闭时只采集数据，不发送企业微信群消息'}</small>
+                <small>{formalBroadcastPending
+                  ? '正式企微播报接入后可开启'
+                  : broadcastEnabled ? '保存后按下方时段自动发送' : '关闭时只采集数据，不发送企业微信群消息'}</small>
               </span>
               <input
                 aria-label="启用当前门店自动播报"
                 checked={broadcastEnabled}
-                disabled={!canConfigure || savingWeCom || clearWebhook}
+                disabled={!canConfigure || savingWeCom || clearWebhook || (formalBroadcastPending && savedBroadcastInterval === 0)}
                 type="checkbox"
                 onChange={(event) => setBroadcastIntervalHours(
                   event.target.checked
@@ -651,7 +681,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
             <div className="heading-actions">
               <button
                 className="primary-button"
-                disabled={!canConfigure || savingWeCom}
+                disabled={!canConfigure || savingWeCom || !weComConfig}
                 type="button"
                 onClick={saveAutomation}
               >
@@ -661,6 +691,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
                 disabled={
                   !canConfigure
                   || sendingTest
+                  || formalBroadcastPending
                   || !weComConfig?.webhookConfigured
                 }
                 type="button"
@@ -671,10 +702,10 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
                   : '采集并发送安全测试模板'}
               </button>
             </div>
-            <p className="form-note">
+            {!formalBroadcastPending ? <p className="form-note">
               测试消息带有醒目标识且不提醒全员；售罄预警、经营综合简报等
               @所有人 模板不会由此按钮发送。
-            </p>
+            </p> : null}
           </section>
 
           <WeComStoreRepairSummary
@@ -689,14 +720,15 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
                 <div>
                   <p className="eyebrow">正式播报补发</p>
                   <h3>补发最新正式播报</h3>
-                  <p>
+                  <p>{formalBroadcastPending ? '正式播报接入后可补发。' : <>
                     手工采集仅更新数据，不自动群发。此操作使用最新完整数据补发正式播报，
                     提交前会再次确认，避免产生重复播报。
-                  </p>
+                  </>}</p>
                 </div>
                 <button
                   disabled={
                     replaying
+                    || formalBroadcastPending
                     || !latestCompleteBrief
                     || !weComConfig?.enabled
                     || !weComConfig.webhookConfigured
@@ -720,7 +752,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
                 </span>
                 <span>
                   自动推送｜
-                  {weComConfig?.enabled ? '已启用' : '未启用'}
+                  {formalBroadcastPending ? '待接入' : weComConfig?.enabled ? '已启用' : '未启用'}
                 </span>
               </div>
               {replayResult ? (
@@ -823,9 +855,11 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
 
           <section className="outbox-section">
             <h3>企业微信发送记录</h3>
-            <p>
+            <p>{formalBroadcastPending
+              ? '此处保留已产生的企业微信发送记录。'
+              : <>
               系统会自动避免重复发送；结果待确认或已有部分送达时不会重试。明确失败可由管理员重新采集当前库存后重试一次。
-            </p>
+            </>}</p>
             {outbox.map((message) => (
               <article className="outbox-card" key={message.messageKey}>
                 <header>
@@ -852,7 +886,7 @@ export function HistoryPage({ context, canConfigure, onStatusChanged, onOpenPeop
                   <div className="outbox-diagnostic" role="status">
                     <b>{businessCodeLabel(message.reasonCode, '原因待确认')}</b>
                     <span>{weComDeliveryDiagnostic(message)}</span>
-                    {message.retryEligible && canConfigure ? (
+                    {message.retryEligible && canConfigure && !formalBroadcastPending ? (
                       <button
                         className="secondary"
                         disabled={

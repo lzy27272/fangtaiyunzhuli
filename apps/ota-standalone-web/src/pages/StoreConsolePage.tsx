@@ -100,6 +100,13 @@ const pmsDisplayName = (hotel: SimulationHotelView) =>
     ? hotel.pmsSystemName
     : PMS_LABELS[hotel.pmsSystemCode]
 
+const isZhuzhePilotStore = (hotel: SimulationHotelView) =>
+  hotel.tenantId === '10000000-0000-4000-8000-000000000001'
+  && hotel.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
+  && hotel.hotelCode === '016'
+  && hotel.pmsSystemCode === 'OTHER'
+  && /住哲|旅智云/u.test(hotel.pmsSystemName)
+
 const formatTime = (value?: string | null) => {
   if (!value) return '尚未上报'
   const date = new Date(value)
@@ -161,6 +168,9 @@ function pmsState(summary: HotelSummary): { tone: Tone; label: string } {
 }
 
 function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string; tab: StoreTab } {
+  if (isZhuzhePilotStore(summary.hotel)) {
+    return { tone: 'warning', label: '正式播报待接入', tab: 'broadcast' }
+  }
   const failedIncident = summary.incidents.some((item) =>
     /BROADCAST|DELIVERY|WECOM|MESSAGE/i.test(item.type) && !/CLOSED|RESOLVED/i.test(item.status))
   const failedDelivery = ['REJECTED', 'AMBIGUOUS']
@@ -470,11 +480,7 @@ export function StoreDetailPage({
   const collectionAbortRef = useRef<AbortController | null>(null)
   const refreshSequenceRef = useRef(0)
   const contextKey = `${context.tenantId}\u0000${context.hotelId}`
-  const zhuzhePilot = hotel.tenantId === '10000000-0000-4000-8000-000000000001'
-    && hotel.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
-    && hotel.hotelCode === '016'
-    && hotel.pmsSystemCode === 'OTHER'
-    && /住哲|旅智云/u.test(hotel.pmsSystemName)
+  const zhuzhePilot = isZhuzhePilotStore(hotel)
 
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequenceRef.current
@@ -913,7 +919,7 @@ export function StoreDetailPage({
         </div>
       ) : null}
 
-      {!loading && tab === 'broadcast' ? <div className="embedded-legacy-page"><HistoryPage context={context} canConfigure={canConfigure} onStatusChanged={() => void refresh()} onOpenPeoplePermissions={onOpenPeoplePermissions} /></div> : null}
+      {!loading && tab === 'broadcast' ? <div className="embedded-legacy-page"><HistoryPage context={context} canConfigure={canConfigure} formalBroadcastPending={zhuzhePilot} onStatusChanged={() => void refresh()} onOpenPeoplePermissions={onOpenPeoplePermissions} /></div> : null}
     </section>
   )
 }
