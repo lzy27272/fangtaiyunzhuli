@@ -59,6 +59,37 @@ test('the 016 card labels stale and unverified values and gives a login repair s
   assert.doesNotMatch(html, /LOGIN_REQUIRED|SHADOW_REPORT_CANDIDATE/u)
 })
 
+test('failed 016 manual collection shows its failure code without a previous sample', () => {
+  const exports = {}
+  let index = 0
+  runInNewContext(output, {
+    exports, Date, window: {},
+    require: id => id === 'react' ? {
+      ...React,
+      useState: () => [[{
+        state: 'NOT_RUN',
+        request: {
+          id: 'request-016', state: 'FAILED',
+          requestedAt: '2026-11-21T06:00:00.000Z',
+          errorCode: 'LOGIN_REQUIRED',
+        },
+      }, false, ''][index++], () => {}],
+      useCallback: fn => fn,
+      useEffect: () => {},
+      useRef: () => ({ current: 0 }),
+    } : id === '../api/business' ? { loadZhuzheShadowStatus: async () => ({}) }
+      : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
+        : require(id),
+  })
+  const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
+    context: { tenantId: status.tenantId, hotelId: status.hotelId },
+  }))
+  assert.match(html, /本次失败/u)
+  assert.match(html, /LOGIN_REQUIRED/u)
+  assert.match(html, /云端隔离浏览器重新登录/u)
+  assert.match(html, /暂无可展示的试点采集结果/u)
+})
+
 test('a delayed 016 response cannot overwrite status after switching hotels', async () => {
   const effects = []
   const pending = new Map()

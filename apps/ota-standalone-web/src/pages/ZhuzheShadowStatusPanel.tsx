@@ -85,6 +85,14 @@ export function ZhuzheShadowStatusPanel({ context }: Props) {
   const orders = visible?.orders
   const daily = visible?.businessDaily
   const audit = visible?.nightAudit
+  const request = visible?.request
+  const requestState = request?.state === 'QUEUED' ? '排队中'
+    : request?.state === 'RUNNING' ? '正在采集'
+      : request?.state === 'SUCCEEDED' ? '本次完成'
+        : request?.state === 'PARTIAL' ? '部分完成'
+          : request?.state === 'FAILED' ? '本次失败' : null
+  const requestErrorCode = request?.errorCode && /^[A-Z][A-Z0-9_]{0,79}$/u.test(request.errorCode)
+    ? request.errorCode : null
   return <section className="report-source-card" aria-label="016 住哲只读采集验证">
     <header>
       <div><span>016 住哲试点</span><strong>真实数据只读核验</strong></div>
@@ -92,6 +100,7 @@ export function ZhuzheShadowStatusPanel({ context }: Props) {
         onClick={() => void refresh()}>{loading ? '正在读取…' : '刷新状态'}</button>
     </header>
     <p>以下仅展示脱敏汇总。后台正式采集、KPI 和企业微信播报尚未使用这些试点样本；保存账号密码也不代表接口已采集。</p>
+    {request && requestState ? <p role={request.state === 'FAILED' || request.state === 'PARTIAL' ? 'alert' : 'status'}>最近试点任务：{requestState} · 提交于 {time(request.requestedAt)}{request.completedAt ? ` · 结束于 ${time(request.completedAt)}` : ''}{requestErrorCode ? ` · 错误码 ${requestErrorCode}：${failureHelp(requestErrorCode)}` : ''}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {visible?.state === 'INVALID' ? <p role="alert">试点结果文件校验失败，请管理员检查采集任务。</p> : null}
     {visible?.state === 'NOT_RUN' ? <p>暂无可展示的试点采集结果。</p> : null}

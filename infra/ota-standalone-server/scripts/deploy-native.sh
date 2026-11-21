@@ -29,6 +29,9 @@ scheduler_pause_created=false
 zhuzhe_timer_unit_present=false
 zhuzhe_timer_was_enabled=false
 zhuzhe_timer_was_active=false
+zhuzhe_path_unit_present=false
+zhuzhe_path_was_enabled=false
+zhuzhe_path_was_active=false
 zhuzhe_timer_quiesced=false
 zhuzhe_installer_touched=false
 
@@ -437,6 +440,16 @@ restore_zhuzhe_timer_without_unit_change() {
       systemctl start sifangguan-zhuzhe016-shadow.timer
     fi
   fi
+  if [[ ${zhuzhe_path_unit_present} == true ]]; then
+    if [[ ${zhuzhe_path_was_enabled} == true ]]; then
+      systemctl enable sifangguan-zhuzhe016-shadow.path
+    else
+      systemctl disable sifangguan-zhuzhe016-shadow.path 2>/dev/null || true
+    fi
+    if [[ ${zhuzhe_path_was_active} == true ]]; then
+      systemctl start sifangguan-zhuzhe016-shadow.path
+    fi
+  fi
   zhuzhe_timer_quiesced=false
 }
 
@@ -466,10 +479,20 @@ recover_pre_switch_release() {
 rollback_release() {
   local rollback_failed=0
   rollback_armed=false
-  if [[ ${zhuzhe_timer_quiesced} == true \
-    && -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.timer ]]; then
-    if ! systemctl stop sifangguan-zhuzhe016-shadow.timer \
-      || ! wait_for_zhuzhe_service_stop; then
+  if [[ ${zhuzhe_timer_quiesced} == true ]]; then
+    if [[ -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.path ]]; then
+      if ! systemctl stop sifangguan-zhuzhe016-shadow.path; then
+        echo 'ZHUZHE_SHADOW_PATH_NOT_QUIESCED_ROLLBACK_STOPPED' >&2
+        return 1
+      fi
+    fi
+    if [[ -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.timer ]]; then
+      if ! systemctl stop sifangguan-zhuzhe016-shadow.timer; then
+        echo 'ZHUZHE_SHADOW_TIMER_NOT_QUIESCED_ROLLBACK_STOPPED' >&2
+        return 1
+      fi
+    fi
+    if ! wait_for_zhuzhe_service_stop; then
       echo 'ZHUZHE_SHADOW_NOT_QUIESCED_ROLLBACK_STOPPED' >&2
       return 1
     fi
@@ -504,6 +527,9 @@ rollback_release() {
       if ! ZHUZHE_RESTORE_TIMER_INSTALLED="${zhuzhe_timer_unit_present}" \
         ZHUZHE_RESTORE_TIMER_ENABLED="${zhuzhe_timer_was_enabled}" \
         ZHUZHE_RESTORE_TIMER_ACTIVE="${zhuzhe_timer_was_active}" \
+        ZHUZHE_RESTORE_PATH_INSTALLED="${zhuzhe_path_unit_present}" \
+        ZHUZHE_RESTORE_PATH_ENABLED="${zhuzhe_path_was_enabled}" \
+        ZHUZHE_RESTORE_PATH_ACTIVE="${zhuzhe_path_was_active}" \
         bash "${release_dir}/infra/ota-standalone-server/scripts/configure-zhuzhe016-shadow.sh" rollback; then
         rollback_failed=1
       fi
@@ -565,6 +591,16 @@ if [[ ${requires_api_quiesce} == true ]]; then
 
   if component_enabled full || component_enabled api; then
     zhuzhe_timer_quiesced=true
+    if [[ -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.path ]]; then
+      zhuzhe_path_unit_present=true
+      if systemctl is-enabled --quiet sifangguan-zhuzhe016-shadow.path; then
+        zhuzhe_path_was_enabled=true
+      fi
+      if systemctl is-active --quiet sifangguan-zhuzhe016-shadow.path; then
+        zhuzhe_path_was_active=true
+      fi
+      systemctl stop sifangguan-zhuzhe016-shadow.path
+    fi
     if [[ -f /etc/systemd/system/sifangguan-zhuzhe016-shadow.timer ]]; then
       zhuzhe_timer_unit_present=true
       if systemctl is-enabled --quiet sifangguan-zhuzhe016-shadow.timer; then
@@ -574,8 +610,8 @@ if [[ ${requires_api_quiesce} == true ]]; then
         zhuzhe_timer_was_active=true
       fi
       systemctl stop sifangguan-zhuzhe016-shadow.timer
-      wait_for_zhuzhe_service_stop
     fi
+    wait_for_zhuzhe_service_stop
   fi
 
   systemctl stop sifangguan-ota-api.service
@@ -727,12 +763,20 @@ if component_enabled full || component_enabled api; then
   zhuzhe_installer_touched=true
   desired_zhuzhe_timer_enabled=true
   desired_zhuzhe_timer_active=true
+  desired_zhuzhe_path_enabled=true
+  desired_zhuzhe_path_active=true
   if [[ ${zhuzhe_timer_unit_present} == true ]]; then
     desired_zhuzhe_timer_enabled=${zhuzhe_timer_was_enabled}
     desired_zhuzhe_timer_active=${zhuzhe_timer_was_active}
   fi
+  if [[ ${zhuzhe_path_unit_present} == true ]]; then
+    desired_zhuzhe_path_enabled=${zhuzhe_path_was_enabled}
+    desired_zhuzhe_path_active=${zhuzhe_path_was_active}
+  fi
   if ! ZHUZHE_TARGET_TIMER_ENABLED="${desired_zhuzhe_timer_enabled}" \
-    ZHUZHE_TARGET_TIMER_ACTIVE="${desired_zhuzhe_timer_active}" bash \
+    ZHUZHE_TARGET_TIMER_ACTIVE="${desired_zhuzhe_timer_active}" \
+    ZHUZHE_TARGET_PATH_ENABLED="${desired_zhuzhe_path_enabled}" \
+    ZHUZHE_TARGET_PATH_ACTIVE="${desired_zhuzhe_path_active}" bash \
     "${release_dir}/infra/ota-standalone-server/scripts/configure-zhuzhe016-shadow.sh" install; then
     echo "ZHUZHE_SHADOW_TIMER_CONFIGURATION_FAILED" >&2
     false

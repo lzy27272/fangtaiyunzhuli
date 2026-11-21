@@ -29,6 +29,11 @@ import {
   loadZhuzhe016ShadowStatus,
   zhuzhe016ShadowStatusPath,
 } from './zhuzhe-016-shadow-status.mjs'
+import {
+  loadZhuzhe016ShadowRequest,
+  queueZhuzhe016ShadowRequest,
+  zhuzhe016ShadowRequestPaths,
+} from './zhuzhe-016-shadow-request.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_PILOTS, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
@@ -381,6 +386,7 @@ const liveSnapshotPath = dataPath
   ? join(dirname(dataPath), 'live-report-snapshots.json')
   : null
 const zhuzhe016ShadowPath = zhuzhe016ShadowStatusPath(dataPath)
+const zhuzhe016ShadowRequestFilePaths = zhuzhe016ShadowRequestPaths(dataPath)
 const businessDayControlPath = dataPath
   ? join(dirname(dataPath), 'business-day-controls.json')
   : null
@@ -1496,6 +1502,11 @@ const isZhuzhePmsPilot = (hotel) =>
   hotel?.hotelCode === '016'
   && hotel?.pmsSystemCode === 'OTHER'
   && /住哲|旅智云/u.test(hotel?.pmsSystemName ?? '')
+
+const isZhuzhe016ShadowScope = hotel =>
+  hotel?.tenantId === '10000000-0000-4000-8000-000000000001'
+  && hotel?.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
+  && isZhuzhePmsPilot(hotel)
 
 const normalizeZhuzhePortalUrl = (value) => {
   if (
@@ -15347,15 +15358,53 @@ const server = createServer(async (request, response) => {
           rejectForbidden(response)
           return
         }
-        if (selected.tenantId !== '10000000-0000-4000-8000-000000000001'
-          || selected.hotelId !== '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
-          || !isZhuzhePmsPilot(selected)) {
+        if (!isZhuzhe016ShadowScope(selected)) {
           json(response, 404, { code: 'ZHUZHE_SHADOW_NOT_AVAILABLE' })
           return
         }
         json(response, 200, {
-          data: loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, selected),
+          data: {
+            ...loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, selected),
+            request: loadZhuzhe016ShadowRequest(zhuzhe016ShadowRequestFilePaths),
+          },
         })
+        return
+      }
+      if (request.method === 'POST' && suffix === '/zhuzhe-shadow-requests') {
+        if (!canConfigureHotels(requestPrincipal)) {
+          rejectForbidden(response)
+          return
+        }
+        if (!isZhuzhe016ShadowScope(selected)) {
+          json(response, 404, { code: 'ZHUZHE_SHADOW_NOT_AVAILABLE' })
+          return
+        }
+        const body = await readBody(request)
+        if (!body || typeof body !== 'object' || Array.isArray(body)
+          || Object.keys(body).sort().join(',') !== 'reasonCode'
+          || body.reasonCode !== 'MANUAL_ZHUZHE_SHADOW_REFRESH') {
+          json(response, 400, { code: 'ZHUZHE_SHADOW_REQUEST_INVALID' })
+          return
+        }
+        if (!zhuzhe016ShadowRequestFilePaths) {
+          json(response, 503, { code: 'ZHUZHE_SHADOW_REQUEST_UNAVAILABLE' })
+          return
+        }
+        let queued
+        try {
+          queued = queueZhuzhe016ShadowRequest(zhuzhe016ShadowRequestFilePaths)
+        } catch (error) {
+          json(response, 503, { code: error?.message === 'ZHUZHE_SHADOW_REQUEST_STORE_UNSAFE'
+            ? 'ZHUZHE_SHADOW_REQUEST_STORE_UNSAFE'
+            : 'ZHUZHE_SHADOW_REQUEST_UNAVAILABLE' })
+          return
+        }
+        auditSecurityEvent({
+          action: 'ZHUZHE_SHADOW_REFRESH_REQUESTED', outcome: 'SUCCEEDED',
+          request, principal: requestPrincipal, hotelId,
+          reasonCode: 'MANUAL_ZHUZHE_SHADOW_REFRESH',
+        })
+        json(response, 202, { data: { request: queued } })
         return
       }
       if (request.method === 'GET' && suffix === '/yilian-cloud-repair') {

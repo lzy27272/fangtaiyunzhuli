@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -76,9 +76,22 @@ async function start(dataRoot) {
   throw new Error(`API_START_TIMEOUT:${errors}`)
 }
 const path = (app, tenant, hotel) => `${app.origin}/api/v1/ota/tenants/${tenant}/hotels/${hotel}/zhuzhe-shadow-status`
+const requestPath = (app, tenant, hotel) => `${app.origin}/api/v1/ota/tenants/${tenant}/hotels/${hotel}/zhuzhe-shadow-requests`
 async function get(app, tenant, hotel, token = app.token) {
   const response = await fetch(path(app, tenant, hotel), {
     headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  return { status: response.status, body: await response.json() }
+}
+async function post(app, tenant, hotel, token = app.token, body = {
+  reasonCode: 'MANUAL_ZHUZHE_SHADOW_REFRESH',
+}) {
+  const response = await fetch(requestPath(app, tenant, hotel), {
+    method: 'POST', headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify(body),
   })
   return { status: response.status, body: await response.json() }
 }
@@ -110,6 +123,7 @@ test('016 shadow data is admin-only and cannot cross hotel or tenant', { timeout
     assert.equal(current.status, 200, JSON.stringify(current.body))
     assert.equal(current.body.data.state, 'SHADOW_ONLY')
     assert.equal(current.body.data.roomstate.sellableRooms, 14)
+    assert.equal(current.body.data.request, null)
     assert.doesNotMatch(JSON.stringify(current.body), /must-not-leak/u)
     assert.equal((await get(app, tenantId, otherHotelId)).status, 404)
     assert.equal((await get(app, '10000000-0000-4000-8000-000000000099', hotelId)).status, 404)
@@ -129,6 +143,29 @@ test('016 shadow data is admin-only and cannot cross hotel or tenant', { timeout
     assert.equal(login.status, 200)
     const token = (await login.json()).accessToken
     assert.equal((await get(app, tenantId, hotelId, token)).status, 403)
+    assert.equal((await post(app, tenantId, hotelId, token)).status, 403)
+    assert.equal((await post(app, tenantId, hotelId, '')).status, 401)
+    assert.equal((await post(app, tenantId, otherHotelId)).status, 404)
+    assert.equal((await post(app, tenantId, hotelId, app.token, { reasonCode: 'INVALID' })).status, 400)
+    const queued = await post(app, tenantId, hotelId)
+    assert.equal(queued.status, 202, JSON.stringify(queued.body))
+    assert.equal(queued.body.data.request.state, 'QUEUED')
+    const duplicate = await post(app, tenantId, hotelId)
+    assert.equal(duplicate.status, 202)
+    assert.equal(duplicate.body.data.request.id, queued.body.data.request.id)
+    const marker = JSON.parse(await readFile(join(dataRoot, 'zhuzhe-016-shadow-request'), 'utf8'))
+    assert.equal(marker.id, queued.body.data.request.id)
+    assert.equal((await get(app, tenantId, hotelId)).body.data.request.id,
+      queued.body.data.request.id)
+    await rm(join(dataRoot, 'zhuzhe-016-shadow-status.json'))
+    const noSamples = await get(app, tenantId, hotelId)
+    assert.equal(noSamples.body.data.state, 'NOT_RUN')
+    assert.equal(noSamples.body.data.request.state, 'QUEUED')
+    const formal = await fetch(`${app.origin}/api/v1/ota/tenants/${tenantId}/hotels/${hotelId}/live-collection-runs`, {
+      method: 'POST', headers: { Authorization: `Bearer ${app.token}`,
+        'Content-Type': 'application/json' }, body: '{}',
+    })
+    assert.equal((await formal.json()).code, 'PMS_ADAPTER_NOT_READY')
   } finally {
     if (app && app.child.exitCode === null) {
       app.child.kill()

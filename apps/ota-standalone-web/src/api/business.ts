@@ -197,6 +197,7 @@ export interface PmsLoginConfigView {
 
 export interface ZhuzheShadowStatusView {
   state: 'NOT_RUN' | 'INVALID' | 'SHADOW_ONLY'
+  request?: ZhuzheShadowRequestView | null
   tenantId?: string
   hotelId?: string
   updatedAt?: string
@@ -256,6 +257,14 @@ export interface ZhuzheShadowStatusView {
     stateCounts: { completed: number; failed: number; inProgress: number; unknown: number }
     uniqueCompletedRecord: boolean
   }
+}
+
+export interface ZhuzheShadowRequestView {
+  id: string
+  state: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'PARTIAL' | 'FAILED'
+  requestedAt: string
+  completedAt?: string
+  errorCode?: string
 }
 
 export type PmsLoginCredentialUpdate =
@@ -1591,8 +1600,20 @@ export function loadPmsLoginConfig(
 
 export function loadZhuzheShadowStatus(
   context: HotelContext,
+  options: { signal?: AbortSignal } = {},
 ): Promise<ZhuzheShadowStatusView> {
-  return authenticatedRequest(scopedPath(context, '/zhuzhe-shadow-status'))
+  return authenticatedRequest(scopedPath(context, '/zhuzhe-shadow-status'), {
+    signal: options.signal,
+  })
+}
+
+export function triggerZhuzheShadowCollection(
+  context: HotelContext,
+  options: { signal?: AbortSignal } = {},
+): Promise<{ request: ZhuzheShadowRequestView }> {
+  return postCommand(scopedPath(context, '/zhuzhe-shadow-requests'), {
+    reasonCode: 'MANUAL_ZHUZHE_SHADOW_REFRESH',
+  }, options)
 }
 
 export function savePmsLoginConfig(

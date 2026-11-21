@@ -27,6 +27,11 @@ import {
   writeZhuzhe016ShadowStatus,
   zhuzhe016ShadowStatusPath,
 } from './zhuzhe-016-shadow-status.mjs'
+import {
+  beginZhuzhe016ShadowRequest,
+  finishZhuzhe016ShadowRequest,
+  zhuzhe016ShadowRequestPaths,
+} from './zhuzhe-016-shadow-request.mjs'
 
 const HOTEL = Object.freeze({
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -39,6 +44,9 @@ const HOTEL = Object.freeze({
 const STATUS_PATH = zhuzhe016ShadowStatusPath(
   '/var/lib/sifangguan-ota/report-sources.json',
 )
+const REQUEST_PATHS = zhuzhe016ShadowRequestPaths(
+  '/var/lib/sifangguan-ota/report-sources.json',
+)
 const PROFILE_PATH = zhuzhe016ProfilePath({
   hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
 })
@@ -46,6 +54,11 @@ const SAFE_ERROR = /^[A-Z][A-Z0-9_]{2,63}$/u
 const SECTIONS = ['roomstate', 'orders', 'businessDaily', 'nightAudit']
 export const zhuzhe016RefreshExitCode = summary =>
   SECTIONS.every(section => summary?.[section] === 'FAILED') ? 1 : 0
+export const zhuzhe016RefreshRequestState = summary => {
+  const readCount = SECTIONS.filter(section => summary?.[section] === 'READ').length
+  return readCount === SECTIONS.length ? 'SUCCEEDED'
+    : readCount > 0 ? 'PARTIAL' : 'FAILED'
+}
 const EXPECTED_STATE = {
   roomstate: 'SHADOW_ROOMSTATE_ONLY',
   orders: 'SHADOW_READ_ONLY',
@@ -276,13 +289,33 @@ const openBrowser = async chromium => {
 }
 
 if (process.argv[1]?.endsWith('/zhuzhe-016-shadow-refresh.mjs')) {
+  let request = null
   try {
+    request = beginZhuzhe016ShadowRequest(REQUEST_PATHS)
     const require = createRequire(import.meta.url)
     const { chromium } = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright')
     const summary = await refreshZhuzhe016Shadow({ chromium, openBrowser })
-    process.stdout.write(`${JSON.stringify({ event: 'ZHUZHE_SHADOW_REFRESH', ...summary })}\n`)
+    const state = zhuzhe016RefreshRequestState(summary)
+    if (request) finishZhuzhe016ShadowRequest(REQUEST_PATHS, request, state, {
+      ...(state === 'SUCCEEDED' ? {} : {
+        errorCode: state === 'PARTIAL'
+          ? 'ZHUZHE_SHADOW_PARTIAL_FAILURE'
+          : 'ZHUZHE_SHADOW_ALL_SECTIONS_FAILED',
+      }),
+    })
+    process.stdout.write(`${JSON.stringify({
+      event: 'ZHUZHE_SHADOW_REFRESH', requestId: request?.id ?? null,
+      requestState: request ? state : null, ...summary,
+    })}\n`)
     process.exitCode = zhuzhe016RefreshExitCode(summary)
   } catch (error) {
+    if (request) {
+      try {
+        finishZhuzhe016ShadowRequest(REQUEST_PATHS, request, 'FAILED', {
+          errorCode: safeError(error),
+        })
+      } catch { /* Keep the original safe failure code in the journal. */ }
+    }
     process.stderr.write(`${safeError(error)}\n`)
     process.exitCode = 1
   }

@@ -1,0 +1,11 @@
+[Unit]
+Description=Start Sifangguan 016 Zhuzhe shadow refresh on an authorized request
+
+[Path]
+PathExists=/var/lib/sifangguan-ota/zhuzhe-016-shadow-request
+Unit=sifangguan-zhuzhe016-shadow.service
+TriggerLimitIntervalSec=10min
+TriggerLimitBurst=6
+
+[Install]
+WantedBy=paths.target
