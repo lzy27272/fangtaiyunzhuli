@@ -36,6 +36,7 @@ protected_paths=(
   "${yilian_report_sources_path}"
   /var/lib/sifangguan-ota/report-source-cookie-secrets.json
   /var/lib/sifangguan-ota/pms-login-secrets.json
+  /var/lib/sifangguan-ota/zhuzhe-016-shadow-status.json
   "${yilian_repair_status_path}"
   /var/lib/sifangguan-ota/ota-source-configs.json
   /var/lib/sifangguan-ota/ota-source-secrets.json

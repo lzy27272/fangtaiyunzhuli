@@ -1,0 +1,204 @@
+import { randomUUID } from 'node:crypto'
+import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+const SCOPE = Object.freeze({
+  tenantId: '10000000-0000-4000-8000-000000000001',
+  hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
+  hotelCode: '016',
+  vendorHotelCode: '8061028',
+})
+const SECTIONS = ['roomstate', 'orders', 'businessDaily']
+const MONEY_KEYS = [
+  'roomNights', 'occupancyRate', 'totalRevenue',
+  'roomRevenue', 'avgDailyRate', 'revpar',
+]
+const fail = () => { throw new Error('ZHUZHE_SHADOW_STATUS_INVALID') }
+const day = value => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) fail()
+  const parsed = new Date(`${value}T00:00:00Z`)
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) fail()
+  return value
+}
+const integer = value => {
+  if (!Number.isSafeInteger(value) || value < 0 || value > 1_000_000) fail()
+  return value
+}
+const observedAt = (value, now) => {
+  const parsed = new Date(value)
+  if (typeof value !== 'string' || Number.isNaN(parsed.getTime())
+    || parsed.toISOString() !== value
+    || parsed.getTime() > now.getTime() + 5 * 60_000) fail()
+  return value
+}
+const assertScope = (value, requireVendorCode = true) => {
+  if (!value || value.tenantId !== SCOPE.tenantId
+    || value.hotelId !== SCOPE.hotelId || value.hotelCode !== SCOPE.hotelCode
+    || (requireVendorCode && value.vendorHotelCode !== SCOPE.vendorHotelCode)) fail()
+}
+
+export const zhuzhe016ShadowStatusPath = dataPath =>
+  dataPath ? join(dirname(dataPath), 'zhuzhe-016-shadow-status.json') : null
+
+export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())
+    || source?.schemaVersion !== 1) fail()
+  assertScope(source)
+  const result = {
+    schemaVersion: 1,
+    tenantId: SCOPE.tenantId,
+    hotelId: SCOPE.hotelId,
+    hotelCode: SCOPE.hotelCode,
+    vendorHotelCode: SCOPE.vendorHotelCode,
+    updatedAt: observedAt(source.updatedAt, now),
+  }
+  const failures = {}
+  for (const section of SECTIONS) {
+    const failure = source.failures?.[section]
+    if (!failure) continue
+    if (typeof failure.code !== 'string'
+      || !/^[A-Z][A-Z0-9_]{2,63}$/u.test(failure.code)) fail()
+    failures[section] = {
+      at: observedAt(failure.at, now), code: failure.code,
+    }
+  }
+  if (Object.keys(failures).length) result.failures = failures
+  for (const section of SECTIONS) {
+    const item = source[section]
+    if (item === null || item === undefined) continue
+    const seenAt = observedAt(item.observedAt, now)
+    if (section === 'roomstate') {
+      assertScope({ ...item, hotelCode: item.hotelCode ?? SCOPE.hotelCode })
+      if (item.state !== 'SHADOW_ROOMSTATE_ONLY') fail()
+      const physicalRooms = integer(item.physicalRooms)
+      const sellableRooms = integer(item.sellableRooms)
+      const occupiedRooms = integer(item.occupiedRooms)
+      const roomTypeCount = integer(item.roomTypeCount)
+      if (!physicalRooms || !roomTypeCount || roomTypeCount > physicalRooms) fail()
+      result.roomstate = {
+        ...SCOPE,
+        state: 'SHADOW_ROOMSTATE_ONLY', observedAt: seenAt,
+        reportDate: day(item.reportDate),
+        roomTypeCount, physicalRooms, sellableRooms, occupiedRooms,
+      }
+    } else if (section === 'orders') {
+      assertScope(item)
+      if (item.state !== 'SHADOW_READ_ONLY' || item.persisted !== false
+        || item.schema?.checkinDateMeaning !== 'UNVERIFIED'
+        || item.schema?.refundAndTerminationExclusion !== 'UNVERIFIED') fail()
+      const yesterday = item.yesterday
+      const month = item.monthToYesterday
+      const date = day(yesterday?.date)
+      const startDate = day(month?.startDate)
+      const endDate = day(month?.endDate)
+      if (startDate > endDate || endDate !== date
+        || startDate.slice(0, 7) !== endDate.slice(0, 7)) fail()
+      result.orders = {
+        ...SCOPE,
+        state: 'SHADOW_READ_ONLY', observedAt: seenAt,
+        persisted: false,
+        yesterday: {
+          date,
+          bookedOrderCount: integer(yesterday.bookedOrderCount),
+          checkinDateStatusQualifiedOrderCount:
+            integer(yesterday.checkinDateStatusQualifiedOrderCount),
+        },
+        monthToYesterday: {
+          startDate, endDate,
+          bookedOrderCount: integer(month.bookedOrderCount),
+          checkinDateStatusQualifiedOrderCount:
+            integer(month.checkinDateStatusQualifiedOrderCount),
+        },
+        schema: {
+          checkinDateMeaning: 'UNVERIFIED',
+          refundAndTerminationExclusion: 'UNVERIFIED',
+        },
+      }
+    } else {
+      assertScope(item)
+      if (item.state !== 'SHADOW_REPORT_CANDIDATE'
+        || item.source !== 'ZHUZHE_BUSINESS_DAILY'
+        || item.finality !== 'UNVERIFIED') fail()
+      const metrics = {}
+      for (const key of MONEY_KEYS) {
+        const value = item.metrics?.[key]
+        if (typeof value !== 'string'
+          || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,4})?$/u.test(value)) fail()
+        metrics[key] = value
+      }
+      result.businessDaily = {
+        ...SCOPE,
+        state: 'SHADOW_REPORT_CANDIDATE',
+        source: 'ZHUZHE_BUSINESS_DAILY', finality: 'UNVERIFIED',
+        occupancyRateUnit: item.occupancyRateUnit === 'PERCENT'
+          ? 'PERCENT' : 'UNVERIFIED',
+        observedAt: seenAt,
+        businessDate: day(item.businessDate), metrics,
+      }
+    }
+  }
+  if (!SECTIONS.some(section => result[section]) && !result.failures) fail()
+  return result
+}
+
+const privateFile = (path, maxBytes) => {
+  const stat = lstatSync(path)
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes
+    || (process.platform !== 'win32' && (
+      stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
+    ))) fail()
+}
+
+export const loadZhuzhe016ShadowStatus = (path, hotel, now = new Date()) => {
+  assertScope({ ...hotel, vendorHotelCode: SCOPE.vendorHotelCode })
+  if (!path) return { state: 'NOT_RUN' }
+  try {
+    privateFile(path, 32 * 1024)
+    const normalized = normalizeZhuzhe016ShadowStatus(
+      JSON.parse(readFileSync(path, 'utf8')), now,
+    )
+    const staleAfter = {
+      roomstate: 3 * 60 * 60_000,
+      orders: 36 * 60 * 60_000,
+      businessDaily: 36 * 60 * 60_000,
+    }
+    for (const section of SECTIONS) {
+      if (normalized[section]) {
+        normalized[section].stale = now.getTime()
+          - Date.parse(normalized[section].observedAt) > staleAfter[section]
+      }
+    }
+    return { state: 'SHADOW_ONLY', ...normalized }
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { state: 'NOT_RUN' }
+    return { state: 'INVALID' }
+  }
+}
+
+// Only a validated, whitelisted aggregate may be written to the service user's private directory.
+export const writeZhuzhe016ShadowStatus = (path, source, now = new Date()) => {
+  if (!path) fail()
+  const directory = dirname(path)
+  const stat = lstatSync(directory)
+  if (!stat.isDirectory() || stat.isSymbolicLink()
+    || (process.platform !== 'win32' && (
+      stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0
+    ))) fail()
+  try {
+    privateFile(path, 32 * 1024)
+  } catch (error) {
+    if (error?.code !== 'ENOENT') throw error
+  }
+  const normalized = normalizeZhuzhe016ShadowStatus(source, now)
+  const temporary = join(directory, `.zhuzhe-016-shadow-${randomUUID()}.tmp`)
+  try {
+    writeFileSync(temporary, `${JSON.stringify(normalized)}\n`, {
+      flag: 'wx', mode: 0o600,
+    })
+    renameSync(temporary, path)
+  } finally {
+    // The temporary path is unique and only ever contains whitelisted aggregates.
+    try { if (lstatSync(temporary).isFile()) unlinkSync(temporary) } catch {}
+  }
+  return normalized
+}

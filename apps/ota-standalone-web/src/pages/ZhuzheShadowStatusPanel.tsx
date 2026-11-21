@@ -1,0 +1,96 @@
+import { useCallback, useEffect, useState } from 'react'
+import {
+  loadZhuzheShadowStatus,
+  type HotelContext,
+  type ZhuzheShadowStatusView,
+} from '../api/business'
+import { businessErrorMessage } from '../ui/businessDisplay'
+
+interface Props { context: HotelContext | null }
+
+const time = (value: string) => new Date(value).toLocaleString('zh-CN', {
+  timeZone: 'Asia/Shanghai', hour12: false,
+})
+const condition = (stale: boolean) => stale ? '样本已过期' : '只读试点样本'
+const failureHelp = (code: string) => {
+  if (/LOGIN|SESSION|AUTH|PROFILE/u.test(code)) {
+    return '登录会话可能已失效。请在 016 的官方住哲页面重新登录或完成验证码，再等待下一轮刷新。'
+  }
+  if (/HOTEL|SCOPE|SHIFT/u.test(code)) {
+    return '当前平台门店或班次未通过核对。请确认选中 8061028 对应的 016 门店。'
+  }
+  if (/TIMEOUT|NETWORK|HTTP/u.test(code)) {
+    return '平台暂时没有及时返回。请保持官方页面可访问，下一轮会自动重试。'
+  }
+  return '平台接口或字段与已核验样本不同，请管理员检查 016 采集任务后再重试。'
+}
+
+export function ZhuzheShadowStatusPanel({ context }: Props) {
+  const [status, setStatus] = useState<ZhuzheShadowStatusView | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [error, setError] = useState('')
+  const refresh = useCallback(async () => {
+    if (!context) return
+    setLoading(true)
+    try {
+      setStatus(await loadZhuzheShadowStatus(context))
+      setError('')
+    } catch (cause) {
+      setError(businessErrorMessage(cause, '读取住哲试点结果失败'))
+    } finally {
+      setLoading(false)
+    }
+  }, [context?.tenantId, context?.hotelId])
+
+  useEffect(() => {
+    setStatus(null)
+    void refresh()
+    const timer = window.setInterval(() => void refresh(), 60_000)
+    return () => window.clearInterval(timer)
+  }, [refresh])
+
+  const roomstate = status?.roomstate
+  const orders = status?.orders
+  const daily = status?.businessDaily
+  return <section className="report-source-card" aria-label="016 住哲只读采集验证">
+    <header>
+      <div><span>016 住哲试点</span><strong>真实数据只读核验</strong></div>
+      <button type="button" className="quiet-button" disabled={loading || !context}
+        onClick={() => void refresh()}>{loading ? '正在读取…' : '刷新状态'}</button>
+    </header>
+    <p>以下仅展示脱敏汇总。后台正式采集、KPI 和企业微信播报尚未使用这些试点样本；保存账号密码也不代表接口已采集。</p>
+    {error ? <p role="alert">{error}</p> : null}
+    {status?.state === 'INVALID' ? <p role="alert">试点结果文件校验失败，请管理员检查采集任务。</p> : null}
+    {status?.state === 'NOT_RUN' ? <p>暂无可展示的试点采集结果。</p> : null}
+    <div className="coverage-grid">
+      <article>
+        <strong>可售房态 · {roomstate ? condition(roomstate.stale) : '待采集'}</strong>
+        {roomstate ? <>
+          <span>数据日期 {roomstate.reportDate} · 读取于 {time(roomstate.observedAt)}</span>
+          <span>实体 {roomstate.physicalRooms} 间；可售 {roomstate.sellableRooms} 间；已占 {roomstate.occupiedRooms} 间；房型 {roomstate.roomTypeCount} 类</span>
+        </> : <span>尚无通过门店与接口核验的房态样本。</span>}
+        {status?.failures?.roomstate ? <span>最近刷新未完成：{failureHelp(status.failures.roomstate.code)}最近成功样本仍保留。</span> : null}
+      </article>
+      <article>
+        <strong>订单两种日期口径 · {orders ? condition(orders.stale) : '待采集'}</strong>
+        {orders ? <>
+          <span>读取于 {time(orders.observedAt)}</span>
+          <span>{orders.yesterday.date} 预订日期计数 {orders.yesterday.bookedOrderCount}；入住日期字段计数 {orders.yesterday.checkinDateStatusQualifiedOrderCount}</span>
+          <span>{orders.monthToYesterday.startDate} 至 {orders.monthToYesterday.endDate}：预订日期计数 {orders.monthToYesterday.bookedOrderCount}；入住日期字段计数 {orders.monthToYesterday.checkinDateStatusQualifiedOrderCount}</span>
+          <span>“入住日期字段”是否等于实际入住、退款与终止订单是否已排除仍待核验，暂不用于好评率或 KPI。</span>
+        </> : <span>订单接口尚无通过校验的试点样本。</span>}
+        {status?.failures?.orders ? <span>最近刷新未完成：{failureHelp(status.failures.orders.code)}最近成功样本仍保留。</span> : null}
+      </article>
+      <article>
+        <strong>经营日报 · {daily ? condition(daily.stale) : '待采集'}</strong>
+        {daily ? <>
+          <span>营业日 {daily.businessDate} · 读取于 {time(daily.observedAt)}</span>
+          <span>报表候选值：房晚 {daily.metrics.roomNights}；房费收入 {daily.metrics.roomRevenue} 元；总收入 {daily.metrics.totalRevenue} 元</span>
+          <span>平均房价 {daily.metrics.avgDailyRate} 元；RevPAR {daily.metrics.revpar} 元；出租率 {daily.metrics.occupancyRate}{daily.occupancyRateUnit === 'PERCENT' ? '%' : '（单位待核验）'}</span>
+          <span>昨日夜审固化状态仍待核验，当前数值不能当作最终经营事实。</span>
+        </> : <span>经营日报尚无通过校验的试点样本。</span>}
+        {status?.failures?.businessDaily ? <span>最近刷新未完成：{failureHelp(status.failures.businessDaily.code)}最近成功样本仍保留。</span> : null}
+      </article>
+    </div>
+  </section>
+}

@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import test from 'node:test'
+import { writeZhuzhe016ShadowStatus } from '../../../tools/uat/zhuzhe-016-shadow-status.mjs'
+
+const root = fileURLToPath(new URL('../../../', import.meta.url))
+const api = join(root, 'tools/uat/ota-standalone-review-api.mjs')
+const tenantId = '10000000-0000-4000-8000-000000000001'
+const hotelId = '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
+const otherHotelId = '20000000-0000-4000-8000-000000000017'
+const hotel = (id, code, name) => ({
+  tenantId, hotelId: id, tenantCode: '001', tenantName: 'Synthetic tenant',
+  hotelCode: code, hotelName: `Synthetic hotel ${code}`,
+  ownershipType: 'DIRECT', lifecycleStatus: 'PILOT',
+  pmsSystemCode: 'OTHER', pmsSystemName: name,
+  timezone: 'Asia/Shanghai', collectionEnabled: false,
+  messageEnabled: false, rowVersion: 1, simulationOnly: true,
+})
+
+async function freePort() {
+  const listener = createServer()
+  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
+  const port = listener.address().port
+  await new Promise(resolve => listener.close(resolve))
+  return port
+}
+async function start(dataRoot) {
+  const port = await freePort()
+  const origin = `http://127.0.0.1:${port}`
+  const child = spawn(process.execPath, [api], {
+    cwd: root,
+    env: {
+      ...process.env,
+      OTA_REVIEW_API_PORT: String(port),
+      OTA_REVIEW_USERNAME: 'shadow-admin',
+      OTA_REVIEW_PASSWORD: 'example-Shadow-Admin-Password-42',
+      OTA_REVIEW_ACCESS_TOKEN: 'shadow-admin-bootstrap-token',
+      OTA_REVIEW_DATA_PATH: join(dataRoot, 'report-sources.json'),
+      OTA_REVIEW_COOKIE_SECRETS_PATH: join(dataRoot, 'report-source-cookie-secrets.json'),
+      OTA_REVIEW_SECRET_KEY: Buffer.alloc(32, 31).toString('base64url'),
+      OTA_REVIEW_PSEUDONYM_SECRET_KEY: Buffer.alloc(32, 32).toString('base64url'),
+      OTA_REVIEW_AUTH_STATE_PATH: join(dataRoot, 'review-auth-state.json'),
+      OTA_REVIEW_AUTH_REFRESH_STATE_PATH: join(dataRoot, 'review-auth-sessions.json'),
+      OTA_REVIEW_SECURITY_AUDIT_PATH: join(dataRoot, 'security-audit.jsonl'),
+      OTA_REVIEW_AUTO_COLLECTION_ENABLED: 'false',
+      OTA_ANALYTICS_RETENTION_ENABLED: 'false',
+      OTA_REVIEW_YILIAN_ASSISTED_REAUTH_ENABLED: 'false',
+      OTA_REVIEW_LUOPAN_ASSISTED_REAUTH_ENABLED: 'false',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let errors = ''
+  child.stdout.resume()
+  child.stderr.on('data', chunk => { errors += chunk })
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if (child.exitCode !== null) throw new Error(`API_EXITED:${errors}`)
+    try {
+      if ((await fetch(`${origin}/health`)).ok) {
+        const login = await fetch(`${origin}/api/v1/auth/login`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'shadow-admin', password: 'example-Shadow-Admin-Password-42' }),
+        })
+        assert.equal(login.status, 200)
+        return { origin, child, token: (await login.json()).accessToken }
+      }
+    } catch (error) { if (error instanceof assert.AssertionError) throw error }
+    await new Promise(resolve => setTimeout(resolve, 40))
+  }
+  child.kill()
+  throw new Error(`API_START_TIMEOUT:${errors}`)
+}
+const path = (app, tenant, hotel) => `${app.origin}/api/v1/ota/tenants/${tenant}/hotels/${hotel}/zhuzhe-shadow-status`
+async function get(app, tenant, hotel, token = app.token) {
+  const response = await fetch(path(app, tenant, hotel), {
+    headers: token ? { Authorization: `Bearer ${token}` } : {},
+  })
+  return { status: response.status, body: await response.json() }
+}
+
+test('016 shadow data is admin-only and cannot cross hotel or tenant', { timeout: 20_000 }, async () => {
+  const dataRoot = await mkdtemp(join(tmpdir(), 'zhuzhe-shadow-api-'))
+  let app
+  try {
+    await writeFile(join(dataRoot, 'simulation-hotels.json'), JSON.stringify([
+      hotel(hotelId, '016', '住哲（旅智云）'),
+      hotel(otherHotelId, '017', 'Other PMS'),
+    ]))
+    await writeFile(join(dataRoot, 'report-sources.json'), '{}')
+    const now = new Date()
+    writeZhuzhe016ShadowStatus(join(dataRoot, 'zhuzhe-016-shadow-status.json'), {
+      schemaVersion: 1, tenantId, hotelId, hotelCode: '016', vendorHotelCode: '8061028',
+      updatedAt: now.toISOString(),
+      roomstate: {
+        tenantId, hotelId, hotelCode: '016', vendorHotelCode: '8061028',
+        state: 'SHADOW_ROOMSTATE_ONLY', observedAt: now.toISOString(),
+        reportDate: new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai',
+          year: 'numeric', month: '2-digit', day: '2-digit' }).format(now),
+        roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27,
+        guestName: 'must-not-leak',
+      },
+    }, now)
+    app = await start(dataRoot)
+    const current = await get(app, tenantId, hotelId)
+    assert.equal(current.status, 200, JSON.stringify(current.body))
+    assert.equal(current.body.data.state, 'SHADOW_ONLY')
+    assert.equal(current.body.data.roomstate.sellableRooms, 14)
+    assert.doesNotMatch(JSON.stringify(current.body), /must-not-leak/u)
+    assert.equal((await get(app, tenantId, otherHotelId)).status, 404)
+    assert.equal((await get(app, '10000000-0000-4000-8000-000000000099', hotelId)).status, 404)
+    assert.equal((await get(app, tenantId, hotelId, '')).status, 401)
+    const created = await fetch(`${app.origin}/api/v1/auth/accounts`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${app.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'shadow-operator', displayName: 'Synthetic operator',
+        password: 'example-Shadow-Operator-Password-42', roles: ['OTA_OPERATION_MANAGER'],
+        hotelIds: [hotelId] }),
+    })
+    assert.equal(created.status, 201)
+    const login = await fetch(`${app.origin}/api/v1/auth/login`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'shadow-operator', password: 'example-Shadow-Operator-Password-42' }),
+    })
+    assert.equal(login.status, 200)
+    const token = (await login.json()).accessToken
+    assert.equal((await get(app, tenantId, hotelId, token)).status, 403)
+  } finally {
+    if (app && app.child.exitCode === null) {
+      app.child.kill()
+      await once(app.child, 'exit')
+    }
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})

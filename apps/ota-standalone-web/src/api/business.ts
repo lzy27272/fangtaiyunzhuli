@@ -195,6 +195,56 @@ export interface PmsLoginConfigView {
   loginExecutionEnabled: boolean
 }
 
+export interface ZhuzheShadowStatusView {
+  state: 'NOT_RUN' | 'INVALID' | 'SHADOW_ONLY'
+  updatedAt?: string
+  failures?: Partial<Record<'roomstate' | 'orders' | 'businessDaily', {
+    at: string
+    code: string
+  }>>
+  roomstate?: {
+    state: 'SHADOW_ROOMSTATE_ONLY'
+    observedAt: string
+    stale: boolean
+    reportDate: string
+    roomTypeCount: number
+    physicalRooms: number
+    sellableRooms: number
+    occupiedRooms: number
+  }
+  orders?: {
+    state: 'SHADOW_READ_ONLY'
+    observedAt: string
+    stale: boolean
+    yesterday: {
+      date: string
+      bookedOrderCount: number
+      checkinDateStatusQualifiedOrderCount: number
+    }
+    monthToYesterday: {
+      startDate: string
+      endDate: string
+      bookedOrderCount: number
+      checkinDateStatusQualifiedOrderCount: number
+    }
+  }
+  businessDaily?: {
+    state: 'SHADOW_REPORT_CANDIDATE'
+    observedAt: string
+    stale: boolean
+    businessDate: string
+    occupancyRateUnit: 'PERCENT' | 'UNVERIFIED'
+    metrics: {
+      roomNights: string
+      occupancyRate: string
+      totalRevenue: string
+      roomRevenue: string
+      avgDailyRate: string
+      revpar: string
+    }
+  }
+}
+
 export type PmsLoginCredentialUpdate =
   | { action: 'KEEP' }
   | { action: 'CLEAR' }
@@ -1524,6 +1574,12 @@ export function loadPmsLoginConfig(
   context: HotelContext,
 ): Promise<PmsLoginConfigView> {
   return authenticatedRequest(scopedPath(context, '/pms-login-config'))
+}
+
+export function loadZhuzheShadowStatus(
+  context: HotelContext,
+): Promise<ZhuzheShadowStatusView> {
+  return authenticatedRequest(scopedPath(context, '/zhuzhe-shadow-status'))
 }
 
 export function savePmsLoginConfig(

@@ -25,6 +25,10 @@ import {
   decryptCookie,
   encryptCookie,
 } from './report-source-cookie-crypto.mjs'
+import {
+  loadZhuzhe016ShadowStatus,
+  zhuzhe016ShadowStatusPath,
+} from './zhuzhe-016-shadow-status.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_PILOTS, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
@@ -376,6 +380,7 @@ const trustedDeviceAllowedHotelCodes = new Set(
 const liveSnapshotPath = dataPath
   ? join(dirname(dataPath), 'live-report-snapshots.json')
   : null
+const zhuzhe016ShadowPath = zhuzhe016ShadowStatusPath(dataPath)
 const businessDayControlPath = dataPath
   ? join(dirname(dataPath), 'business-day-controls.json')
   : null
@@ -15335,6 +15340,22 @@ const server = createServer(async (request, response) => {
       }
       if (request.method === 'GET' && suffix === '/pms-login-config') {
         json(response, 200, { data: pmsLoginConfigFor(hotelId) })
+        return
+      }
+      if (request.method === 'GET' && suffix === '/zhuzhe-shadow-status') {
+        if (!canConfigureHotels(requestPrincipal)) {
+          rejectForbidden(response)
+          return
+        }
+        if (selected.tenantId !== '10000000-0000-4000-8000-000000000001'
+          || selected.hotelId !== '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
+          || !isZhuzhePmsPilot(selected)) {
+          json(response, 404, { code: 'ZHUZHE_SHADOW_NOT_AVAILABLE' })
+          return
+        }
+        json(response, 200, {
+          data: loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, selected),
+        })
         return
       }
       if (request.method === 'GET' && suffix === '/yilian-cloud-repair') {

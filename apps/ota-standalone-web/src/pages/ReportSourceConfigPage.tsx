@@ -28,6 +28,7 @@ import { businessErrorMessage } from '../ui/businessDisplay'
 import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
 import { PMS_VENDOR_LABELS, PmsSystemSelectionPanel } from './PmsSystemSelectionPanel'
 import { ZhuzhePmsLoginConfigPanel } from './ZhuzhePmsLoginConfigPanel'
+import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 
 interface Props {
   context: HotelContext | null
@@ -653,6 +654,7 @@ export function ReportSourceConfigPage({
                     setOverviewVersion((current) => current + 1)
                   }}
                 />
+                <ZhuzheShadowStatusPanel context={context} />
                 <article className="report-source-card">
                   <header>
                     <div><span>酒店系统厂家</span><strong>{selectedPmsVendorLabel}报表接入</strong></div>
