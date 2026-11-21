@@ -1,12 +1,14 @@
 import { createRequire } from 'node:module'
-import { existsSync, lstatSync, mkdirSync, chmodSync } from 'node:fs'
-import { dirname, isAbsolute, join } from 'node:path'
+import { createHash } from 'node:crypto'
+import { existsSync, lstatSync } from 'node:fs'
+import { isAbsolute } from 'node:path'
 
 const require = createRequire(import.meta.url)
+const PILOT_TENANT_ID = '10000000-0000-4000-8000-000000000001'
 const PILOT_HOTEL_ID = '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
 const PILOT_VENDOR_HOTEL_CODE = '8061028'
-// shortcut: live PMS UI confirms 41 physical rooms; revisit when the vendor summary row is identified.
-const PILOT_PHYSICAL_ROOMS = 41
+const PILOT_PROFILE_PATH = '/var/lib/sifangguan-ota/zhuzhe-016-browser'
+const PMS_ORIGIN = 'https://pmsplus.zhuzher.com'
 const PMS_URL = 'https://pmsplus.zhuzher.com/roomstate/forward'
 const FUTURE_ROOMSTATE_URL = 'https://bapi.zktsoft.com/pms-gateway/roomState/diagram/queryLaterRoomStateDetail'
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -17,9 +19,6 @@ const canonicalDate = value => {
   return Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value
     ? null : value
 }
-
-const safeSegment = value =>
-  typeof value === 'string' && /^[A-Za-z0-9_-]{1,80}$/u.test(value)
 
 const exactUrl = (value, expected) => {
   try {
@@ -35,18 +34,15 @@ export const assertZhuzhe016Pilot = (hotel, vendorHotelCode) => {
     || hotel?.hotelCode !== '016'
     || hotel?.pmsSystemCode !== 'OTHER'
     || !/住哲|旅智云/u.test(String(hotel?.pmsSystemName ?? ''))
-    || !safeSegment(hotel?.tenantId)
+    || hotel?.tenantId !== PILOT_TENANT_ID
     || vendorHotelCode !== PILOT_VENDOR_HOTEL_CODE) {
     throw new Error('ZHUZHE_HOTEL_SCOPE_MISMATCH')
   }
 }
 
-export const zhuzhe016ProfilePath = ({ hotel, vendorHotelCode, profileRoot }) => {
+export const zhuzhe016ProfilePath = ({ hotel, vendorHotelCode }) => {
   assertZhuzhe016Pilot(hotel, vendorHotelCode)
-  if (typeof profileRoot !== 'string' || !profileRoot.trim()) {
-    throw new Error('ZHUZHE_PROFILE_ROOT_REQUIRED')
-  }
-  return join(profileRoot, hotel.tenantId, hotel.hotelId)
+  return PILOT_PROFILE_PATH
 }
 
 // The page can include guest details. Only room-type totals leave this function.
@@ -58,46 +54,56 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
     || !canonicalDate(requestBody?.endDate)
     || requestBody.endDate < reportDate
     || !Array.isArray(requestBody.roomTypeCodes)
+    || requestBody.roomTypeCodes.length !== 0
     || String(root?.code) !== '200'
     || !Array.isArray(root?.data)
-    || root.data.length === 0
+    || root.data.length < 2
     || root.data.length > 200) {
     throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
   }
+  const invalid = () => { throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID') }
+  const metric = (row, type) => {
+    if (!Array.isArray(row?.items)) invalid()
+    const groups = row.items.filter(item => item?.type === type)
+    if (groups.length !== 1 || !Array.isArray(groups[0]?.items)) invalid()
+    const dates = groups[0].items.filter(item => item?.date === reportDate)
+    const value = dates[0]?.value
+    if (dates.length !== 1 || typeof value !== 'string'
+      || !/^(?:0|[1-9][0-9]{0,4})$/u.test(value)) invalid()
+    const parsed = Number(value)
+    if (parsed > 10000) invalid()
+    return parsed
+  }
+  const totalRow = root.data.at(-1)
+  if (totalRow?.roomTypeCode !== null || totalRow?.roomTypeName !== '合计'
+    || !Number.isSafeInteger(totalRow?.roomCount)) invalid()
   let physicalRooms = 0
   let sellableRooms = 0
   let occupiedRooms = 0
   const seen = new Set()
   const roomTypes = []
-  for (const row of root.data) {
+  for (const row of root.data.slice(0, -1)) {
     const code = row?.roomTypeCode
     const count = row?.roomCount
-    if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/u.test(code)
+    if (typeof code !== 'string' || code.length < 1 || code.length > 80
+      || code.trim() !== code || /[\u0000-\u001f\u007f-\u009f]/u.test(code)
       || seen.has(code) || !Number.isSafeInteger(count) || count < 1
       || count > 10000 || !Array.isArray(row?.items) || row.items.length === 0) {
       throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
     }
     seen.add(code)
-    const metric = type => {
-      const groups = row.items.filter(item => item?.type === type)
-      if (groups.length !== 1 || !Array.isArray(groups[0]?.items)) {
-        throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
-      }
-      const dates = groups[0].items.filter(item => item?.date === reportDate)
-      const value = dates[0]?.value
-      if (dates.length !== 1 || !Number.isSafeInteger(value) || value < 0 || value > 10000) {
-        throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
-      }
-      return value
-    }
-    const sellable = metric('roomAvailCount')
-    const occupied = metric('orderCount')
+    const sellable = metric(row, 'roomAvailCount')
+    const occupied = metric(row, 'orderCount')
     physicalRooms += count
     sellableRooms += sellable
     occupiedRooms += occupied
-    roomTypes.push({ roomTypeCode: code, physicalRooms: count, sellableRooms: sellable, occupiedRooms: occupied })
+    const roomTypeKey = createHash('sha256').update(`${vendorHotelCode}:${code}`).digest('hex')
+    roomTypes.push({ roomTypeKey, physicalRooms: count, sellableRooms: sellable, occupiedRooms: occupied })
   }
-  if (physicalRooms !== PILOT_PHYSICAL_ROOMS) {
+  if (physicalRooms < 1 || physicalRooms > 100000
+    || totalRow.roomCount !== physicalRooms
+    || metric(totalRow, 'roomAvailCount') !== sellableRooms
+    || metric(totalRow, 'orderCount') !== occupiedRooms) {
     throw new Error('ZHUZHE_FUTURE_ROOMSTATE_INVALID')
   }
   return {
@@ -115,32 +121,64 @@ export const summarizeZhuzheFutureRoomstate = ({ root, requestBody, hotel, vendo
 }
 
 const privateProfileDirectory = path => {
-  const tenantDir = dirname(path)
-  if (!existsSync(tenantDir)) mkdirSync(tenantDir, { recursive: true, mode: 0o700 })
-  const tenantStat = lstatSync(tenantDir)
-  if (!tenantStat.isDirectory() || tenantStat.isSymbolicLink()) throw new Error('ZHUZHE_PROFILE_UNSAFE')
-  if (!existsSync(path)) mkdirSync(path, { recursive: true, mode: 0o700 })
+  if (!existsSync(path)) throw new Error('ZHUZHE_PROFILE_NOT_FOUND')
   const stat = lstatSync(path)
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('ZHUZHE_PROFILE_UNSAFE')
   if (typeof process.getuid === 'function'
-    && (stat.uid !== process.getuid() || tenantStat.uid !== process.getuid())) {
+    && (stat.uid !== process.getuid() || (stat.mode & 0o077) !== 0)) {
     throw new Error('ZHUZHE_PROFILE_UNSAFE')
   }
-  chmodSync(tenantDir, 0o700)
-  chmodSync(path, 0o700)
 }
 
-const pageState = async page => {
-  let url
-  try { url = new URL(page.url()) } catch { return 'SESSION_INVALID' }
-  if (url.origin === 'https://x.zhuzher.com' && url.hash.startsWith('#/sysnav')) {
+const currentShift = now => {
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    throw new Error('ZHUZHE_CLOCK_INVALID')
+  }
+  const hour = Number.parseInt(new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Asia/Shanghai', hour: '2-digit', hourCycle: 'h23',
+  }).format(now), 10)
+  return hour >= 6 && hour < 9 ? '晚班' : '早班'
+}
+
+export const enterZhuzhe016Pms = async (page, vendorHotelCode, now = new Date()) => {
+  if (vendorHotelCode !== PILOT_VENDOR_HOTEL_CODE) throw new Error('ZHUZHE_HOTEL_SCOPE_MISMATCH')
+  await page.goto(`${PMS_ORIGIN}/hotelShift`, {
+    waitUntil: 'domcontentloaded', timeout: 30000,
+  })
+  await page.waitForTimeout(1500)
+  let location
+  try { location = new URL(page.url()) } catch { return 'SESSION_INVALID' }
+  if (location.origin === 'https://x.zhuzher.com' && location.hash.startsWith('#/sysnav')) {
     return 'PMS_SELECTION_REQUIRED'
   }
-  if (url.origin === 'https://x.zhuzher.com' || url.origin === 'https://sso.zhuzher.com') return 'LOGIN_REQUIRED'
-  if (url.origin !== 'https://pmsplus.zhuzher.com') return 'SESSION_INVALID'
-  if (url.pathname === '/hotelShift') return 'SHIFT_SELECTION_REQUIRED'
-  if (url.pathname !== '/roomstate/forward') return 'SESSION_INVALID'
-  return 'ROOMSTATE_OPEN'
+  if (location.origin === 'https://x.zhuzher.com'
+    || location.origin === 'https://sso.zhuzher.com') return 'LOGIN_REQUIRED'
+  if (location.origin !== PMS_ORIGIN || location.pathname !== '/hotelShift') {
+    return 'HOTEL_SCOPE_UNVERIFIED'
+  }
+  const shiftPrompt = page.getByText('请选择班次', { exact: true })
+  if (!await shiftPrompt.isVisible().catch(() => false)) {
+    const hotelMatch = page.getByText(vendorHotelCode, { exact: false }).first()
+    if (!await hotelMatch.isVisible().catch(() => false)) return 'HOTEL_SCOPE_UNVERIFIED'
+    await hotelMatch.click({ timeout: 5000 })
+    await shiftPrompt.waitFor({ state: 'visible', timeout: 5000 })
+  }
+  const modal = page.locator('div:visible')
+    .filter({ has: shiftPrompt })
+    .filter({ hasText: vendorHotelCode }).last()
+  const box = await modal.boundingBox().catch(() => null)
+  if (!box || box.width > 900 || box.height > 650
+    || !await modal.getByText(vendorHotelCode, { exact: false }).first()
+      .isVisible().catch(() => false)) {
+    throw new Error('ZHUZHE_HOTEL_SCOPE_MISMATCH')
+  }
+  const shift = modal.getByText(currentShift(now), { exact: true }).first()
+  if (!await shift.isVisible().catch(() => false)) return 'SHIFT_SELECTION_REQUIRED'
+  await shift.click({ timeout: 5000 })
+  await page.waitForURL(url => url.origin === PMS_ORIGIN && url.pathname.startsWith('/roomstate/'), {
+    timeout: 20000,
+  })
+  return 'PMS_READY'
 }
 
 // Shadow probe only: no snapshot write, no raw response archival, no WeCom delivery.
@@ -148,14 +186,21 @@ export const probeZhuzhe016FutureRoomstate = async ({
   hotel,
   vendorHotelCode,
   reportDate,
-  profileRoot,
+  profilePath = zhuzhe016ProfilePath({ hotel, vendorHotelCode }),
   chromium,
   executablePath = '/usr/bin/google-chrome',
   captureTimeoutMs = 15000,
+  display = process.env.DISPLAY,
+  now = new Date(),
 }) => {
-  const profilePath = zhuzhe016ProfilePath({ hotel, vendorHotelCode, profileRoot })
+  assertZhuzhe016Pilot(hotel, vendorHotelCode)
   if (!canonicalDate(reportDate)) throw new Error('ZHUZHE_REPORT_DATE_INVALID')
-  if (!isAbsolute(profileRoot)) throw new Error('ZHUZHE_PROFILE_ROOT_REQUIRED')
+  if (!isAbsolute(profilePath) || (!chromium && profilePath !== PILOT_PROFILE_PATH)) {
+    throw new Error('ZHUZHE_PROFILE_UNSAFE')
+  }
+  if (typeof display !== 'string' || !/^:[0-9]{1,3}$/u.test(display)) {
+    throw new Error('ZHUZHE_DISPLAY_REQUIRED')
+  }
   if (!Number.isSafeInteger(captureTimeoutMs) || captureTimeoutMs < 1000 || captureTimeoutMs > 30000) {
     throw new Error('ZHUZHE_CAPTURE_TIMEOUT_INVALID')
   }
@@ -165,20 +210,27 @@ export const probeZhuzhe016FutureRoomstate = async ({
   let timer
   let settle
   let fail
+  let captureActive = false
   const captured = new Promise((resolve, reject) => { settle = resolve; fail = reject })
   void captured.catch(() => {})
   try {
     context = await runtime.launchPersistentContext(profilePath, {
       executablePath,
-      headless: true,
+      headless: false,
       chromiumSandbox: true,
       acceptDownloads: false,
       locale: 'zh-CN',
       timezoneId: 'Asia/Shanghai',
-      args: ['--disable-dev-shm-usage', '--disable-background-networking', '--disable-extensions'],
+      viewport: { width: 1250, height: 740 },
+      env: { PATH: '/usr/bin:/bin', HOME: '/var/lib/sifangguan-ota', LANG: 'C.UTF-8', DISPLAY: display },
+      args: [
+        '--disable-dev-shm-usage', '--disable-background-networking',
+        '--disable-extensions', '--disable-sync', '--disable-save-password-bubble',
+        '--no-default-browser-check', '--no-first-run',
+      ],
     })
     context.on('response', response => {
-      if (!exactUrl(response.url(), FUTURE_ROOMSTATE_URL)
+      if (!captureActive || !exactUrl(response.url(), FUTURE_ROOMSTATE_URL)
         || response.request().method() !== 'POST') return
       void (async () => {
         const body = response.request().postDataJSON()
@@ -195,10 +247,15 @@ export const probeZhuzhe016FutureRoomstate = async ({
       })().catch(fail)
     })
     const page = context.pages()[0] ?? await context.newPage()
+    const entryState = await enterZhuzhe016Pms(page, vendorHotelCode, now)
+    if (entryState !== 'PMS_READY') return { state: entryState }
+    captureActive = true
     await page.goto(PMS_URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
     await page.waitForTimeout(1200)
-    const state = await pageState(page)
-    if (state !== 'ROOMSTATE_OPEN') return { state }
+    const location = new URL(page.url())
+    if (location.origin !== PMS_ORIGIN || location.pathname !== '/roomstate/forward') {
+      return { state: 'SESSION_SCOPE_UNVERIFIED' }
+    }
     timer = setTimeout(() => fail(new Error('ZHUZHE_ROOMSTATE_CAPTURE_TIMEOUT')), captureTimeoutMs)
     return await captured
   } finally {
