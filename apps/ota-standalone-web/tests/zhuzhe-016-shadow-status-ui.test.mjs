@@ -101,3 +101,32 @@ test('a delayed 016 response cannot overwrite status after switching hotels', as
   assert.equal(written.filter(Boolean).length, 1)
   assert.equal(written.filter(Boolean)[0].hotelId, second.hotelId)
 })
+
+test('night audit confirmation is labelled as revisable and remains outside formal facts', () => {
+  let index = 0
+  const view = {
+    ...status,
+    businessDaily: { ...status.businessDaily, finality: 'NIGHT_AUDIT_CONFIRMED' },
+    nightAudit: { stale: false, businessDate: '2026-11-20',
+      observedAt: '2026-11-21T07:00:00.000Z', stateCounts: { completed: 1 } },
+  }
+  const exports = {}
+  runInNewContext(output, {
+    exports, Date, window: {},
+    require: id => id === 'react' ? {
+      ...React,
+      useState: () => [[view, false, ''][index++], () => {}],
+      useRef: () => ({ current: 0 }),
+      useCallback: fn => fn,
+      useEffect: () => {},
+    } : id === '../api/business' ? { loadZhuzheShadowStatus: async () => view }
+      : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
+        : require(id),
+  })
+  const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
+    context: { tenantId: status.tenantId, hotelId: status.hotelId },
+  }))
+  assert.match(html, /夜审已核对报表值/u)
+  assert.match(html, /后续调账可能修订/u)
+  assert.match(html, /仍未进入正式经营事实/u)
+})
