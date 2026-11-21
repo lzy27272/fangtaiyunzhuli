@@ -8,7 +8,7 @@ const SCOPE = Object.freeze({
   hotelCode: '016',
   vendorHotelCode: '8061028',
 })
-const SECTIONS = ['roomstate', 'orders', 'businessDaily']
+const SECTIONS = ['roomstate', 'orders', 'businessDaily', 'nightAudit']
 const MONEY_KEYS = [
   'roomNights', 'occupancyRate', 'totalRevenue',
   'roomRevenue', 'avgDailyRate', 'revpar',
@@ -30,6 +30,13 @@ const observedAt = (value, now) => {
     || parsed.toISOString() !== value
     || parsed.getTime() > now.getTime() + 5 * 60_000) fail()
   return value
+}
+const todayInChina = now => {
+  const fields = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now).filter(part => part.type !== 'literal')
+    .map(part => [part.type, part.value]))
+  return `${fields.year}-${fields.month}-${fields.day}`
 }
 const assertScope = (value, requireVendorCode = true) => {
   if (!value || value.tenantId !== SCOPE.tenantId
@@ -117,11 +124,14 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
           refundAndTerminationExclusion: 'UNVERIFIED',
         },
       }
-    } else {
+    } else if (section === 'businessDaily') {
       assertScope(item)
-      if (item.state !== 'SHADOW_REPORT_CANDIDATE'
+      const confirmed = item.state === 'SHADOW_NIGHT_AUDIT_CONFIRMED'
+        && item.finality === 'NIGHT_AUDIT_CONFIRMED'
+      if (!confirmed && (item.state !== 'SHADOW_REPORT_CANDIDATE'
         || item.source !== 'ZHUZHE_BUSINESS_DAILY'
-        || item.finality !== 'UNVERIFIED') fail()
+        || item.finality !== 'UNVERIFIED')) fail()
+      if (item.source !== 'ZHUZHE_BUSINESS_DAILY') fail()
       const metrics = {}
       for (const key of MONEY_KEYS) {
         const value = item.metrics?.[key]
@@ -131,14 +141,62 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
       }
       result.businessDaily = {
         ...SCOPE,
-        state: 'SHADOW_REPORT_CANDIDATE',
-        source: 'ZHUZHE_BUSINESS_DAILY', finality: 'UNVERIFIED',
+        state: confirmed ? 'SHADOW_NIGHT_AUDIT_CONFIRMED' : 'SHADOW_REPORT_CANDIDATE',
+        source: 'ZHUZHE_BUSINESS_DAILY',
+        finality: confirmed ? 'NIGHT_AUDIT_CONFIRMED' : 'UNVERIFIED',
         occupancyRateUnit: item.occupancyRateUnit === 'PERCENT'
           ? 'PERCENT' : 'UNVERIFIED',
         observedAt: seenAt,
         businessDate: day(item.businessDate), metrics,
       }
+      if (confirmed) {
+        result.businessDaily.reportObservedAt = observedAt(item.reportObservedAt, now)
+        result.businessDaily.confirmedAt = observedAt(item.confirmedAt, now)
+        result.businessDaily.nightAuditDate = day(item.nightAuditDate)
+        result.businessDaily.nightAuditModifiedAt = observedAt(item.nightAuditModifiedAt, now)
+        result.businessDaily.currentBusinessDate = day(item.currentBusinessDate)
+      }
+    } else {
+      assertScope(item)
+      if (item.state !== 'SHADOW_NIGHT_AUDIT_READ_ONLY'
+        || item.scopeVerified !== true || item.paginationVerified !== true
+        || item.businessDate !== item.requestedBusinessDate
+        || item.stateCounts?.completed === undefined) fail()
+      const recordCount = integer(item.recordCount)
+      const completed = integer(item.stateCounts.completed)
+      const failed = integer(item.stateCounts.failed)
+      const inProgress = integer(item.stateCounts.inProgress)
+      const unknown = integer(item.stateCounts.unknown)
+      if (recordCount !== completed + failed + inProgress + unknown) fail()
+      result.nightAudit = {
+        ...SCOPE,
+        state: 'SHADOW_NIGHT_AUDIT_READ_ONLY', observedAt: seenAt,
+        scopeVerified: true, paginationVerified: true,
+        businessDate: day(item.businessDate),
+        requestedBusinessDate: day(item.requestedBusinessDate),
+        currentBusinessDate: day(item.currentBusinessDate),
+        recordCount, stateCounts: { completed, failed, inProgress, unknown },
+        uniqueCompletedRecord: item.uniqueCompletedRecord === true,
+        completedAuditModifiedAt: completed === 1
+          ? observedAt(item.completedAuditModifiedAt, now) : null,
+        completedAuditModifiedAtFormat: completed === 1
+          ? item.completedAuditModifiedAtFormat : null,
+      }
+      if (completed === 1 && item.completedAuditModifiedAtFormat !== 'LOCAL_SHANGHAI') fail()
     }
+  }
+  if (result.businessDaily?.finality === 'NIGHT_AUDIT_CONFIRMED') {
+    const daily = result.businessDaily
+    const audit = result.nightAudit
+    if (!audit || audit.businessDate < daily.businessDate
+      || daily.nightAuditDate !== daily.businessDate
+      || daily.currentBusinessDate <= daily.businessDate
+      || Date.parse(daily.reportObservedAt) <= Date.parse(daily.nightAuditModifiedAt)
+      || Date.parse(daily.confirmedAt) < Date.parse(daily.reportObservedAt)) fail()
+    if (audit.businessDate === daily.businessDate
+      && (daily.currentBusinessDate !== audit.currentBusinessDate
+        || audit.stateCounts.completed !== 1 || !audit.uniqueCompletedRecord
+        || audit.completedAuditModifiedAt !== daily.nightAuditModifiedAt)) fail()
   }
   if (!SECTIONS.some(section => result[section]) && !result.failures) fail()
   return result
@@ -164,11 +222,25 @@ export const loadZhuzhe016ShadowStatus = (path, hotel, now = new Date()) => {
       roomstate: 3 * 60 * 60_000,
       orders: 36 * 60 * 60_000,
       businessDaily: 36 * 60 * 60_000,
+      nightAudit: 36 * 60 * 60_000,
     }
+    const today = todayInChina(now)
+    const yesterday = new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000)
+      .toISOString().slice(0, 10)
     for (const section of SECTIONS) {
       if (normalized[section]) {
-        normalized[section].stale = now.getTime()
-          - Date.parse(normalized[section].observedAt) > staleAfter[section]
+        const datum = normalized[section]
+        const expectedDay = section === 'roomstate' ? today : yesterday
+        const actualDay = section === 'roomstate' ? datum.reportDate
+          : section === 'orders' ? datum.yesterday.date : datum.businessDate
+        const recentFailureAt = Math.max(
+          Date.parse(normalized.failures?.[section]?.at ?? '') || 0,
+          section === 'businessDaily'
+            ? Date.parse(normalized.failures?.nightAudit?.at ?? '') || 0 : 0,
+        )
+        datum.stale = actualDay !== expectedDay || now.getTime()
+          - Date.parse(datum.observedAt) > staleAfter[section]
+          || recentFailureAt > Date.parse(datum.observedAt)
       }
     }
     return { state: 'SHADOW_ONLY', ...normalized }

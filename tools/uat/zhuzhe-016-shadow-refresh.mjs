@@ -17,6 +17,8 @@ import {
   zhuzhe016ProbeWindow,
 } from './probe-zhuzhe016-order-counts.mjs'
 import { probeZhuzhe016FinalFact } from './zhuzhe-016-business-daily-probe.mjs'
+import { probeZhuzhe016NightAuditInContext } from './zhuzhe-016-nightaudit-context.mjs'
+import { validateZhuzhe016NightAuditGate } from './zhuzhe-016-night-audit-gate.mjs'
 import {
   loadZhuzhe016ShadowStatus,
   writeZhuzhe016ShadowStatus,
@@ -38,11 +40,12 @@ const PROFILE_PATH = zhuzhe016ProfilePath({
   hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
 })
 const SAFE_ERROR = /^[A-Z][A-Z0-9_]{2,63}$/u
-const SECTIONS = ['roomstate', 'orders', 'businessDaily']
+const SECTIONS = ['roomstate', 'orders', 'businessDaily', 'nightAudit']
 const EXPECTED_STATE = {
   roomstate: 'SHADOW_ROOMSTATE_ONLY',
   orders: 'SHADOW_READ_ONLY',
   businessDaily: 'SHADOW_REPORT_CANDIDATE',
+  nightAudit: 'SHADOW_NIGHT_AUDIT_READ_ONLY',
 }
 
 const todayInChina = (now = new Date()) => {
@@ -75,6 +78,8 @@ export const refreshZhuzhe016Shadow = async ({
   roomstateProbe = probeZhuzhe016FutureRoomstateInContext,
   orderProbe = probeZhuzhe016Orders,
   reportProbe = probeZhuzhe016FinalFact,
+  auditProbe = probeZhuzhe016NightAuditInContext,
+  confirmReport = validateZhuzhe016NightAuditGate,
   statusPath = STATUS_PATH,
 }) => {
   assertZhuzhe016Pilot(HOTEL, HOTEL.vendorHotelCode)
@@ -91,7 +96,8 @@ export const refreshZhuzhe016Shadow = async ({
         [section]: { at: at.toISOString(), code: safeError(error) },
       }
     } else {
-      if (data?.state !== EXPECTED_STATE[section]) {
+      if (data?.state !== EXPECTED_STATE[section]
+        && !(section === 'businessDaily' && data?.state === 'SHADOW_NIGHT_AUDIT_CONFIRMED')) {
         const state = String(data?.state ?? '')
         throw new Error(SAFE_ERROR.test(state)
           ? `ZHUZHE_${state}` : 'ZHUZHE_SHADOW_RESPONSE_INVALID')
@@ -115,11 +121,18 @@ export const refreshZhuzhe016Shadow = async ({
     result[section] = error ? 'FAILED' : 'READ'
   }
   let context
+  let page
+  let businessResponse = null
   try {
     context = await openBrowser(chromium)
-    const page = context.pages()[0] ?? await context.newPage()
+    page = context.pages()[0] ?? await context.newPage()
+    const pendingBusiness = page.waitForResponse(response =>
+      response.url() === 'https://bapi.zktsoft.com/pms-gateway/hotel/business/get'
+        && response.request().method() === 'POST', { timeout: 30_000 })
+    void pendingBusiness.catch(() => {})
     const entered = await enterPms(page, HOTEL.vendorHotelCode, now)
     if (entered !== 'PMS_READY') throw new Error(`ZHUZHE_${entered}`)
+    businessResponse = await pendingBusiness.catch(() => null)
   } catch (error) {
     await context?.close().catch(() => {})
     for (const section of SECTIONS) persist(section, null, error)
@@ -150,10 +163,24 @@ export const refreshZhuzhe016Shadow = async ({
       }],
       ['businessDaily', () => reportProbe({ context, hotel: HOTEL, now })],
     ]
+    let currentReport = null
     for (const [section, run] of probes) {
-      try { persist(section, await run()) }
+      try {
+        const data = await run()
+        persist(section, data)
+        if (section === 'businessDaily') currentReport = data
+      }
       catch (error) { persist(section, null, error) }
     }
+    try {
+      if (!businessResponse) throw new Error('ZHUZHE_BUSINESS_CONTEXT_MISSING')
+      const audit = await auditProbe({ context, page, businessResponse, hotel: HOTEL, now })
+      persist('nightAudit', audit)
+      if (currentReport) {
+        try { persist('businessDaily', confirmReport({ candidate: currentReport, audit })) }
+        catch (error) { persist('nightAudit', null, error) }
+      }
+    } catch (error) { persist('nightAudit', null, error) }
     return result
   } finally { await context.close().catch(() => {}) }
 }

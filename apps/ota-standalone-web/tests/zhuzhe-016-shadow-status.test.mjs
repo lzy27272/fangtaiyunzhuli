@@ -107,6 +107,57 @@ test('one section failure preserves its previous success and is visible', () => 
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+test('previous business dates become stale immediately after Shanghai midnight', () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-'))
+  try {
+    const path = join(root, 'zhuzhe-016-shadow-status.json')
+    const input = candidate()
+    input.updatedAt = '2026-11-21T15:59:00.000Z'
+    for (const section of ['roomstate', 'orders', 'businessDaily']) {
+      input[section].observedAt = input.updatedAt
+    }
+    writeZhuzhe016ShadowStatus(path, input, new Date(input.updatedAt))
+    const status = loadZhuzhe016ShadowStatus(
+      path, scope, new Date('2026-11-21T16:05:00.000Z'),
+    )
+    assert.equal(status.roomstate.stale, true)
+    assert.equal(status.orders.stale, true)
+    assert.equal(status.businessDaily.stale, true)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('a confirmed report keeps its audit proof when the next day audit advances', () => {
+  const input = candidate()
+  input.nightAudit = {
+    ...scope, state: 'SHADOW_NIGHT_AUDIT_READ_ONLY',
+    scopeVerified: true, paginationVerified: true,
+    observedAt: '2026-11-21T07:00:00.000Z',
+    businessDate: '2026-11-20', requestedBusinessDate: '2026-11-20',
+    currentBusinessDate: '2026-11-21', recordCount: 1,
+    stateCounts: { completed: 1, failed: 0, inProgress: 0, unknown: 0 },
+    uniqueCompletedRecord: true,
+    completedAuditModifiedAt: '2026-11-20T16:00:00.000Z',
+    completedAuditModifiedAtFormat: 'LOCAL_SHANGHAI',
+  }
+  input.businessDaily = {
+    ...input.businessDaily, state: 'SHADOW_NIGHT_AUDIT_CONFIRMED',
+    finality: 'NIGHT_AUDIT_CONFIRMED',
+    reportObservedAt: input.businessDaily.observedAt,
+    confirmedAt: input.nightAudit.observedAt,
+    nightAuditDate: '2026-11-20',
+    nightAuditModifiedAt: input.nightAudit.completedAuditModifiedAt,
+    currentBusinessDate: '2026-11-21',
+  }
+  assert.equal(normalizeZhuzhe016ShadowStatus(input, now)
+    .businessDaily.finality, 'NIGHT_AUDIT_CONFIRMED')
+  input.nightAudit = {
+    ...input.nightAudit, businessDate: '2026-11-21',
+    requestedBusinessDate: '2026-11-21', currentBusinessDate: '2026-11-22',
+  }
+  assert.equal(normalizeZhuzhe016ShadowStatus(input, now)
+    .businessDaily.finality, 'NIGHT_AUDIT_CONFIRMED')
+})
+
 test('refuses a symlink destination and a different hotel read', {
   skip: process.platform === 'win32',
 }, () => {

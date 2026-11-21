@@ -15,6 +15,8 @@ const output = ts.transpileModule(source, {
 
 const status = {
   state: 'SHADOW_ONLY',
+  tenantId: '10000000-0000-4000-8000-000000000001',
+  hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
   roomstate: { stale: true, reportDate: '2026-11-21', observedAt: '2026-11-21T06:00:00.000Z',
     roomTypeCount: 7, physicalRooms: 41, sellableRooms: 14, occupiedRooms: 27 },
   orders: { stale: false, observedAt: '2026-11-21T06:00:00.000Z',
@@ -40,12 +42,13 @@ test('the 016 card labels stale and unverified values and gives a login repair s
       useState: () => [states[index++], () => {}],
       useCallback: fn => fn,
       useEffect: () => {},
+      useRef: () => ({ current: 0 }),
     } : id === '../api/business' ? { loadZhuzheShadowStatus: async () => status }
       : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
         : require(id),
   })
   const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
-    context: { tenantId: 'tenant', hotelId: 'hotel' },
+    context: { tenantId: status.tenantId, hotelId: status.hotelId },
   }))
   assert.match(html, /样本已过期/u)
   assert.match(html, /可售 14 间/u)
@@ -54,4 +57,47 @@ test('the 016 card labels stale and unverified values and gives a login repair s
   assert.match(html, /夜审固化状态仍待核验/u)
   assert.match(html, /官方住哲页面重新登录/u)
   assert.doesNotMatch(html, /LOGIN_REQUIRED|SHADOW_REPORT_CANDIDATE/u)
+})
+
+test('a delayed 016 response cannot overwrite status after switching hotels', async () => {
+  const effects = []
+  const pending = new Map()
+  const written = []
+  const ref = { current: 0 }
+  let hookIndex = 0
+  const exports = {}
+  runInNewContext(output, {
+    exports, Date,
+    window: { setInterval: () => 1, clearInterval: () => {} },
+    require: id => id === 'react' ? {
+      ...React,
+      useState: initial => {
+        const index = hookIndex++
+        return [initial, value => { if (index === 0) written.push(value) }]
+      },
+      useRef: () => ref,
+      useCallback: fn => fn,
+      useEffect: fn => effects.push(fn),
+    } : id === '../api/business' ? {
+      loadZhuzheShadowStatus: context => new Promise(resolve => {
+        pending.set(context.hotelId, resolve)
+      }),
+    } : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
+      : require(id),
+  })
+  const first = { tenantId: status.tenantId, hotelId: status.hotelId }
+  const second = { tenantId: status.tenantId, hotelId: 'another-hotel' }
+  renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({ context: first }))
+  const cleanup = effects.pop()()
+  cleanup()
+  hookIndex = 0
+  renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({ context: second }))
+  effects.pop()()
+  pending.get(first.hotelId)({ state: 'SHADOW_ONLY', ...first })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(written.filter(Boolean).length, 0)
+  pending.get(second.hotelId)({ state: 'SHADOW_ONLY', ...second })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(written.filter(Boolean).length, 1)
+  assert.equal(written.filter(Boolean)[0].hotelId, second.hotelId)
 })

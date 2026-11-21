@@ -197,8 +197,10 @@ export interface PmsLoginConfigView {
 
 export interface ZhuzheShadowStatusView {
   state: 'NOT_RUN' | 'INVALID' | 'SHADOW_ONLY'
+  tenantId?: string
+  hotelId?: string
   updatedAt?: string
-  failures?: Partial<Record<'roomstate' | 'orders' | 'businessDaily', {
+  failures?: Partial<Record<'roomstate' | 'orders' | 'businessDaily' | 'nightAudit', {
     at: string
     code: string
   }>>
@@ -229,7 +231,8 @@ export interface ZhuzheShadowStatusView {
     }
   }
   businessDaily?: {
-    state: 'SHADOW_REPORT_CANDIDATE'
+    state: 'SHADOW_REPORT_CANDIDATE' | 'SHADOW_NIGHT_AUDIT_CONFIRMED'
+    finality: 'UNVERIFIED' | 'NIGHT_AUDIT_CONFIRMED'
     observedAt: string
     stale: boolean
     businessDate: string
@@ -242,6 +245,16 @@ export interface ZhuzheShadowStatusView {
       avgDailyRate: string
       revpar: string
     }
+  }
+  nightAudit?: {
+    state: 'SHADOW_NIGHT_AUDIT_READ_ONLY'
+    observedAt: string
+    stale: boolean
+    businessDate: string
+    currentBusinessDate: string
+    recordCount: number
+    stateCounts: { completed: number; failed: number; inProgress: number; unknown: number }
+    uniqueCompletedRecord: boolean
   }
 }
 

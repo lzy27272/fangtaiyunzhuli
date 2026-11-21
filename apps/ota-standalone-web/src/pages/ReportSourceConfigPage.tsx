@@ -165,7 +165,9 @@ export function ReportSourceConfigPage({
   const selectedPmsVendorLabel = pmsSystemCode === 'OTHER'
     ? pmsSystemName.trim() || PMS_VENDOR_LABELS.OTHER
     : PMS_VENDOR_LABELS[pmsSystemCode]
-  const isZhuzhePilot = hotelCode === '016'
+  const isZhuzhePilot = context?.tenantId === '10000000-0000-4000-8000-000000000001'
+    && context.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
+    && hotelCode === '016'
     && pmsSystemCode === 'OTHER'
     && /住哲|旅智云/u.test(pmsSystemName)
 
