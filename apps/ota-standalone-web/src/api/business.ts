@@ -185,6 +185,7 @@ export interface ReportSourceInput {
 export interface PmsLoginConfigView {
   configured: boolean
   updatedAt: string | null
+  portalUrl?: string | null
   loginMode:
     | 'CONTROLLED_BROWSER'
     | 'CONTROLLED_BROWSER_CREDENTIALS_THEN_SMS_AUTHORIZATION'
@@ -197,7 +198,7 @@ export interface PmsLoginConfigView {
 export type PmsLoginCredentialUpdate =
   | { action: 'KEEP' }
   | { action: 'CLEAR' }
-  | { action: 'REPLACE'; username: string; password: string }
+  | { action: 'REPLACE'; username: string; password: string; portalUrl?: string }
 
 export interface PmsCookieValidationView {
   status: 'SUCCEEDED'

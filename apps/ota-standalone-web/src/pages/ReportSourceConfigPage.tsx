@@ -27,6 +27,7 @@ import { loadTrustedDeviceStatus } from '../api/trustedDevice'
 import { businessErrorMessage } from '../ui/businessDisplay'
 import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
 import { PMS_VENDOR_LABELS, PmsSystemSelectionPanel } from './PmsSystemSelectionPanel'
+import { ZhuzhePmsLoginConfigPanel } from './ZhuzhePmsLoginConfigPanel'
 
 interface Props {
   context: HotelContext | null
@@ -163,6 +164,9 @@ export function ReportSourceConfigPage({
   const selectedPmsVendorLabel = pmsSystemCode === 'OTHER'
     ? pmsSystemName.trim() || PMS_VENDOR_LABELS.OTHER
     : PMS_VENDOR_LABELS[pmsSystemCode]
+  const isZhuzhePilot = hotelCode === '016'
+    && pmsSystemCode === 'OTHER'
+    && /住哲|旅智云/u.test(pmsSystemName)
 
   function openCollectionSection(section: CollectionSection) {
     setCollectionSection(section)
@@ -499,7 +503,9 @@ export function ReportSourceConfigPage({
               </header>
               <p>
                 {pmsSystemCode === 'OTHER'
-                  ? '该厂家尚未内置适配，可在下方录入厂家提供的数据入口；保存内容只属于当前门店。'
+                  ? isZhuzhePilot
+                    ? '已保存的住哲报表入口在下方展示；登录资料可单独配置，真实采集仍待接口适配与本店校验。'
+                    : '该厂家尚未内置适配，可在下方录入厂家提供的数据入口；保存内容只属于当前门店。'
                   : '厂家链接和报表入口由系统根据门店档案自动生成或加载，无需再次输入。页面只要求处理该厂家必要的登录或授权。'}
               </p>
               <div className="pms-endpoint-list">
@@ -528,10 +534,12 @@ export function ReportSourceConfigPage({
                       <span className={`endpoint-state ${source.enabled ? 'enabled' : 'disabled'}`}>
                         {source.enabled ? '已启用' : '已停用'}
                       </span>
-                      <span className={`endpoint-state ${source.cookieConfigured ? 'enabled' : 'disabled'}`}>
-                        {source.cookieConfigured
-                          ? pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权已配置' : 'Cookie 已配置'
-                          : pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权未配置' : 'Cookie 未配置'}
+                      <span className={`endpoint-state ${source.cookieConfigured && !isZhuzhePilot ? 'enabled' : 'disabled'}`}>
+                        {isZhuzhePilot
+                          ? '接口授权待验证'
+                          : source.cookieConfigured
+                            ? pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权已配置' : 'Cookie 已配置'
+                            : pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权未配置' : 'Cookie 未配置'}
                       </span>
                     </div>
                   </div>
@@ -562,7 +570,9 @@ export function ReportSourceConfigPage({
                   <strong>最近一次 PMS 采集需要处理</strong>
                   <span>
                     {pmsSystemCode === 'OTHER'
-                      ? '已按失败来源定位；修改并保存后，请重新采集验证。'
+                      ? isZhuzhePilot
+                        ? '住哲登录资料可以在下方配置；厂家接口适配和本店数据校验完成前，采集仍不可用。'
+                        : '已按失败来源定位；修改并保存后，请重新采集验证。'
                       : '已定位到当前厂家；请按下方登录或授权提示处理，无需修改系统生成的数据入口。'}
                   </span>
                 </div>
@@ -632,6 +642,25 @@ export function ReportSourceConfigPage({
                 </header>
                 <p>驿联云不使用 Cookie。管理员在服务器云端浏览器完成官方登录后，系统自动读取当前会话的授权令牌，验证本店全部接口后再加密替换；失败不会覆盖旧授权。</p>
               </article>
+            ) : isZhuzhePilot ? (
+              <>
+                <ZhuzhePmsLoginConfigPanel
+                  canConfigure={canConfigure}
+                  config={pmsLoginConfig}
+                  context={context}
+                  onSaved={(saved) => {
+                    setPmsLoginConfig(saved)
+                    setOverviewVersion((current) => current + 1)
+                  }}
+                />
+                <article className="report-source-card">
+                  <header>
+                    <div><span>酒店系统厂家</span><strong>{selectedPmsVendorLabel}报表接入</strong></div>
+                    <span className="mode-chip">待真实校验</span>
+                  </header>
+                  <p>已保存的报表接口仍在下方。登录资料保存后，还需完成厂家只读采集适配、字段映射和本店真实校验；通过前不会启用采集或播报。</p>
+                </article>
+              </>
             ) : (
               <article className="report-source-card">
                 <header>

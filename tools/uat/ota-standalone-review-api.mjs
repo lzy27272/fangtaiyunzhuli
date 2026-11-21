@@ -1487,6 +1487,34 @@ const normalizePmsLoginCredentials = (credentials) => {
   return { username, password }
 }
 
+const isZhuzhePmsPilot = (hotel) =>
+  hotel?.hotelCode === '016'
+  && hotel?.pmsSystemCode === 'OTHER'
+  && /住哲|旅智云/u.test(hotel?.pmsSystemName ?? '')
+
+const normalizeZhuzhePortalUrl = (value) => {
+  if (
+    typeof value !== 'string'
+    || !/^https:\/\/sso\.zhuzher\.com\/?$/u.test(value.trim())
+  ) {
+    throw new Error('PMS_LOGIN_PORTAL_URL_INVALID')
+  }
+  return 'https://sso.zhuzher.com/'
+}
+
+const pmsLoginPortalUrlFor = (hotelId) => {
+  const record = pmsLoginSecretsByHotel.get(hotelId)
+  if (!record) return null
+  try {
+    const secret = JSON.parse(decryptCookie(record, cookieSecretKey, pmsLoginScope(hotelId)))
+    return typeof secret.portalUrl === 'string'
+      ? normalizeZhuzhePortalUrl(secret.portalUrl)
+      : null
+  } catch {
+    return null
+  }
+}
+
 const pmsLoginConfigFor = (hotelId) => {
   const record = pmsLoginSecretsByHotel.get(hotelId)
   const hotel = hotels.find((candidate) => candidate.hotelId === hotelId)
@@ -1497,6 +1525,8 @@ const pmsLoginConfigFor = (hotelId) => {
     hotel?.hotelCode === BIEYANGHONG_REPAIR_PILOT_HOTEL_CODE
     && hotel?.pmsSystemCode === 'MEITUAN_BIEYANGHONG'
   const yilianCloudMode = hotel?.pmsSystemCode === 'YILIAN_CLOUD'
+  const zhuzhePmsPilot = isZhuzhePmsPilot(hotel)
+  const portalUrl = zhuzhePmsPilot ? pmsLoginPortalUrlFor(hotelId) : null
   const trustedDeviceMode = trustedDeviceEligible(hotel)
   const cookieRecords = Object.values(secretsForHotel(hotelId))
   const cookieUpdatedAt = cookieRecords
@@ -1505,11 +1535,12 @@ const pmsLoginConfigFor = (hotelId) => {
     .sort()
     .at(-1) ?? null
   return {
+    ...(zhuzhePmsPilot ? { portalUrl } : {}),
     configured: serverCookieMode
       ? cookieRecords.length > 0
       : trustedDeviceMode
         ? false
-        : Boolean(record),
+        : Boolean(record) && (!zhuzhePmsPilot || Boolean(portalUrl)),
     updatedAt: serverCookieMode
       ? cookieUpdatedAt
       : trustedDeviceMode
@@ -15331,6 +15362,7 @@ const server = createServer(async (request, response) => {
       if (request.method === 'POST' && suffix === '/pms-login-config') {
         const body = await readBody(request)
         const credentialUpdate = body.credentialUpdate ?? { action: 'KEEP' }
+        const zhuzhePmsPilot = isZhuzhePmsPilot(selected)
         if (
           typeof body.reasonCode !== 'string'
           || !/^[A-Z0-9][A-Z0-9_-]{1,63}$/.test(body.reasonCode)
@@ -15343,7 +15375,8 @@ const server = createServer(async (request, response) => {
         if (
           !canConfigureHotels(requestPrincipal)
           && (
-            body.reasonCode !== 'UPDATE_PMS_LOGIN_CREDENTIALS'
+            (selected.hotelCode === '016' && selected.pmsSystemCode === 'OTHER')
+            || body.reasonCode !== 'UPDATE_PMS_LOGIN_CREDENTIALS'
             || credentialUpdate.action !== 'REPLACE'
           )
         ) {
@@ -15356,8 +15389,17 @@ const server = createServer(async (request, response) => {
         ) {
           throw new Error('TRUSTED_DEVICE_CREDENTIAL_UPLOAD_REJECTED')
         }
+        if (
+          Object.hasOwn(credentialUpdate, 'portalUrl')
+          && (!zhuzhePmsPilot || credentialUpdate.action !== 'REPLACE')
+        ) {
+          throw new Error('PMS_LOGIN_PORTAL_URL_INVALID')
+        }
         if (credentialUpdate.action === 'REPLACE') {
           const credentials = normalizePmsLoginCredentials(credentialUpdate)
+          if (zhuzhePmsPilot) {
+            credentials.portalUrl = normalizeZhuzhePortalUrl(credentialUpdate.portalUrl)
+          }
           pmsLoginSecretsByHotel.set(
             hotelId,
             encryptCookie(
