@@ -108,7 +108,7 @@ test('016 form saves URL and credentials once, then clears account and password 
   tree = view.render()
   assert.equal(control(tree, 'input', props => props.type === 'password').props.value, '')
   assert.doesNotMatch(renderToStaticMarkup(tree), /synthetic-account|synthetic-secret/u)
-  assert.match(renderToStaticMarkup(tree), /当前仍不会自动采集/u)
+  assert.match(renderToStaticMarkup(tree), /可到门店概览发起采集，再查看报表校验结果/u)
 })
 
 test('invalid portal, missing password and read-only mode cannot submit credentials', async () => {
@@ -137,5 +137,7 @@ test('PMS page exposes the form only for 016 住哲 and keeps OTHER report sourc
   const page = source('pages/ReportSourceConfigPage.tsx')
   assert.match(page, /hotelCode === '016'[\s\S]*?pmsSystemCode === 'OTHER'[\s\S]*?住哲\|旅智云/u)
   assert.match(page, /<ZhuzhePmsLoginConfigPanel/u)
+  assert.match(page, /<ZhuzheShadowStatusPanel context=\{context\}/u)
+  assert.doesNotMatch(page, /待真实校验|采集仍不可用/u)
   assert.match(page, /collectionSection === 'pms' && pmsSystemCode === 'OTHER'[\s\S]*?report-source-list/u)
 })

@@ -84,7 +84,7 @@ export function ZhuzhePmsLoginConfigPanel({
       setPassword('')
       setPortalUrl(saved.portalUrl ?? normalizedPortalUrl)
       onSaved(saved)
-      setNotice('登录资料已加密保存。住哲报表适配和真实采集校验尚未完成，当前仍不会自动采集。')
+      setNotice('登录资料已加密保存。可到门店概览发起采集，再查看报表校验结果。')
     } catch (cause) {
       setPassword('')
       setError(businessErrorMessage(cause, '保存住哲登录资料失败'))
@@ -96,7 +96,7 @@ export function ZhuzhePmsLoginConfigPanel({
   const status = config === null
     ? '读取中'
     : config.configured
-      ? config.portalUrl ? '已保存，待采集校验' : '需补全登录网址'
+      ? config.portalUrl ? '已保存' : '需补全登录网址'
       : '未配置'
 
   return (

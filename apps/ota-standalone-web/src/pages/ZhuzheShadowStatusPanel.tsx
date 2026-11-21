@@ -89,8 +89,32 @@ export function ZhuzheShadowStatusPanel({ context, overview = false }: Props) {
   const visible = status?.state === 'SHADOW_ONLY'
     && (status.tenantId !== context?.tenantId || status.hotelId !== context?.hotelId)
     ? null : status
-  const live = visible?.liveKpi
+  const live = visible?.state === 'SHADOW_ONLY' ? visible.liveKpi : undefined
   const liveFailure = visible?.failures?.liveKpi
+  const liveVerified = Boolean(live && !live.stale && !liveFailure && !error)
+  const validationLabel = error ? '读取校验结果失败'
+    : visible?.state === 'INVALID' ? '校验结果不可用'
+      : !visible ? '正在读取校验结果'
+        : liveFailure ? '最近实时采集失败'
+          : live?.stale ? '实时记录已过期'
+            : liveVerified ? '实时经营已校验' : '暂无实时校验结果'
+  const liveSection = visible && visible.state !== 'INVALID' ? (
+    <section className="zhuzhe-live-metrics" aria-labelledby="zhuzhe-live-heading">
+      <div className="section-heading small"><div>
+        <h2 id="zhuzhe-live-heading">{live && !liveVerified ? '实时经营（上次记录）' : '当前营业日实时经营'}</h2>
+        {live ? <p>营业日 {overviewDate(live.businessDate, live.observedAt, live.stale)} · 住哲实时汇总</p> : null}
+        {liveFailure ? <p role="alert">最近一次实时采集未完成 · {time(liveFailure.at)}。{failureHelp(liveFailure.code)}</p> : null}
+        {!live && !liveFailure ? <p>暂无实时经营数据，请在门店概览发起采集。</p> : null}
+      </div></div>
+      {live ? <MetricGrid metrics={[
+        ['预计房费', `${live.metrics.estimatedRoomRevenue} 元`],
+        ['预计间夜', `${live.metrics.estimatedRoomNights} 间夜`],
+        ['出租率（OCC）', `${live.metrics.occupancyRate}%`],
+        ['平均房价（ADR）', `${live.metrics.avgDailyRate} 元`],
+        ['单房收益（RevPAR）', `${live.metrics.revpar} 元`],
+      ]} /> : null}
+    </section>
+  ) : null
   const roomstate = visible?.roomstate
   const orders = visible?.orders
   const daily = visible?.businessDaily
@@ -139,32 +163,22 @@ export function ZhuzheShadowStatusPanel({ context, overview = false }: Props) {
     </div>
   return <section className={overview ? 'zhuzhe-overview-data' : 'report-source-card'} aria-label={overview ? '住哲 PMS 经营数据' : '016 住哲只读采集验证'}>
     {!overview ? <header>
-      <div><span>016 住哲试点</span><strong>真实数据只读核验</strong></div>
+      <div>
+        <span>016 门店 · 住哲（旅智云）</span>
+        <strong>报表真实校验</strong>
+        <span className={liveVerified ? 'endpoint-state enabled' : 'mode-chip'} role="status">{validationLabel}</span>
+      </div>
       <button type="button" className="quiet-button" disabled={loading || !context}
         onClick={() => void refresh()}>{loading ? '正在读取…' : '刷新状态'}</button>
     </header> : null}
-    {!overview ? <p>以下仅展示脱敏汇总。后台正式采集、KPI 和企业微信播报尚未使用这些试点样本；保存账号密码也不代表接口已采集。</p> : null}
+    {!overview ? <p>以下展示本店住哲报表的只读采集汇总。</p> : null}
     {request && requestState ? <p role={request.state === 'FAILED' || request.state === 'PARTIAL' ? 'alert' : 'status'}>最近手动采集：{requestState} · 提交于 {time(request.requestedAt)}{request.completedAt ? ` · 结束于 ${time(request.completedAt)}` : ''}{requestErrorCode ? ` · 错误码 ${requestErrorCode}：${failureHelp(requestErrorCode)}` : ''}</p> : null}
     {error ? <p role="alert">{error}</p> : null}
     {visible?.state === 'INVALID' ? <p role="alert">住哲采集结果校验失败，请管理员检查采集任务。</p> : null}
     {!overview && visible?.state === 'NOT_RUN' ? <p>暂无可展示的试点采集结果。</p> : null}
+    {liveSection}
     {overview ? <>
       {!visible && !error ? <p role="status">正在读取住哲 PMS 经营数据…</p> : null}
-      {visible && visible.state !== 'INVALID' ? <section className="zhuzhe-live-metrics" aria-labelledby="zhuzhe-live-heading">
-        <div className="section-heading small"><div>
-          <h2 id="zhuzhe-live-heading">{live?.stale ? '实时经营（上次记录）' : '当前营业日实时经营'}</h2>
-          {live ? <p>营业日 {overviewDate(live.businessDate, live.observedAt, live.stale)} · 住哲实时汇总</p> : null}
-          {liveFailure ? <p role="alert">最近一次实时采集未完成 · {time(liveFailure.at)}。{failureHelp(liveFailure.code)}</p> : null}
-          {!live && !liveFailure ? <p>暂无实时经营数据。</p> : null}
-        </div></div>
-        {live ? <MetricGrid metrics={[
-          ['预计房费', `${live.metrics.estimatedRoomRevenue} 元`],
-          ['预计间夜', `${live.metrics.estimatedRoomNights} 间夜`],
-          ['出租率（OCC）', `${live.metrics.occupancyRate}%`],
-          ['平均房价（ADR）', `${live.metrics.avgDailyRate} 元`],
-          ['单房收益（RevPAR）', `${live.metrics.revpar} 元`],
-        ]} /> : null}
-      </section> : null}
       {roomstate ? <section aria-labelledby="zhuzhe-roomstate-heading">
         <div className="section-heading small"><div>
           <h2 id="zhuzhe-roomstate-heading">房态快照</h2>

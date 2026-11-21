@@ -507,7 +507,7 @@ export function ReportSourceConfigPage({
               <p>
                 {pmsSystemCode === 'OTHER'
                   ? isZhuzhePilot
-                    ? '已保存的住哲报表入口在下方展示；登录资料可单独配置，真实采集仍待接口适配与本店校验。'
+                    ? '在下方查看本店住哲报表的真实校验结果。登录资料和报表接口可单独维护。'
                     : '该厂家尚未内置适配，可在下方录入厂家提供的数据入口；保存内容只属于当前门店。'
                   : '厂家链接和报表入口由系统根据门店档案自动生成或加载，无需再次输入。页面只要求处理该厂家必要的登录或授权。'}
               </p>
@@ -539,7 +539,7 @@ export function ReportSourceConfigPage({
                       </span>
                       <span className={`endpoint-state ${source.cookieConfigured && !isZhuzhePilot ? 'enabled' : 'disabled'}`}>
                         {isZhuzhePilot
-                          ? '接口授权待验证'
+                          ? '接口定义'
                           : source.cookieConfigured
                             ? pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权已配置' : 'Cookie 已配置'
                             : pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权未配置' : 'Cookie 未配置'}
@@ -574,7 +574,7 @@ export function ReportSourceConfigPage({
                   <span>
                     {pmsSystemCode === 'OTHER'
                       ? isZhuzhePilot
-                        ? '住哲登录资料可以在下方配置；厂家接口适配和本店数据校验完成前，采集仍不可用。'
+                        ? '请查看下方报表校验结果，按失败提示处理后回到门店概览发起采集。'
                         : '已按失败来源定位；修改并保存后，请重新采集验证。'
                       : '已定位到当前厂家；请按下方登录或授权提示处理，无需修改系统生成的数据入口。'}
                   </span>
@@ -657,13 +657,6 @@ export function ReportSourceConfigPage({
                   }}
                 />
                 <ZhuzheShadowStatusPanel context={context} />
-                <article className="report-source-card">
-                  <header>
-                    <div><span>酒店系统厂家</span><strong>{selectedPmsVendorLabel}报表接入</strong></div>
-                    <span className="mode-chip">待真实校验</span>
-                  </header>
-                  <p>已保存的报表接口仍在下方。登录资料保存后，还需完成厂家只读采集适配、字段映射和本店真实校验；通过前不会启用采集或播报。</p>
-                </article>
               </>
             ) : (
               <article className="report-source-card">
@@ -705,7 +698,9 @@ export function ReportSourceConfigPage({
 
           {collectionSection === 'pms' && pmsSystemCode === 'OTHER' ? <>
           <div className="security-note report-source-note">
-            该 PMS 厂家尚未内置适配。仅在厂家提供或更换数据入口时填写；登录凭据会按门店加密保存，保存后不再显示原文。
+            {isZhuzhePilot
+              ? '以下是本店保存的接口定义。查看实际读取结果，请以上方报表校验为准。登录凭据在本店加密保存。'
+              : '该 PMS 厂家尚未内置适配。仅在厂家提供或更换数据入口时填写；登录凭据会按门店加密保存，保存后不再显示原文。'}
           </div>
           <div className="security-note report-source-note" role="status">
             当前门店独立配置：报表名称、接口地址、请求内容和 Cookie 均不会同步或覆盖其他门店。

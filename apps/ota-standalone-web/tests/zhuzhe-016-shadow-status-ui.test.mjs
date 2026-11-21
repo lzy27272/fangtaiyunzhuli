@@ -90,14 +90,14 @@ test('failed 016 manual collection shows its failure code without a previous sam
   assert.match(html, /暂无可展示的试点采集结果/u)
 })
 
-function renderOverview(view) {
+function renderPanel(view, { overview = true, error = '' } = {}) {
   let index = 0
   const exports = {}
   runInNewContext(output, {
     exports, Date, window: {},
     require: id => id === 'react' ? {
       ...React,
-      useState: () => [[view, false, ''][index++], () => {}],
+      useState: () => [[view, false, error][index++], () => {}],
       useRef: () => ({ current: 0 }),
       useCallback: fn => fn,
       useEffect: () => {},
@@ -107,12 +107,12 @@ function renderOverview(view) {
   })
   return renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
     context: { tenantId: status.tenantId, hotelId: status.hotelId },
-    overview: true,
+    overview,
   }))
 }
 
 test('an older capture only shows the historical report and labels missing live metrics', () => {
-  const html = renderOverview({
+  const html = renderPanel({
     ...status,
     roomstate: { ...status.roomstate, sellableRooms: 0 },
     businessDaily: { ...status.businessDaily, occupancyRateUnit: 'UNVERIFIED' },
@@ -134,7 +134,7 @@ test('current live figures show their own business date before the historical re
       occupancyRate: '68.29', avgDailyRate: '102.92', revpar: '70.29',
     },
   }
-  const html = renderOverview({ ...status, liveKpi })
+  const html = renderPanel({ ...status, liveKpi })
   const liveSection = html.match(/<section class="zhuzhe-live-metrics".*?<\/section>/u)?.[0]
   assert.ok(liveSection)
   assert.match(liveSection, /当前营业日实时经营.*营业日 2026-11-21.*采集于 2026\/11\/21 17:34:00/u)
@@ -144,13 +144,42 @@ test('current live figures show their own business date before the historical re
   assert.doesNotMatch(liveSection, /2026-11-20|2800\.00 元/u)
   assert.match(html.slice(html.indexOf(liveSection) + liveSection.length), /历史经营日报.*营业日 2026-11-20/u)
 
-  const retry = renderOverview({
+  const retry = renderPanel({
     ...status,
     liveKpi: { ...liveKpi, stale: true, metrics: { ...liveKpi.metrics, estimatedRoomRevenue: '0' } },
     failures: { liveKpi: { at: '2026-11-21T10:34:00.000Z', code: 'ZH_HOME_TIMEOUT' } },
   })
   assert.match(retry, /实时经营（上次记录）.*上次记录，已过期.*最近一次实时采集未完成.*平台暂时没有及时返回/u)
   assert.match(retry, /预计房费<\/span><strong>0 元/u)
+})
+
+test('the report configuration shows only fresh store-scoped results as verified', () => {
+  const liveKpi = {
+    state: 'SHADOW_LIVE_KPI', stale: false, businessDate: '2026-11-21',
+    observedAt: '2026-11-21T09:34:00.000Z',
+    metrics: {
+      estimatedRoomRevenue: '2500.00', estimatedRoomNights: '20',
+      occupancyRate: '50', avgDailyRate: '125.00', revpar: '62.50',
+    },
+  }
+  const config = { overview: false }
+  const html = renderPanel({ ...status, liveKpi }, config)
+  assert.match(html, /报表真实校验.*实时经营已校验.*营业日 2026-11-21.*2500\.00 元/u)
+  assert.match(html, /62\.50 元/u)
+  const cases = [
+    [{ ...status, liveKpi: { ...liveKpi, stale: true } }, config, /实时记录已过期/u],
+    [{ ...status, liveKpi, failures: { liveKpi: {
+      at: '2026-11-21T10:34:00.000Z', code: 'LOGIN_REQUIRED',
+    } } }, config, /最近实时采集失败/u],
+    [{ ...status, liveKpi }, { ...config, error: '无法读取采集结果' }, /读取校验结果失败/u],
+    [{ state: 'NOT_RUN' }, config, /暂无实时校验结果/u],
+    [{ ...status, liveKpi, hotelId: 'wrong-hotel' }, config, /正在读取校验结果/u],
+  ]
+  for (const [view, options, expected] of cases) {
+    const result = renderPanel(view, options)
+    assert.match(result, expected)
+    assert.doesNotMatch(result, /实时经营已校验/u)
+  }
 })
 
 test('a delayed 016 response cannot overwrite status after switching hotels', async () => {
