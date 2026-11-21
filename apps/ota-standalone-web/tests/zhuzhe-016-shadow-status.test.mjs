@@ -78,6 +78,17 @@ test('rejects wrong store and unverified input presented as final', () => {
   }, now), /ZHUZHE_SHADOW_STATUS_INVALID/u)
 })
 
+test('first day of a month keeps month-to-yesterday unavailable', () => {
+  const input = candidate()
+  input.orders.yesterday.date = '2026-10-31'
+  input.orders.monthToYesterday = {
+    startDate: '2026-11-01', endDate: null,
+    bookedOrderCount: 0, checkinDateStatusQualifiedOrderCount: 0,
+  }
+  assert.equal(normalizeZhuzhe016ShadowStatus(input, now)
+    .orders.monthToYesterday.endDate, null)
+})
+
 test('one section failure preserves its previous success and is visible', () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-'))
   try {

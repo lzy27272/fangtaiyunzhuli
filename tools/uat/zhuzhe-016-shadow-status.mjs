@@ -90,8 +90,11 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
       const month = item.monthToYesterday
       const date = day(yesterday?.date)
       const startDate = day(month?.startDate)
-      const endDate = day(month?.endDate)
-      if (startDate > endDate || endDate !== date
+      const endDate = month?.endDate === null ? null : day(month?.endDate)
+      if (endDate === null ? date >= startDate
+        || month?.bookedOrderCount !== 0
+        || month?.checkinDateStatusQualifiedOrderCount !== 0
+        : startDate > endDate || endDate !== date
         || startDate.slice(0, 7) !== endDate.slice(0, 7)) fail()
       result.orders = {
         ...SCOPE,

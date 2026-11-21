@@ -223,7 +223,7 @@ export interface ZhuzheShadowStatusView {
     }
     monthToYesterday: {
       startDate: string
-      endDate: string
+      endDate: string | null
       bookedOrderCount: number
       checkinDateStatusQualifiedOrderCount: number
     }

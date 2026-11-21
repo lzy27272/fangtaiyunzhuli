@@ -16,7 +16,7 @@ const failureHelp = (code: string) => {
   if (/LOGIN|SESSION|AUTH|PROFILE/u.test(code)) {
     return '登录会话可能已失效。请在 016 的官方住哲页面重新登录或完成验证码，再等待下一轮刷新。'
   }
-  if (/HOTEL|SCOPE|SHIFT/u.test(code)) {
+  if (/HOTEL|SCOPE|SHIFT|SELECTION/u.test(code)) {
     return '当前平台门店或班次未通过核对。请确认选中 8061028 对应的 016 门店。'
   }
   if (/TIMEOUT|NETWORK|HTTP/u.test(code)) {
@@ -76,7 +76,7 @@ export function ZhuzheShadowStatusPanel({ context }: Props) {
         {orders ? <>
           <span>读取于 {time(orders.observedAt)}</span>
           <span>{orders.yesterday.date} 预订日期计数 {orders.yesterday.bookedOrderCount}；入住日期字段计数 {orders.yesterday.checkinDateStatusQualifiedOrderCount}</span>
-          <span>{orders.monthToYesterday.startDate} 至 {orders.monthToYesterday.endDate}：预订日期计数 {orders.monthToYesterday.bookedOrderCount}；入住日期字段计数 {orders.monthToYesterday.checkinDateStatusQualifiedOrderCount}</span>
+          {orders.monthToYesterday.endDate ? <span>{orders.monthToYesterday.startDate} 至 {orders.monthToYesterday.endDate}：预订日期计数 {orders.monthToYesterday.bookedOrderCount}；入住日期字段计数 {orders.monthToYesterday.checkinDateStatusQualifiedOrderCount}</span> : <span>本月至昨日尚无完整自然日，月累计暂不适用。</span>}
           <span>“入住日期字段”是否等于实际入住、退款与终止订单是否已排除仍待核验，暂不用于好评率或 KPI。</span>
         </> : <span>订单接口尚无通过校验的试点样本。</span>}
         {status?.failures?.orders ? <span>最近刷新未完成：{failureHelp(status.failures.orders.code)}最近成功样本仍保留。</span> : null}

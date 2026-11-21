@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+
+// Hourly, read-only 016 pilot. Only whitelisted aggregates reach the private status file.
+import { createRequire } from 'node:module'
+import { lstatSync } from 'node:fs'
+import {
+  assertZhuzhe016Pilot,
+  enterZhuzhe016Pms,
+  probeZhuzhe016FutureRoomstateInContext,
+  zhuzhe016ProfilePath,
+} from './zhuzhe-cloud-shadow-collector.mjs'
+import {
+  probeZhuzhe016Orders,
+} from './zhuzhe-order-shadow-collector.mjs'
+import {
+  summarizeZhuzhe016Probe,
+  zhuzhe016ProbeWindow,
+} from './probe-zhuzhe016-order-counts.mjs'
+import { probeZhuzhe016FinalFact } from './zhuzhe-016-business-daily-probe.mjs'
+import {
+  loadZhuzhe016ShadowStatus,
+  writeZhuzhe016ShadowStatus,
+  zhuzhe016ShadowStatusPath,
+} from './zhuzhe-016-shadow-status.mjs'
+
+const HOTEL = Object.freeze({
+  tenantId: '10000000-0000-4000-8000-000000000001',
+  hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
+  hotelCode: '016',
+  vendorHotelCode: '8061028',
+  pmsSystemCode: 'OTHER',
+  pmsSystemName: '住哲（旅智云）',
+})
+const STATUS_PATH = zhuzhe016ShadowStatusPath(
+  '/var/lib/sifangguan-ota/report-sources.json',
+)
+const PROFILE_PATH = zhuzhe016ProfilePath({
+  hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
+})
+const SAFE_ERROR = /^[A-Z][A-Z0-9_]{2,63}$/u
+const SECTIONS = ['roomstate', 'orders', 'businessDaily']
+const EXPECTED_STATE = {
+  roomstate: 'SHADOW_ROOMSTATE_ONLY',
+  orders: 'SHADOW_READ_ONLY',
+  businessDaily: 'SHADOW_REPORT_CANDIDATE',
+}
+
+const todayInChina = (now = new Date()) => {
+  const fields = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now).filter(part => part.type !== 'literal')
+    .map(part => [part.type, part.value]))
+  return `${fields.year}-${fields.month}-${fields.day}`
+}
+const safeError = error => SAFE_ERROR.test(String(error?.message ?? ''))
+  ? error.message : 'ZHUZHE_SHADOW_REFRESH_FAILED'
+const initialStatus = now => ({
+  schemaVersion: 1,
+  tenantId: HOTEL.tenantId, hotelId: HOTEL.hotelId,
+  hotelCode: HOTEL.hotelCode, vendorHotelCode: HOTEL.vendorHotelCode,
+  updatedAt: now.toISOString(),
+})
+const privateProfile = path => {
+  const stat = lstatSync(path)
+  if (!stat.isDirectory() || stat.isSymbolicLink()
+    || typeof process.getuid !== 'function' || stat.uid !== process.getuid()
+    || (stat.mode & 0o077) !== 0) {
+    throw new Error('ZHUZHE_PROFILE_UNSAFE')
+  }
+}
+
+export const refreshZhuzhe016Shadow = async ({
+  chromium, now = new Date(), openBrowser,
+  enterPms = enterZhuzhe016Pms,
+  roomstateProbe = probeZhuzhe016FutureRoomstateInContext,
+  orderProbe = probeZhuzhe016Orders,
+  reportProbe = probeZhuzhe016FinalFact,
+  statusPath = STATUS_PATH,
+}) => {
+  assertZhuzhe016Pilot(HOTEL, HOTEL.vendorHotelCode)
+  const existing = loadZhuzhe016ShadowStatus(statusPath, HOTEL, now)
+  if (existing.state === 'INVALID') throw new Error('ZHUZHE_SHADOW_STATUS_INVALID')
+  let current = existing.state === 'NOT_RUN' ? initialStatus(now) : existing
+  const result = {}
+  const persist = (section, data, error = null) => {
+    const at = new Date()
+    const next = { ...current, updatedAt: at.toISOString() }
+    if (error) {
+      next.failures = {
+        ...current.failures,
+        [section]: { at: at.toISOString(), code: safeError(error) },
+      }
+    } else {
+      if (data?.state !== EXPECTED_STATE[section]) {
+        const state = String(data?.state ?? '')
+        throw new Error(SAFE_ERROR.test(state)
+          ? `ZHUZHE_${state}` : 'ZHUZHE_SHADOW_RESPONSE_INVALID')
+      }
+      if (data?.tenantId !== HOTEL.tenantId || data?.hotelId !== HOTEL.hotelId
+        || (section !== 'roomstate' && data?.hotelCode !== HOTEL.hotelCode)
+        || (section === 'roomstate' && data?.hotelCode !== undefined
+          && data.hotelCode !== HOTEL.hotelCode)
+        || (section !== 'orders' && data?.vendorHotelCode !== HOTEL.vendorHotelCode)) {
+        throw new Error('ZHUZHE_SHADOW_SCOPE_MISMATCH')
+      }
+      next[section] = {
+        ...data, tenantId: HOTEL.tenantId, hotelId: HOTEL.hotelId,
+        hotelCode: HOTEL.hotelCode, vendorHotelCode: HOTEL.vendorHotelCode,
+        observedAt: at.toISOString(),
+      }
+      next.failures = { ...current.failures }
+      delete next.failures[section]
+    }
+    current = writeZhuzhe016ShadowStatus(statusPath, next, at)
+    result[section] = error ? 'FAILED' : 'READ'
+  }
+  let context
+  try {
+    context = await openBrowser(chromium)
+    const page = context.pages()[0] ?? await context.newPage()
+    const entered = await enterPms(page, HOTEL.vendorHotelCode, now)
+    if (entered !== 'PMS_READY') throw new Error(`ZHUZHE_${entered}`)
+  } catch (error) {
+    await context?.close().catch(() => {})
+    for (const section of SECTIONS) persist(section, null, error)
+    return result
+  }
+  try {
+    const today = todayInChina(now)
+    const window = zhuzhe016ProbeWindow(today)
+    const probes = [
+      ['roomstate', () => roomstateProbe({
+        context, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
+        reportDate: today,
+      })],
+      ['orders', async () => {
+        const raw = await orderProbe({
+          context, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
+          startDate: window.startDate, endDate: window.endDate,
+        })
+        if (raw?.state !== 'SHADOW_ORDER_COUNTS_ONLY') {
+          throw new Error(raw?.state === 'LOGIN_OR_SHIFT_REQUIRED'
+            ? 'ZHUZHE_LOGIN_OR_SHIFT_REQUIRED' : 'ZHUZHE_ORDER_RESPONSE_INVALID')
+        }
+        if (raw.tenantId !== HOTEL.tenantId || raw.hotelId !== HOTEL.hotelId) {
+          throw new Error('ZHUZHE_ORDER_SCOPE_MISMATCH')
+        }
+        return { ...summarizeZhuzhe016Probe(raw, window),
+          tenantId: raw.tenantId, hotelId: raw.hotelId }
+      }],
+      ['businessDaily', () => reportProbe({ context, hotel: HOTEL, now })],
+    ]
+    for (const [section, run] of probes) {
+      try { persist(section, await run()) }
+      catch (error) { persist(section, null, error) }
+    }
+    return result
+  } finally { await context.close().catch(() => {}) }
+}
+
+const openBrowser = async chromium => {
+  privateProfile(PROFILE_PATH)
+  if (typeof process.env.DISPLAY !== 'string'
+    || !/^:[0-9]{1,3}$/u.test(process.env.DISPLAY)) {
+    throw new Error('ZHUZHE_DISPLAY_REQUIRED')
+  }
+  return chromium.launchPersistentContext(PROFILE_PATH, {
+    executablePath: '/usr/bin/google-chrome', headless: false,
+    chromiumSandbox: true, acceptDownloads: false,
+    locale: 'zh-CN', timezoneId: 'Asia/Shanghai',
+    viewport: { width: 1250, height: 740 },
+    env: {
+      PATH: '/usr/bin:/bin', HOME: '/var/lib/sifangguan-ota',
+      LANG: 'C.UTF-8', DISPLAY: process.env.DISPLAY,
+    },
+    args: [
+      '--disable-dev-shm-usage', '--disable-background-networking',
+      '--disable-extensions', '--disable-sync', '--disable-save-password-bubble',
+      '--no-default-browser-check', '--no-first-run',
+    ],
+  })
+}
+
+if (process.argv[1]?.endsWith('/zhuzhe-016-shadow-refresh.mjs')) {
+  try {
+    const require = createRequire(import.meta.url)
+    const { chromium } = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright')
+    const summary = await refreshZhuzhe016Shadow({ chromium, openBrowser })
+    process.stdout.write(`${JSON.stringify({ event: 'ZHUZHE_SHADOW_REFRESH', ...summary })}\n`)
+  } catch (error) {
+    process.stderr.write(`${safeError(error)}\n`)
+    process.exitCode = 1
+  }
+}

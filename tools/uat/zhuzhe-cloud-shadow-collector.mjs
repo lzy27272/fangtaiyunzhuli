@@ -181,6 +181,43 @@ export const enterZhuzhe016Pms = async (page, vendorHotelCode, now = new Date())
   return 'PMS_READY'
 }
 
+// Caller has already verified and selected hotel 8061028 in this browser context.
+export const probeZhuzhe016FutureRoomstateInContext = async ({
+  context, hotel, vendorHotelCode, reportDate, captureTimeoutMs = 15000,
+}) => {
+  assertZhuzhe016Pilot(hotel, vendorHotelCode)
+  if (!canonicalDate(reportDate)) throw new Error('ZHUZHE_REPORT_DATE_INVALID')
+  if (!context?.newPage || !Number.isSafeInteger(captureTimeoutMs)
+    || captureTimeoutMs < 1000 || captureTimeoutMs > 30000) {
+    throw new Error('ZHUZHE_ROOMSTATE_CONTEXT_INVALID')
+  }
+  const page = await context.newPage()
+  const pending = page.waitForResponse(response =>
+    exactUrl(response.url(), FUTURE_ROOMSTATE_URL)
+      && response.request().method() === 'POST',
+  { timeout: captureTimeoutMs })
+  void pending.catch(() => {})
+  try {
+    await page.goto(PMS_URL, { waitUntil: 'domcontentloaded', timeout: 30000 })
+    const location = new URL(page.url())
+    if (location.origin !== PMS_ORIGIN || location.pathname !== '/roomstate/forward') {
+      throw new Error('ZHUZHE_ROOMSTATE_SESSION_UNVERIFIED')
+    }
+    const response = await pending
+    const body = response.request().postDataJSON()
+    if (body?.hotelCode !== vendorHotelCode) throw new Error('ZHUZHE_HOTEL_SCOPE_MISMATCH')
+    const raw = await response.body()
+    try {
+      if (raw.length > MAX_RESPONSE_BYTES) throw new Error('ZHUZHE_RESPONSE_TOO_LARGE')
+      if (response.status() !== 200) throw new Error('ZHUZHE_RESPONSE_HTTP_ERROR')
+      return summarizeZhuzheFutureRoomstate({
+        root: JSON.parse(raw.toString('utf8')),
+        requestBody: body, hotel, vendorHotelCode, reportDate,
+      })
+    } finally { raw.fill(0) }
+  } finally { await page.close().catch(() => {}) }
+}
+
 // Shadow probe only: no snapshot write, no raw response archival, no WeCom delivery.
 export const probeZhuzhe016FutureRoomstate = async ({
   hotel,
