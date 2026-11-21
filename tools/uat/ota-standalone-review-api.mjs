@@ -1508,6 +1508,21 @@ const isZhuzhe016ShadowScope = hotel =>
   && hotel?.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
   && isZhuzhePmsPilot(hotel)
 
+const zhuzhe016ReadOnlyHealthFor = hotel => {
+  const status = loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, hotel)
+  const report = status.liveKpi
+  const failureAt = status.failures?.liveKpi?.at ?? null
+  const currentFailure = failureAt && (!report || failureAt >= report.observedAt)
+  return {
+    state: status.state === 'INVALID' || currentFailure ? 'FAILED'
+      : report?.stale ? 'STALE'
+      : report ? 'READY' : 'UNVERIFIED',
+    observedAt: report?.observedAt ?? null,
+    businessDate: report?.businessDate ?? null,
+    failureAt: currentFailure ? failureAt : null,
+  }
+}
+
 const normalizeZhuzhePortalUrl = (value) => {
   if (
     typeof value !== 'string'
@@ -9646,6 +9661,8 @@ const YILIAN_WECOM_CREDENTIAL_ERRORS = new Set([
 ])
 
 const currentPmsRepairIncidentForHotel = (hotel, now = new Date()) => {
+  // This store's verified reports are tracked outside the formal snapshot stream.
+  if (isZhuzhe016ShadowScope(hotel)) return null
   const trustedDeviceStatus = trustedDeviceEligible(hotel)
     ? trustedDeviceStoreFor(hotel).status(now)
     : trustedDeviceNotApplicableStatus(hotel)
@@ -10913,15 +10930,7 @@ const pmsRepairNoticeAvailableFor = (hotel) =>
 const scheduledPmsRepairAlertTick = async (now = new Date()) => {
   const attempts = hotels.map(async (hotel) => {
     if (!pmsRepairNoticeAvailableFor(hotel)) return null
-    const trustedDeviceStatus = trustedDeviceEligible(hotel)
-      ? trustedDeviceStoreFor(hotel).status(now)
-      : trustedDeviceNotApplicableStatus(hotel)
-    const incident = pmsRepairIncidentFor({
-      hotel,
-      monitor: liveMonitorFor(hotel.hotelId),
-      trustedDeviceStatus,
-      now,
-    })
+    const incident = currentPmsRepairIncidentForHotel(hotel, now)
     if (!incident) return null
     const providerLastErrorCode = hotel.pmsSystemCode === 'LUOPAN_CLOUD'
       ? luopanBrowserConfigRecordFor(hotel.hotelId).lastErrorCode
@@ -11170,7 +11179,8 @@ const repairNightlyBriefingHealthAudit = async ({
 const scheduledBriefingAuditTick = async () => {
   await expireLuopanRepairSessions()
   const now = new Date()
-  for (const hotel of hotels) {
+  const briefingHotels = hotels.filter(hotel => !isZhuzhe016ShadowScope(hotel))
+  for (const hotel of briefingHotels) {
     const auditSlot = dailyBriefingAuditSlot(
       now,
       weComConfigFor(hotel.hotelId),
@@ -11185,7 +11195,7 @@ const scheduledBriefingAuditTick = async () => {
     }
   }
 
-  for (const hotel of hotels) {
+  for (const hotel of briefingHotels) {
     const repairSlot = dailyBriefingRepairSlot(
       now,
       weComConfigFor(hotel.hotelId),
@@ -15916,7 +15926,11 @@ const server = createServer(async (request, response) => {
         throw new Error('WECOM_LEGACY_TEST_ENDPOINT_DISABLED')
       }
       if (request.method === 'GET' && suffix === '/monitor') {
-        json(response, 200, { data: liveMonitorFor(hotelId) })
+        const monitor = liveMonitorFor(hotelId)
+        const data = isZhuzhe016ShadowScope(selected)
+          ? { ...monitor, pmsReadOnlyHealth: zhuzhe016ReadOnlyHealthFor(selected) }
+          : monitor
+        json(response, 200, { data })
         return
       }
       if (
@@ -15940,15 +15954,7 @@ const server = createServer(async (request, response) => {
         return
       }
       if (request.method === 'GET' && suffix === '/incidents') {
-        const monitor = liveMonitorFor(hotelId)
-        const trustedDeviceStatus = trustedDeviceEligible(selected)
-          ? trustedDeviceStoreFor(selected).status()
-          : trustedDeviceNotApplicableStatus(selected)
-        const pmsIncident = pmsRepairIncidentFor({
-          hotel: selected,
-          monitor,
-          trustedDeviceStatus,
-        })
+        const pmsIncident = currentPmsRepairIncidentForHotel(selected)
         json(response, 200, { data: pmsIncident ? [pmsIncident] : [] })
         return
       }

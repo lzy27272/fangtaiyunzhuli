@@ -691,6 +691,13 @@ export interface InventoryLine {
   hotSellingAlertState?: 'SOLD_OUT' | 'AVAILABLE' | 'UNAVAILABLE' | null
 }
 
+export interface PmsReadOnlyHealthView {
+  state: 'READY' | 'STALE' | 'FAILED' | 'UNVERIFIED'
+  observedAt: string | null
+  businessDate: string | null
+  failureAt?: string | null
+}
+
 export interface MonitorView {
   tenantId: string
   hotelId: string
@@ -702,6 +709,7 @@ export interface MonitorView {
   sources: SourceHealth[]
   metrics: Record<string, MetricValue>
   inventory: InventoryLine[]
+  pmsReadOnlyHealth?: PmsReadOnlyHealthView
   hotSellingAlerts?: Array<{
     physicalRoomTypeCode: string
     displayName: string

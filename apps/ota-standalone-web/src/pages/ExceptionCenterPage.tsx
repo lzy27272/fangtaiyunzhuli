@@ -17,6 +17,7 @@ import {
   PMS_REPAIR_REASON_LABEL,
   type PmsRepairReason,
 } from '../domain/pmsRepair'
+import { isZhuzhePilotStore, zhuzheReportStatus } from '../domain/zhuzhePilot'
 import { businessCodeLabel, businessErrorMessage, safeBusinessText } from '../ui/businessDisplay'
 import type { StoreOpenOptions, StoreTab } from './StoreConsolePage'
 
@@ -47,6 +48,7 @@ interface ConsoleIssue {
   observedAt: string
   otaSourceId?: string
   otaPlatformCode?: OtaPlatformCode
+  zhuzheReport?: true
   original?: IncidentView
 }
 
@@ -122,19 +124,32 @@ async function loadIssuesForHotel(hotel: SimulationHotelView): Promise<ConsoleIs
       })
     }
   }
-  const hasPmsRepairIncident = issues.some((issue) => issue.kind === 'PMS_REPAIR')
-  const pmsRepair = evaluatePmsRepair({
-    monitor: monitorResult.status === 'fulfilled' ? monitorResult.value : null,
-    trustedDeviceStatus: trustedDeviceResult.status === 'fulfilled' ? trustedDeviceResult.value : null,
-  })
-  if (!hasPmsRepairIncident && pmsRepair.required) {
-    issues.push({
-      id: `${hotel.hotelId}-pms-repair`, hotel, kind: 'PMS_REPAIR', source: 'PMS',
-      title: 'PMS需要修复处理',
-      detail: pmsRepair.reasons.map((reason) => PMS_REPAIR_REASON_LABEL[reason]).join('；'),
-      observedAt: monitorResult.status === 'fulfilled' && monitorResult.value.cutoffAt
-        ? monitorResult.value.cutoffAt : new Date().toISOString(),
+  const monitor = monitorResult.status === 'fulfilled' ? monitorResult.value : null
+  if (isZhuzhePilotStore(hotel)) {
+    const health = monitor?.pmsReadOnlyHealth
+    if (health?.state === 'FAILED' || health?.state === 'STALE') {
+      issues.push({
+        id: `${hotel.hotelId}-zhuzhe-report`, hotel, source: '住哲报表',
+        kind: health.state === 'FAILED' ? 'COLLECTION' : 'PARTIAL',
+        title: zhuzheReportStatus(health).label,
+        detail: '在门店概览查看最近采集结果，由管理员重新发起采集。',
+        observedAt: health.failureAt ?? health.observedAt ?? '时间待确认',
+        zhuzheReport: true,
+      })
+    }
+  } else if (!issues.some((issue) => issue.kind === 'PMS_REPAIR')) {
+    const pmsRepair = evaluatePmsRepair({
+      monitor,
+      trustedDeviceStatus: trustedDeviceResult.status === 'fulfilled' ? trustedDeviceResult.value : null,
     })
+    if (pmsRepair.required) {
+      issues.push({
+        id: `${hotel.hotelId}-pms-repair`, hotel, kind: 'PMS_REPAIR', source: 'PMS',
+        title: 'PMS需要修复处理',
+        detail: pmsRepair.reasons.map((reason) => PMS_REPAIR_REASON_LABEL[reason]).join('；'),
+        observedAt: monitor?.cutoffAt ?? new Date().toISOString(),
+      })
+    }
   }
   if (otaResult.status === 'fulfilled') {
     for (const source of otaResult.value.filter((item) => item.enabled && item.lastRefreshStatus === 'FAILED')) {
@@ -197,6 +212,11 @@ export function ExceptionCenterPage({
   const safeAction = async () => {
     if (!selected) return
     const issue = selected
+    if (issue.zhuzheReport) {
+      setSelected(null)
+      onOpenStore(issue.hotel, 'overview')
+      return
+    }
     if (
       ['LOGIN', 'COLLECTION', 'PARTIAL'].includes(issue.kind)
       && issue.otaPlatformCode
@@ -227,7 +247,9 @@ export function ExceptionCenterPage({
     finally { setProcessing(false) }
   }
 
-  const actionLabel = selected?.otaPlatformCode
+  const actionLabel = selected?.zhuzheReport
+    ? '查看住哲采集'
+    : selected?.otaPlatformCode
     && ['LOGIN', 'COLLECTION', 'PARTIAL'].includes(selected.kind)
     ? selected.kind === 'LOGIN'
       ? '直达渠道登录修复'
@@ -253,7 +275,7 @@ export function ExceptionCenterPage({
         return <article key={issue.id}><span className={`issue-icon ${tone}`}><Icon name="alert" /></span><div className="issue-store"><strong>{issue.hotel.hotelCode} · {issue.hotel.hotelName}</strong><small>{issue.source}</small></div><div><strong>{issue.title}</strong><small>{issue.detail}</small></div><div><strong>{fmt(issue.observedAt)}</strong><small>最近发现</small></div><Status tone={tone}>待处理</Status><button className="row-action" onClick={() => { setSelected(issue); setNote(''); setError('') }} type="button">检查处理<Icon name="chevron" /></button></article>
       })}</div>
 
-      {selected ? <div className="drawer-backdrop" onMouseDown={() => setSelected(null)}><aside className="side-drawer wide" onMouseDown={(event) => event.stopPropagation()}><header><div><p className="section-kicker">异常详情</p><h2>{selected.title}</h2></div><button className="icon-button" onClick={() => setSelected(null)} type="button">×</button></header><div className="drawer-body"><div className="issue-detail-head"><span className="issue-icon error"><Icon name="alert" /></span><div><strong>{selected.hotel.hotelCode} · {selected.hotel.hotelName}</strong><small>{selected.source} · {fmt(selected.observedAt)}</small></div></div><dl className="review-list compact"><div><dt>异常类型</dt><dd>{KIND_LABEL[selected.kind]}</dd></div><div><dt>原因</dt><dd>{selected.detail}</dd></div><div><dt>当前状态</dt><dd><Status tone="error">待处理</Status></dd></div><div><dt>安全处理方式</dt><dd>{selected.otaPlatformCode && ['LOGIN', 'COLLECTION', 'PARTIAL'].includes(selected.kind) ? selected.kind === 'LOGIN' ? '直接打开对应 OTA 异常来源，显示登录状态、失败原因和允许执行的修复动作。' : '直接打开对应 OTA 异常来源，显示具体失败原因，并提供该来源的刷新和配置处理入口。' : selected.kind === 'PMS_REPAIR' || selected.kind === 'LOGIN' ? selected.hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? '进入PMS修复，粘贴并验证本门店最新 Cookie；无需安装门店软件。' : selected.hotel.pmsSystemCode === 'YILIAN_CLOUD' ? '系统会先用后台加密凭据自动重登；若厂家要求验证码或风控确认，再进入PMS修复按提示人工处理。' : '进入PMS修复，根据提示完成官网验证。' : selected.kind === 'BROADCAST' ? '检查最近投递和数据完整性，确认未送达后再补发。' : '触发一次安全重新采集，不执行批量登录。'}</dd></div></dl><label className="optional-note">处理说明（选填）<textarea placeholder="可填写本次处理说明；不填写也可以继续" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} /><small>{note.length}/500 · 当前接口暂不保存处理说明</small></label>{processing ? <div className="inline-message progress" role="status" aria-live="polite"><strong>采集请求已提交</strong><span>正在连接酒店系统并核对数据，已等待 {processingSeconds} 秒。罗盘采集通常需要 30–90 秒，请勿重复点击。</span></div> : null}{error ? <div className="inline-message error" role="alert">{error}</div> : null}</div><footer><button className="quiet-button" type="button" onClick={() => setSelected(null)}>{processing ? '关闭弹窗' : '取消'}</button><button className="primary-button danger-safe" disabled={processing} type="button" onClick={() => void safeAction()}>{processing ? `正在采集 ${processingSeconds} 秒` : actionLabel}</button></footer></aside></div> : null}
+      {selected ? <div className="drawer-backdrop" onMouseDown={() => setSelected(null)}><aside className="side-drawer wide" onMouseDown={(event) => event.stopPropagation()}><header><div><p className="section-kicker">异常详情</p><h2>{selected.title}</h2></div><button className="icon-button" onClick={() => setSelected(null)} type="button">×</button></header><div className="drawer-body"><div className="issue-detail-head"><span className="issue-icon error"><Icon name="alert" /></span><div><strong>{selected.hotel.hotelCode} · {selected.hotel.hotelName}</strong><small>{selected.source} · {fmt(selected.observedAt)}</small></div></div><dl className="review-list compact"><div><dt>异常类型</dt><dd>{KIND_LABEL[selected.kind]}</dd></div><div><dt>原因</dt><dd>{selected.detail}</dd></div><div><dt>当前状态</dt><dd><Status tone="error">待处理</Status></dd></div><div><dt>安全处理方式</dt><dd>{selected.zhuzheReport ? '打开门店概览查看住哲采集结果，管理员可以发起只读采集。' : selected.otaPlatformCode && ['LOGIN', 'COLLECTION', 'PARTIAL'].includes(selected.kind) ? selected.kind === 'LOGIN' ? '直接打开对应 OTA 异常来源，显示登录状态、失败原因和允许执行的修复动作。' : '直接打开对应 OTA 异常来源，显示具体失败原因，并提供该来源的刷新和配置处理入口。' : selected.kind === 'PMS_REPAIR' || selected.kind === 'LOGIN' ? selected.hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? '进入PMS修复，粘贴并验证本门店最新 Cookie；无需安装门店软件。' : selected.hotel.pmsSystemCode === 'YILIAN_CLOUD' ? '系统会先用后台加密凭据自动重登；若厂家要求验证码或风控确认，再进入PMS修复按提示人工处理。' : '进入PMS修复，根据提示完成官网验证。' : selected.kind === 'BROADCAST' ? '检查最近投递和数据完整性，确认未送达后再补发。' : '触发一次安全重新采集，不执行批量登录。'}</dd></div></dl><label className="optional-note">处理说明（选填）<textarea placeholder="可填写本次处理说明；不填写也可以继续" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} /><small>{note.length}/500 · 当前接口暂不保存处理说明</small></label>{processing ? <div className="inline-message progress" role="status" aria-live="polite"><strong>采集请求已提交</strong><span>正在连接酒店系统并核对数据，已等待 {processingSeconds} 秒。罗盘采集通常需要 30–90 秒，请勿重复点击。</span></div> : null}{error ? <div className="inline-message error" role="alert">{error}</div> : null}</div><footer><button className="quiet-button" type="button" onClick={() => setSelected(null)}>{processing ? '关闭弹窗' : '取消'}</button><button className="primary-button danger-safe" disabled={processing} type="button" onClick={() => void safeAction()}>{processing ? `正在采集 ${processingSeconds} 秒` : actionLabel}</button></footer></aside></div> : null}
     </section>
   )
 }

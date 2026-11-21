@@ -38,6 +38,7 @@ import {
   PMS_REPAIR_REASON_LABEL,
   type PmsRepairReason,
 } from '../domain/pmsRepair'
+import { isZhuzhePilotStore, zhuzheReportStatus } from '../domain/zhuzhePilot'
 import {
   loadTrustedDeviceStatus,
   trustedDeviceRepairUrl,
@@ -100,13 +101,6 @@ const pmsDisplayName = (hotel: SimulationHotelView) =>
     ? hotel.pmsSystemName
     : PMS_LABELS[hotel.pmsSystemCode]
 
-const isZhuzhePilotStore = (hotel: SimulationHotelView) =>
-  hotel.tenantId === '10000000-0000-4000-8000-000000000001'
-  && hotel.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
-  && hotel.hotelCode === '016'
-  && hotel.pmsSystemCode === 'OTHER'
-  && /住哲|旅智云/u.test(hotel.pmsSystemName)
-
 const formatTime = (value?: string | null) => {
   if (!value) return '尚未上报'
   const date = new Date(value)
@@ -158,6 +152,9 @@ function pmsRepairState(summary: HotelSummary) {
 }
 
 function pmsState(summary: HotelSummary): { tone: Tone; label: string } {
+  if (isZhuzhePilotStore(summary.hotel)) {
+    return zhuzheReportStatus(summary.monitor?.pmsReadOnlyHealth)
+  }
   if (summary.hotel.pmsSystemCode === 'OTHER') {
     return { tone: 'warning', label: '待接入' }
   }
@@ -211,7 +208,13 @@ function directTarget(summary: HotelSummary): {
   label: string
   options?: StoreOpenOptions
 } | null {
-  if (summary.hotel.pmsSystemCode === 'OTHER') {
+  const zhuzhePilot = isZhuzhePilotStore(summary.hotel)
+  if (zhuzhePilot) {
+    const state = summary.monitor?.pmsReadOnlyHealth?.state
+    if (state === 'FAILED' || state === 'STALE') {
+      return { tab: 'overview', label: '检查住哲采集' }
+    }
+  } else if (summary.hotel.pmsSystemCode === 'OTHER') {
     return {
       tab: 'collection',
       label: '完善PMS接入',
@@ -219,7 +222,7 @@ function directTarget(summary: HotelSummary): {
     }
   }
   const pms = pmsState(summary)
-  if (pms.tone === 'error') {
+  if (!zhuzhePilot && pms.tone === 'error') {
     return { tab: 'repair', label: 'PMS需要修复处理' }
   }
   const attentionOta = configuredOtaSources(summary.otaSources)
@@ -376,6 +379,7 @@ export function StoreOverviewPage({
 
       <div className="store-list">
         {filtered.map((summary) => {
+          const zhuzhePilot = isZhuzhePilotStore(summary.hotel)
           const pms = pmsState(summary)
           const broadcast = broadcastState(summary)
           const otaSources = configuredOtaSources(summary.otaSources)
@@ -393,14 +397,17 @@ export function StoreOverviewPage({
                 <span><strong>{summary.hotel.hotelCode} · {summary.hotel.hotelName}</strong><small>{pmsDisplayName(summary.hotel)} · {businessCodeLabel(summary.hotel.lifecycleStatus, '状态待确认')}</small></span>
               </button>
               <div className="source-statuses">
-                <button aria-label={`打开 PMS 处理页面，当前${pms.label}`} className="channel-status-link" onClick={() => onOpen(summary.hotel, pmsRepairState(summary).required ? 'repair' : 'collection', { collectionSection: 'pms' })} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
+                <button aria-label={`打开 PMS 页面，当前${pms.label}`} className="channel-status-link" onClick={() => {
+                  if (zhuzhePilot) onOpen(summary.hotel, 'overview')
+                  else onOpen(summary.hotel, pmsRepairState(summary).required ? 'repair' : 'collection', { collectionSection: 'pms' })
+                }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
                 {otaSources.map((source) => {
                   const state = otaState(source)
                   return <button aria-label={`打开${sourceDisplayName(source.platformCode)}配置，当前${state.label}`} className="channel-status-link" key={source.platformCode} onClick={() => onOpen(summary.hotel, 'collection', { collectionSection: 'ota', otaAttentionSourceId: source.sourceId, otaAttentionPlatformCode: source.platformCode })} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={state.tone}>{sourceDisplayName(source.platformCode)} · {state.label}</Status></button>
                 })}
                 <button aria-label={`打开${broadcast.tab === 'collection' ? '采集配置' : '播报设置'}，当前${broadcast.label}`} className="channel-status-link" onClick={() => onOpen(summary.hotel, broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
               </div>
-              <div className="store-meta"><strong>{formatTime(summary.monitor?.cutoffAt)}</strong><small>{openIncidents ? `${openIncidents}项异常待处理` : '最近检查'}</small></div>
+              <div className="store-meta"><strong>{formatTime(zhuzhePilot ? summary.monitor?.pmsReadOnlyHealth?.observedAt : summary.monitor?.cutoffAt)}</strong><small>{openIncidents ? `${openIncidents}项异常待处理` : zhuzhePilot ? '最近成功采集' : '最近检查'}</small></div>
               <button className={`row-action${direct ? ' direct' : ''}`} type="button" onClick={() => onOpen(summary.hotel, direct?.tab, direct?.options)}>{direct ? <><Icon name="arrow" />一键直达<small>{direct.label}</small></> : <>进入门店<Icon name="chevron" /></>}</button>
             </article>
           )
@@ -605,6 +612,8 @@ export function StoreDetailPage({
               }
               const liveUpdated = status.liveKpi && !status.liveKpi.stale
                 && Date.parse(status.liveKpi.observedAt) >= Date.parse(request.requestedAt)
+              await refresh()
+              if (!isCurrentOperation()) return
               if (request.state === 'SUCCEEDED') {
                 if (liveUpdated) setNotice('住哲 PMS 采集已完成，实时经营数据已更新。')
                 else setError('本次采集结束，实时经营数据尚未更新。')
@@ -704,9 +713,8 @@ export function StoreDetailPage({
   }
 
   const summary: HotelSummary = { hotel, monitor: data.monitor, otaSources: data.otaSources, wecom: data.wecom, briefs: data.briefs, incidents: data.incidents, trustedDeviceStatus: data.trustedDeviceStatus, unavailable: dataUnavailable }
-  const pms: { tone: Tone; label: string } = zhuzhePilot
-    ? { tone: 'info', label: '住哲报表' }
-    : pmsState(summary)
+  const pms = pmsState(summary)
+  const latestPmsCollectionAt = zhuzhePilot ? data.monitor?.pmsReadOnlyHealth?.observedAt : data.monitor?.cutoffAt
   const pmsRepair = pmsRepairState(summary)
   const broadcast = broadcastState(summary)
   const lastCollectionAt = latestSuccessfulCollectionAt(
@@ -728,7 +736,7 @@ export function StoreDetailPage({
       ? (collecting ? '正在调用本机…' : '本机立即采集')
       : (collecting ? '正在采集…' : '立即采集')
   const pmsAttentionItems = useMemo(() =>
-    collectionSection === 'pms'
+    collectionSection === 'pms' && !zhuzhePilot
       ? (data.monitor?.sources ?? [])
         .filter((source) => source.completeness !== 'COMPLETE')
         .map((source) => ({
@@ -737,7 +745,7 @@ export function StoreDetailPage({
           errorCode: source.errorCode ?? 'COLLECTION_INCOMPLETE',
         }))
       : [],
-  [collectionSection, data.monitor?.sources])
+  [collectionSection, data.monitor?.sources, zhuzhePilot])
   const repairTabLabel = hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG'
     ? 'Cookie修复'
     : '登录修复'
@@ -807,7 +815,11 @@ export function StoreDetailPage({
       </div>
 
       <div className="store-health-bar">
-        <button className="channel-status-link" onClick={() => pmsRepair.required || !canConfigure ? openRepair() : openCollection('pms')} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
+        <button className="channel-status-link" onClick={() => {
+          if (zhuzhePilot) setTab('overview')
+          else if (pmsRepair.required || !canConfigure) openRepair()
+          else openCollection('pms')
+        }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
         {configuredOtaSources(data.otaSources).map((source) => { const state = otaState(source); return <button className="channel-status-link" key={source.platformCode} onClick={() => openCollection('ota', source.sourceId, source.platformCode)} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={state.tone}>{sourceDisplayName(source.platformCode)} · {state.label}</Status></button> })}
         <button className="channel-status-link" onClick={() => setTab(broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
       </div>
@@ -871,7 +883,7 @@ export function StoreDetailPage({
             <section className="content-panel">
               <div className="section-heading small"><div><h2>数据连接</h2><p>连接状态与最近同步时间</p></div><button className="text-link" onClick={() => canConfigure ? setTab('collection') : openRepair()} type="button">{canConfigure ? '查看配置' : repairTabLabel}</button></div>
               <div className="connection-table">
-                <div><strong className="connection-name"><PlatformIcon name="PMS" />{pmsDisplayName(hotel)}</strong><Status tone={pms.tone}>{pms.label}</Status><span>{formatTime(data.monitor?.cutoffAt)}</span></div>
+                <div><strong className="connection-name"><PlatformIcon name="PMS" />{pmsDisplayName(hotel)}</strong><Status tone={pms.tone}>{pms.label}</Status><span>{formatTime(latestPmsCollectionAt)}</span></div>
                 {configuredOtaSources(data.otaSources).map((source) => { const state = otaState(source); return <div key={source.platformCode}><strong className="connection-name"><PlatformIcon name={source.platformCode as PlatformIconName} />{sourceDisplayName(source.platformCode)}</strong><Status tone={state.tone}>{state.label}</Status><span>{formatTime(source.lastRefreshAt)}</span></div> })}
               </div>
             </section>
@@ -883,7 +895,24 @@ export function StoreDetailPage({
         </div>
       ) : null}
 
-      {!loading && tab === 'repair' ? <div id="store-repair-panel" tabIndex={-1}><StoreRepairPanel context={context} hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} canConfigure={canConfigure} onStatusChanged={() => void refresh()} /></div> : null}
+      {!loading && tab === 'repair' ? (
+        <div id="store-repair-panel" tabIndex={-1}>
+          {zhuzhePilot ? (
+            <section className="content-panel repair-access-intro">
+              <span className="role-icon"><Icon name="shield" /></span>
+              <div>
+                <h2>住哲报表登录与采集</h2>
+                <p>{canConfigure
+                  ? '门店概览可查看采集结果。若提示登录失效，请在采集配置中检查登录资料，再发起采集。'
+                  : '请在门店概览查看采集状态。如需重新采集或更新登录资料，请联系管理员。'}</p>
+                <button className="text-link" type="button" onClick={() => setTab('overview')}>查看采集状态</button>
+                {canConfigure ? <button className="text-link" type="button" onClick={() => openCollection('pms')}>检查登录配置</button> : null}
+              </div>
+              <Status tone={pms.tone}>{pms.label}</Status>
+            </section>
+          ) : <StoreRepairPanel context={context} hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} canConfigure={canConfigure} onStatusChanged={() => void refresh()} />}
+        </div>
+      ) : null}
       {!loading && tab === 'occupancy' ? <Suspense fallback={<LoadingState label="正在打开出租率复盘…" />}><OccupancyReviewPanel key={hotel.hotelId} context={context} canConfigure={canRevenueConfigure} /></Suspense> : null}
 
       {!loading && tab === 'collection' && canConfigure ? <div className="embedded-legacy-page"><ReportSourceConfigPage key={`${hotel.hotelId}:${hotel.pmsSystemCode}:${hotel.rowVersion}`} context={context} canConfigure hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} pmsSystemName={hotel.pmsSystemName} attentionItems={pmsAttentionItems} initialSection={collectionSection} navigationSequence={collectionNavigationSequence} onSectionChange={setCollectionSection} otaAttentionPlatformCode={otaAttentionPlatformCode} otaAttentionSourceId={otaAttentionSourceId} onPmsSystemChanged={(updated) => {
