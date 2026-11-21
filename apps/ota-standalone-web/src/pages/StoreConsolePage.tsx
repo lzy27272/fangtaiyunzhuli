@@ -598,11 +598,11 @@ export function StoreDetailPage({
                 throw new Error('试点任务已结束，但结果未通过当前门店核验；请刷新状态并联系管理员检查。')
               }
               if (request.state === 'SUCCEEDED') {
-                setNotice('016 住哲试点采集已完成，结果见下方只读核验卡；正式经营指标与播报尚未接入。')
+                setNotice('住哲 PMS 试点采集已完成，已更新下方经营数据。')
               } else {
                 setError(request.state === 'PARTIAL'
-                  ? '016 住哲试点采集部分完成，请在下方只读核验卡查看各项失败原因和最近成功样本。'
-                  : '016 住哲试点采集失败，请在下方只读核验卡查看失败原因；旧样本可能仍会展示。')
+                  ? '住哲 PMS 试点采集部分完成，请查看下方采集明细。'
+                  : '住哲 PMS 试点采集失败，请查看下方采集明细。')
               }
               return
             }
@@ -614,7 +614,7 @@ export function StoreDetailPage({
           if (!isCurrentOperation()) return
         }
         setShadowPanelVersion((current) => current + 1)
-        throw new Error('016 住哲试点采集等待超过 9 分钟，请查看下方只读核验卡和采集任务状态。')
+        throw new Error('016 住哲试点采集等待超过 9 分钟，请查看下方采集任务状态。')
       }
       const trusted = data.trustedDeviceStatus
       if (!trusted) {
@@ -782,7 +782,10 @@ export function StoreDetailPage({
       <button className="back-link" type="button" onClick={onBack}>‹ 返回门店总览</button>
       <div className="page-title-row compact-title">
         <div><p className="section-kicker">{hotel.hotelCode} · 门店工作台</p><h1>{hotel.hotelName}</h1><p>{pmsDisplayName(hotel)} · 账号仅可读取授权门店</p></div>
-        <div className="title-actions"><button className="quiet-button" type="button" onClick={() => void refresh()}><Icon name="refresh" />刷新状态</button><button className="quiet-button" type="button" onClick={() => canConfigure ? setTab('collection') : openRepair()}><Icon name={canConfigure ? 'settings' : 'shield'} />{canConfigure ? '门店设置' : repairTabLabel}</button></div>
+        <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
+          if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
+          void refresh()
+        }}><Icon name="refresh" />刷新状态</button><button className="quiet-button" type="button" onClick={() => canConfigure ? setTab('collection') : openRepair()}><Icon name={canConfigure ? 'settings' : 'shield'} />{canConfigure ? '门店设置' : repairTabLabel}</button></div>
       </div>
 
       <div className="store-health-bar">
@@ -820,22 +823,25 @@ export function StoreDetailPage({
           ) : null}
 
           <div className="section-heading overview-data-heading">
-            <div><h2>总数据预览</h2><p>{zhuzhePilot ? '此处仅显示正式经营数据；016 住哲只读试点结果在下方单独核验。' : 'PMS 与 OTA 最近一次成功采集结果；手工采集仅更新数据，不自动群发。'}</p></div>
+            <div><h2>{zhuzhePilot ? '住哲 PMS 经营数据' : '总数据预览'}</h2><p>{zhuzhePilot ? '试点数据按房态日期和日报营业日展示。' : 'PMS 与 OTA 最近一次成功采集结果；手工采集仅更新数据，不自动群发。'}</p></div>
             <div className="overview-data-actions">
-              <div className="last-collection-time" aria-label={`${zhuzhePilot ? '正式数据' : '最后'}采集时间：${lastCollectionAt ? formatTime(lastCollectionAt) : '尚未采集'}`}>
-                <span>{zhuzhePilot ? '正式数据采集时间' : '最后采集时间'}</span>
+              {!zhuzhePilot ? <div className="last-collection-time" aria-label={`最后采集时间：${lastCollectionAt ? formatTime(lastCollectionAt) : '尚未采集'}`}>
+                <span>最后采集时间</span>
                 <strong>{lastCollectionAt ? <time dateTime={lastCollectionAt}>{formatTime(lastCollectionAt)}</time> : '尚未采集'}</strong>
-              </div>
+              </div> : null}
               <button className="primary-button" disabled={collecting || (zhuzhePilot && !canConfigure)} onClick={() => void collect()} type="button"><Icon name="refresh" />{zhuzhePilot ? (collecting ? '正在核验试点…' : canConfigure ? '立即采集试点数据' : '试点采集需管理员') : collecting ? (trustedDeviceCollection ? '正在调用本机…' : '正在采集…') : (trustedDeviceCollection ? '本机立即采集' : '立即采集')}</button>
             </div>
           </div>
-          {zhuzhePilot && canConfigure ? <ZhuzheShadowStatusPanel key={`${contextKey}:${shadowPanelVersion}`} context={context} /> : null}
-          <div className="metric-table">
+          {zhuzhePilot ? (
+            canConfigure
+              ? <ZhuzheShadowStatusPanel key={`${contextKey}:${shadowPanelVersion}`} context={context} overview />
+              : <EmptyState title="住哲 PMS 试点数据" detail="请使用平台管理员账号查看。" />
+          ) : <div className="metric-table">
             {Object.entries(data.monitor?.metrics ?? {}).slice(0, 8).map(([code, metric]) => (
               <div key={code}><span>{metricLabel(code)}</span><strong>{metric.state === 'AVAILABLE' ? `${metric.value ?? '—'}${unitLabel(metric.unit) ? ` ${unitLabel(metric.unit)}` : ''}` : '—'}</strong><small>{metric.state === 'AVAILABLE' ? '已采集' : businessCodeLabel(metric.state, '数据待确认')}</small></div>
             ))}
-            {!Object.keys(data.monitor?.metrics ?? {}).length ? <EmptyState title="暂无可预览数据" detail={zhuzhePilot ? '正式 PMS 适配尚未完成，试点汇总见上方。' : '完成 PMS 登录并执行一次采集后显示。'} /> : null}
-          </div>
+            {!Object.keys(data.monitor?.metrics ?? {}).length ? <EmptyState title="暂无可预览数据" detail="完成 PMS 登录并执行一次采集后显示。" /> : null}
+          </div>}
 
           <OtaOperatingDataPanel
             canConfigure={canConfigure}

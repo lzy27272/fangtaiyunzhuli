@@ -177,6 +177,15 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .metric-table > div { display: grid; gap: .35rem; min-height: 110px; align-content: center; padding: 1rem 1.15rem; border-right: 1px solid var(--console-line); border-bottom: 1px solid var(--console-line); }
 .metric-table > div:nth-child(4n) { border-right: 0; }.metric-table > div:nth-last-child(-n+4) { border-bottom: 0; }
 .metric-table span { color: var(--console-muted); font-size: .68rem; text-transform: capitalize; }.metric-table strong { font-size: 1.2rem; }.metric-table small { color: #8b9691; font-size: .63rem; }
+.zhuzhe-overview-data { display: grid; gap: 16px; margin-bottom: 16px; }
+.zhuzhe-overview-data > p { margin: 0; color: var(--console-muted); font-size: .75rem; }
+.zhuzhe-overview-data summary { cursor: pointer; font-weight: 700; margin-bottom: .5rem; }
+@media (min-width: 821px) {
+  .zhuzhe-daily-metrics .metric-table { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .zhuzhe-daily-metrics .metric-table > div { border-right: 1px solid var(--console-line); border-bottom: 1px solid var(--console-line); }
+  .zhuzhe-daily-metrics .metric-table > div:nth-child(3n) { border-right: 0; }
+  .zhuzhe-daily-metrics .metric-table > div:nth-last-child(-n+3) { border-bottom: 0; }
+}
 .two-column-section { display: grid; grid-template-columns: 1.35fr .65fr; gap: 16px; margin-top: 16px; }
 .content-panel { padding: 18px; border: 1px solid var(--console-line); border-radius: 7px; background: #fff; }
 .connection-table { display: grid; }.connection-table > div { display: grid; grid-template-columns: minmax(130px, 1fr) 100px 105px; align-items: center; gap: 1rem; padding: .72rem 0; border-top: 1px solid #edf0ee; font-size: .75rem; }.connection-table > div > span:last-child { color: var(--console-muted); }

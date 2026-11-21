@@ -90,6 +90,37 @@ test('failed 016 manual collection shows its failure code without a previous sam
   assert.match(html, /暂无可展示的试点采集结果/u)
 })
 
+test('the overview displays zero sellable rooms and dated report values with distinct meanings', () => {
+  let index = 0
+  const view = {
+    ...status,
+    roomstate: { ...status.roomstate, sellableRooms: 0 },
+    businessDaily: { ...status.businessDaily, occupancyRateUnit: 'UNVERIFIED' },
+  }
+  const exports = {}
+  runInNewContext(output, {
+    exports, Date, window: {},
+    require: id => id === 'react' ? {
+      ...React,
+      useState: () => [[view, false, ''][index++], () => {}],
+      useRef: () => ({ current: 0 }),
+      useCallback: fn => fn,
+      useEffect: () => {},
+    } : id === '../api/business' ? { loadZhuzheShadowStatus: async () => view }
+      : id === '../ui/businessDisplay' ? { businessErrorMessage: () => 'error' }
+        : require(id),
+  })
+  const html = renderToStaticMarkup(exports.ZhuzheShadowStatusPanel({
+    context: { tenantId: status.tenantId, hotelId: status.hotelId },
+    overview: true,
+  }))
+  assert.match(html, /房态快照.*2026-11-21.*上次记录，已过期.*剩余可售房<\/span><strong>0 间/u)
+  assert.match(html, /经营日报.*营业日 2026-11-20.*待核对夜审.*房费收入<\/span><strong>2800.00 元/u)
+  assert.match(html, /房晚<\/span><strong>18 间夜/u)
+  assert.match(html, /出租率（OCC）<\/span><strong>单位待核验/u)
+  assert.doesNotMatch(html, /当日预计房费|当日已售间夜|43\.9%/u)
+})
+
 test('a delayed 016 response cannot overwrite status after switching hotels', async () => {
   const effects = []
   const pending = new Map()
