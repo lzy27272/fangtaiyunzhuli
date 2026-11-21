@@ -1,0 +1,39 @@
+[Unit]
+Description=Sifangguan 016 Zhuzhe read-only shadow refresh
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=sifangguan-ota
+Group=sifangguan-ota
+WorkingDirectory=/opt/sifangguan-ota/current
+Environment=HOME=/var/lib/sifangguan-ota
+Environment=LANG=C.UTF-8
+ExecStartPre=/usr/bin/test -f /opt/sifangguan-ota/current/tools/uat/zhuzhe-016-shadow-refresh.mjs
+ExecStartPre=/usr/bin/test -d /var/lib/sifangguan-ota/zhuzhe-016-browser
+ExecStart=/usr/bin/flock -n -E 75 /var/lib/sifangguan-ota/zhuzhe-016-shadow.lock /usr/bin/xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" /opt/sifangguan-ota/runtime/node/bin/node /opt/sifangguan-ota/current/tools/uat/zhuzhe-016-shadow-refresh.mjs
+TimeoutStartSec=8min
+TimeoutStopSec=30s
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ReadWritePaths=/var/lib/sifangguan-ota
+MemoryMax=2300M
+TasksMax=384
+StandardOutput=journal
+# Chrome stderr can contain session URLs. Failures are recorded as safe codes in the private status file.
+StandardError=null
+SyslogIdentifier=sifangguan-zhuzhe016-shadow

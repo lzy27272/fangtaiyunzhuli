@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh Sifangguan 016 Zhuzhe shadow metrics hourly
+
+[Timer]
+OnCalendar=hourly
+AccuracySec=1min
+RandomizedDelaySec=2min
+Persistent=true
+Unit=sifangguan-zhuzhe016-shadow.service
+
+[Install]
+WantedBy=timers.target
