@@ -84,6 +84,7 @@ $runtimeSourcePaths = @(
     'tools/uat/zhuzhe-016-shadow-status.mjs',
     'tools/uat/zhuzhe-016-shadow-request.mjs',
     'tools/uat/zhuzhe-016-shadow-refresh.mjs',
+    'tools/uat/zhuzhe-016-wecom-brief.mjs',
     'tools/uat/zhuzhe-016-auto-reauth.mjs',
     'tools/uat/zhuzhe-cloud-shadow-collector.mjs',
     'tools/uat/zhuzhe-order-shadow-collector.mjs',

@@ -165,18 +165,17 @@ function pmsState(summary: HotelSummary): { tone: Tone; label: string } {
 }
 
 function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string; tab: StoreTab } {
-  if (isZhuzhePilotStore(summary.hotel)) {
-    return { tone: 'warning', label: '正式播报待接入', tab: 'broadcast' }
-  }
+  const zhuzheBroadcast = isZhuzhePilotStore(summary.hotel)
   const failedIncident = summary.incidents.some((item) =>
     /BROADCAST|DELIVERY|WECOM|MESSAGE/i.test(item.type) && !/CLOSED|RESOLVED/i.test(item.status))
   const failedDelivery = ['REJECTED', 'AMBIGUOUS']
     .includes(summary.wecom?.lastDelivery?.deliveryStatus ?? '')
   const latestBrief = [...summary.briefs]
     .sort((left, right) => right.publishedAt.localeCompare(left.publishedAt))[0]
-  const monitorReady = summary.monitor?.completeness === 'COMPLETE'
-    && Boolean(summary.monitor.collectionRunId)
   const briefReady = latestBrief?.completenessCode === 'COMPLETE'
+    && (!zhuzheBroadcast || !latestBrief.simulationMode)
+  const monitorReady = zhuzheBroadcast ? briefReady : summary.monitor?.completeness === 'COMPLETE'
+    && Boolean(summary.monitor.collectionRunId)
 
   if (summary.wecom && !summary.wecom.enabled) {
     return {
@@ -184,6 +183,9 @@ function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string;
       label: summary.wecom.webhookConfigured ? '已暂停' : '未配置',
       tab: 'broadcast',
     }
+  }
+  if (zhuzheBroadcast && summary.wecom?.enabled && !briefReady) {
+    return { tone: 'warning', label: '住哲数据待更新', tab: 'overview' }
   }
 
   if ((failedIncident || failedDelivery) && !monitorReady) {
@@ -195,7 +197,8 @@ function broadcastDiagnosis(summary: HotelSummary): { tone: Tone; label: string;
   if (failedIncident || failedDelivery) {
     return { tone: 'error', label: '播报异常', tab: 'broadcast' }
   }
-  if (summary.wecom?.lastDelivery?.deliveryStatus === 'DELIVERED') {
+  const deliveryStatus = zhuzheBroadcast ? latestBrief?.deliveryStatus : summary.wecom?.lastDelivery?.deliveryStatus
+  if (deliveryStatus === 'DELIVERED') {
     return { tone: 'ok', label: '正常', tab: 'broadcast' }
   }
   return { tone: 'warning', label: '待验证', tab: 'broadcast' }
@@ -242,6 +245,9 @@ function directTarget(summary: HotelSummary): {
     }
   }
   const broadcast = broadcastDiagnosis(summary)
+  if (broadcast.label === '住哲数据待更新') {
+    return { tab: broadcast.tab, label: '检查住哲采集' }
+  }
   if (broadcast.label === '上游数据待处理') {
     return {
       tab: 'collection',
@@ -718,7 +724,7 @@ export function StoreDetailPage({
   const pmsRepair = pmsRepairState(summary)
   const broadcast = broadcastState(summary)
   const lastCollectionAt = latestSuccessfulCollectionAt(
-    data.monitor?.cutoffAt,
+    latestPmsCollectionAt,
     data.otaSources,
   )
   const latestBrief = [...data.briefs]
@@ -888,7 +894,7 @@ export function StoreDetailPage({
               </div>
             </section>
             <section className="content-panel">
-              <div className="section-heading small"><div><h2>播报状态</h2><p>最新数据与企业微信送达分别记录</p></div><button className="text-link" onClick={() => setTab(broadcast.tab)} type="button">{broadcast.tab === 'collection' ? '检查上游数据' : canConfigure ? '设置播报' : '查看记录'}</button></div>
+              <div className="section-heading small"><div><h2>播报状态</h2><p>最新数据与企业微信送达分别记录</p></div><button className="text-link" onClick={() => setTab(broadcast.tab === 'overview' ? 'broadcast' : broadcast.tab)} type="button">{broadcast.tab === 'collection' ? '检查上游数据' : canConfigure ? '设置播报' : '查看记录'}</button></div>
               <div className="broadcast-summary"><Status tone={broadcast.tone}>{broadcast.label}</Status><dl><div><dt>最新数据时间</dt><dd>{formatTime(lastCollectionAt)}</dd></div><div><dt>最新简报状态</dt><dd>{businessCodeLabel(latestBrief?.deliveryStatus, '尚未生成')}</dd></div><div><dt>最近企微送达</dt><dd>{formatTime(latestDelivered?.createdAt)}</dd></div></dl></div>
             </section>
           </div>
@@ -948,7 +954,7 @@ export function StoreDetailPage({
         </div>
       ) : null}
 
-      {!loading && tab === 'broadcast' ? <div className="embedded-legacy-page"><HistoryPage context={context} canConfigure={canConfigure} formalBroadcastPending={zhuzhePilot} onStatusChanged={() => void refresh()} onOpenPeoplePermissions={onOpenPeoplePermissions} /></div> : null}
+      {!loading && tab === 'broadcast' ? <div className="embedded-legacy-page"><HistoryPage context={context} canConfigure={canConfigure} zhuzheBroadcast={zhuzhePilot} onStatusChanged={() => void refresh()} onOpenOverview={() => setTab('overview')} onOpenPeoplePermissions={onOpenPeoplePermissions} /></div> : null}
     </section>
   )
 }

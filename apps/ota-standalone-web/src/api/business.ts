@@ -908,7 +908,7 @@ export interface WeComTestSuiteTemplateResult {
 }
 
 export interface WeComTestSuiteView {
-  collectionRun: LiveCollectionRunView
+  collectionRun: LiveCollectionRunView | null
   requestedTemplateCount: number
   deliveries: WeComDeliveryView[]
   skippedTemplates: WeComTestSuiteTemplateResult[]

@@ -34,6 +34,11 @@ import {
   queueZhuzhe016ShadowRequest,
   zhuzhe016ShadowRequestPaths,
 } from './zhuzhe-016-shadow-request.mjs'
+import {
+  createZhuzhe016WeComPayloads,
+  selectZhuzhe016WeComScheduledCandidate,
+  zhuzhe016WeComSnapshot,
+} from './zhuzhe-016-wecom-brief.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_PILOTS, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
@@ -1522,6 +1527,13 @@ const zhuzhe016ReadOnlyHealthFor = hotel => {
     failureAt: currentFailure ? failureAt : null,
   }
 }
+
+const zhuzhe016BroadcastSnapshotFor = (hotel, now = new Date()) =>
+  zhuzhe016WeComSnapshot(
+    loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, hotel, now),
+    hotel,
+    now,
+  )
 
 const normalizeZhuzhePortalUrl = (value) => {
   if (
@@ -11277,13 +11289,22 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
   assertWeComDeliveryLedgerReady()
   const request = normalizeManualReplayRequest(body)
   const hotel = selectedHotel(hotelId)
-  const snapshot = selectLatestAuthoritativeCompleteSnapshot({
-    snapshots: liveSnapshotStore[hotelId] ?? [],
-    expectedCollectionRunId: request.expectedCollectionRunId,
-    trustedDeviceStatus: trustedDeviceEligible(hotel)
-      ? trustedDeviceStoreFor(hotel).status()
-      : null,
-  })
+  const zhuzheRealtime = isZhuzhe016ShadowScope(hotel)
+  const snapshot = zhuzheRealtime
+    ? zhuzhe016BroadcastSnapshotFor(hotel)
+    : selectLatestAuthoritativeCompleteSnapshot({
+        snapshots: liveSnapshotStore[hotelId] ?? [],
+        expectedCollectionRunId: request.expectedCollectionRunId,
+        trustedDeviceStatus: trustedDeviceEligible(hotel)
+          ? trustedDeviceStoreFor(hotel).status()
+          : null,
+      })
+  if (zhuzheRealtime) {
+    if (!snapshot) throw new Error('WECOM_MANUAL_REPLAY_SNAPSHOT_REQUIRED')
+    if (snapshot.collectionRunId !== request.expectedCollectionRunId) {
+      throw new Error('WECOM_MANUAL_REPLAY_LATEST_SNAPSHOT_CHANGED')
+    }
+  }
   const templates = [
     {
       templateCode: 'TODAY_REVENUE',
@@ -11302,6 +11323,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
         }),
         messagePrefix: MANUAL_REPLAY_MESSAGE_PREFIX,
         deliveryType: 'TODAY_REVENUE',
+        payloadFactory: zhuzheRealtime ? createZhuzhe016WeComPayloads : null,
       }),
     },
   ]
@@ -11332,7 +11354,7 @@ const runWeComManualReplay = async ({ hotelId, body }) => {
           }),
       }),
     })
-  } else {
+  } else if (!zhuzheRealtime) {
     skippedTemplates.push({
       templateCode: 'FUTURE_14D',
       reasonCode: 'FUTURE_BOOKING_SNAPSHOT_REQUIRED',
@@ -12419,18 +12441,28 @@ const scheduledWeComDeliveryTick = async () => {
       !config.webhookConfigured
       || !isBriefDeliveryTimeForConfig(now, 6, config)
     ) continue
-    const cycleSnapshots = briefingCycleSnapshotsForConfig(
-      liveSnapshotStore[hotel.hotelId] ?? [],
-      now,
-      config,
-    )
-    const candidates = selectHourlyDeliveryCandidates({
-      hotelId: hotel.hotelId,
-      snapshots: postStartupBriefingSnapshots(cycleSnapshots),
-      deliveredMessageKeys: new Set(weComDeliveriesByKey.keys()),
-      businessDayControl: businessDayControlFor(hotel.hotelId),
-      limit: 4,
-    })
+    const zhuzheRealtime = isZhuzhe016ShadowScope(hotel)
+    const deliveredMessageKeys = new Set(weComDeliveriesByKey.keys())
+    const candidates = zhuzheRealtime
+      ? [selectZhuzhe016WeComScheduledCandidate({
+          hotel,
+          snapshot: zhuzhe016BroadcastSnapshotFor(hotel, now),
+          now,
+          config,
+          processStartedAt: schedulerStartedAt,
+          deliveredMessageKeys,
+        })].filter(Boolean)
+      : selectHourlyDeliveryCandidates({
+          hotelId: hotel.hotelId,
+          snapshots: postStartupBriefingSnapshots(briefingCycleSnapshotsForConfig(
+            liveSnapshotStore[hotel.hotelId] ?? [],
+            now,
+            config,
+          )),
+          deliveredMessageKeys,
+          businessDayControl: businessDayControlFor(hotel.hotelId),
+          limit: 4,
+        })
     for (const candidate of candidates) {
       const messagePrefix =
         candidate.snapshotHour === hourKey ? null : '补发小时简报'
@@ -12440,6 +12472,7 @@ const scheduledWeComDeliveryTick = async () => {
           snapshot: candidate.snapshot,
           messageKey: candidate.messageKey,
           messagePrefix,
+          payloadFactory: zhuzheRealtime ? createZhuzhe016WeComPayloads : null,
         })
       } catch (error) {
         process.stderr.write(
@@ -12725,24 +12758,27 @@ const scheduledHotSellingDeliveryWorkflowTick = async () => {
 
 const briefFor = (hotelId) => {
   const hotel = selectedHotel(hotelId)
-  const snapshot = (liveSnapshotStore[hotelId] ?? []).at(-1)
+  const zhuzheRealtime = isZhuzhe016ShadowScope(hotel)
+  const snapshot = zhuzheRealtime
+    ? zhuzhe016BroadcastSnapshotFor(hotel)
+    : (liveSnapshotStore[hotelId] ?? []).at(-1)
   if (!snapshot) return null
-  const monitor = monitorFromSnapshot(
-    snapshot,
-    hotel,
-    null,
-    hotSellingRoomTypesFor(hotelId).roomTypeCodes,
-  )
-  const payloads = createReportMonitorWeComPayloads(monitor, {
-    snapshot,
-    briefId: snapshot.collectionRunId,
-    orderDataRedacted: hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG',
-  })
+  const payloads = zhuzheRealtime
+    ? createZhuzhe016WeComPayloads({ hotel, snapshot })
+    : createReportMonitorWeComPayloads(
+        monitorFromSnapshot(snapshot, hotel, null, hotSellingRoomTypesFor(hotelId).roomTypeCodes),
+        {
+          snapshot,
+          briefId: snapshot.collectionRunId,
+          orderDataRedacted: hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG',
+        },
+      )
   const delivery = [...weComDeliveriesByKey.values()]
     .filter(
       (item) =>
         item.hotelId === hotelId
-        && item.cutoffAt === snapshot.observedAt,
+        && item.cutoffAt === snapshot.observedAt
+        && (!zhuzheRealtime || item.deliveryType === 'TODAY_REVENUE'),
     )
     .sort((left, right) =>
       String(right.attemptedAt).localeCompare(String(left.attemptedAt)))[0]
@@ -12751,7 +12787,7 @@ const briefFor = (hotelId) => {
     businessDate: snapshot.businessDate,
     cutoffAt: snapshot.observedAt,
     revisionNo: 1,
-    completenessCode: snapshot.completeness,
+    completenessCode: zhuzheRealtime ? 'COMPLETE' : snapshot.completeness,
     content:
       payloads.map((payload) => payload.text.content).join('\n\n——\n\n'),
     publishedAt: snapshot.observedAt,
@@ -15862,17 +15898,27 @@ const server = createServer(async (request, response) => {
         ) {
           throw new Error('WECOM_TEST_SUITE_ENDPOINT_CHANGED')
         }
-        const collection = await collectLiveFor(hotelId, {
+        const zhuzheRealtime = isZhuzhe016ShadowScope(selected)
+        const collection = zhuzheRealtime ? null : await collectLiveFor(hotelId, {
           publishSnapshot: false,
         })
-        const snapshot = collection.snapshot
+        const snapshot = zhuzheRealtime
+          ? zhuzhe016BroadcastSnapshotFor(selected)
+          : collection.snapshot
+        if (!snapshot) throw new Error('WECOM_ZHUZHE_LIVE_REPORT_NOT_READY')
         const suiteId = randomUUID()
         const deliveries = []
         const failedTemplates = []
-        const suitePlan = createWeComTestSuitePlan({
-          hotelId,
-          snapshot,
-        })
+        const suitePlan = zhuzheRealtime ? {
+          requestedTemplateCount: 1,
+          templates: [{
+            templateCode: 'TODAY_REVENUE',
+            deliveryType: 'TODAY_REVENUE_TEST',
+            messagePrefix: '测试消息',
+            payloadFactory: createZhuzhe016WeComPayloads,
+          }],
+          skippedTemplates: [],
+        } : createWeComTestSuitePlan({ hotelId, snapshot })
         const deliverTemplate = async (templateCode, task) => {
           try {
             deliveries.push(await task())
@@ -15903,10 +15949,10 @@ const server = createServer(async (request, response) => {
 
         json(response, 200, {
           data: {
-            collectionRun: {
+            collectionRun: collection ? {
               ...collection.run,
               monitor: collection.monitor,
-            },
+            } : null,
             requestedTemplateCount: suitePlan.requestedTemplateCount,
             deliveries,
             skippedTemplates: suitePlan.skippedTemplates,
@@ -16142,6 +16188,7 @@ const server = createServer(async (request, response) => {
         'WECOM_MANUAL_REPLAY_COMPLETE_SNAPSHOT_REQUIRED',
         'WECOM_MANUAL_REPLAY_LATEST_SNAPSHOT_CHANGED',
         'WECOM_MANUAL_REPLAY_SNAPSHOT_REQUIRED',
+        'WECOM_ZHUZHE_LIVE_REPORT_NOT_READY',
       ].includes(code)
         ? 409
         : ['WECOM_DELIVERY_LEDGER_UNAVAILABLE', 'PMS_SYSTEM_CHANGE_RECOVERY_REQUIRED'].includes(code)

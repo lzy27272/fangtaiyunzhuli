@@ -29,8 +29,9 @@ import { WeComStoreRepairSummary } from './WeComStoreRepairSummary'
 interface Props {
   context: HotelContext | null
   canConfigure: boolean
-  formalBroadcastPending?: boolean
+  zhuzheBroadcast?: boolean
   onStatusChanged?: () => void
+  onOpenOverview?: () => void
   onOpenPeoplePermissions?: () => void
 }
 
@@ -126,7 +127,7 @@ const createHotSellingRetryOperationKey = (deliveryId: string): string =>
   `HOT_SELLING_RETRY_${deliveryId.replaceAll('-', '').toUpperCase()}`
 
 export function HistoryPage({
-  context, canConfigure, formalBroadcastPending = false, onStatusChanged, onOpenPeoplePermissions,
+  context, canConfigure, zhuzheBroadcast = false, onStatusChanged, onOpenOverview, onOpenPeoplePermissions,
 }: Props) {
   const [briefs, setBriefs] = useState<BriefView[]>([])
   const [incidents, setIncidents] = useState<IncidentView[]>([])
@@ -211,12 +212,17 @@ export function HistoryPage({
     }
   }, [hotelId, tenantId])
 
+  const latestBrief = [...briefs]
+    .sort((left, right) => left.cutoffAt.localeCompare(right.cutoffAt))
+    .at(-1) ?? null
+  const latestCompleteBrief = latestBrief
+    && latestBrief.completenessCode === 'COMPLETE'
+    && !latestBrief.simulationMode
+    ? latestBrief
+    : null
+
   async function saveAutomation() {
     if (!context || !canConfigure || !weComConfig) return
-    if (formalBroadcastPending && broadcastIntervalHours > 0 && !configuredBroadcastInterval(weComConfig)) {
-      setActionError('正式企微播报待接入，暂不能开启自动播报。')
-      return
-    }
     if (
       broadcastIntervalHours > 0
       && broadcastStartHour === broadcastQuietHour
@@ -256,11 +262,9 @@ export function HistoryPage({
       setWebhookDraft('')
       setClearWebhook(false)
       setNotice(
-        formalBroadcastPending
-          ? '门店配置已保存。正式企微播报待接入。'
-          : savedInterval > 0
-            ? `播报设置已保存：每日 ${String(savedStartHour).padStart(2, '0')}:00 开始、${String(savedQuietHour).padStart(2, '0')}:00 静默，${broadcastIntervalLabel(savedInterval)}；群内修复链接${savedRepairLinkEnabled ? '已开启' : '已停止'}。`
-            : `门店播报已暂停；群内修复链接${savedRepairLinkEnabled ? '仍保持开启' : '已停止'}。PMS 数据仍每小时采集一次。`,
+        savedInterval > 0
+          ? `播报设置已保存：每日 ${String(savedStartHour).padStart(2, '0')}:00 开始、${String(savedQuietHour).padStart(2, '0')}:00 静默，${broadcastIntervalLabel(savedInterval)}；群内修复链接${savedRepairLinkEnabled ? '已开启' : '已停止'}。`
+          : `门店播报已暂停；群内修复链接${savedRepairLinkEnabled ? '仍保持开启' : '已停止'}。${zhuzheBroadcast ? '' : 'PMS 数据仍每小时采集一次。'}`,
       )
       onStatusChanged?.()
     } catch (cause) {
@@ -271,11 +275,13 @@ export function HistoryPage({
   }
 
   async function sendTest() {
-    if (!context || !canConfigure || formalBroadcastPending || !weComConfig?.endpointSha256) return
-    if (!window.confirm(
-      '将向当前门店企微群发送带“测试消息”标识的非全员提醒模板。'
-      + '售罄预警等 @所有人 模板不会从此入口发送。是否继续？',
-    )) return
+    if (!context || !canConfigure || !weComConfig?.endpointSha256
+      || (zhuzheBroadcast && !latestCompleteBrief)) return
+    const confirmation = zhuzheBroadcast
+      ? '将使用最新核验的住哲经营数据，向当前门店企微群发送一条带“测试消息”标识的简报。是否继续？'
+      : '将向当前门店企微群发送带“测试消息”标识的非全员提醒模板。'
+        + '售罄预警等 @所有人 模板不会从此入口发送。是否继续？'
+    if (!window.confirm(confirmation)) return
     setSendingTest(true)
     setActionError('')
     setNotice('')
@@ -303,16 +309,22 @@ export function HistoryPage({
           `${templateLabel(delivery.deliveryType)}（`
           + `${businessCodeLabel(delivery.deliveryStatus)}/${businessCodeLabel(delivery.reasonCode, '原因待确认')}）`)
         .join('、')
-      setNotice(
-        `已重新采集 ${result.collectionRun.successfulSourceCount}/`
-        + `${result.collectionRun.sourceCount} 个报表；安全测试模板送达 `
-        + `${deliveredCount}/${result.deliveries.length}`
-        + `${skipped ? `；无适用数据跳过：${skipped}` : ''}`
-        + `${failed ? `；生成或发送失败：${failed}` : ''}`
+      const deliveryDetails = `${failed ? `；生成或发送失败：${failed}` : ''}`
         + `${rejected ? `；未送达：${rejected}` : ''}`
-        + '；售罄预警等 @所有人 告警模板未从测试入口发送。',
-      )
+      if (zhuzheBroadcast) {
+        setNotice(`住哲测试简报送达 ${deliveredCount}/${result.requestedTemplateCount}${deliveryDetails}。`)
+      } else if (result.collectionRun) {
+        setNotice(
+          `已重新采集 ${result.collectionRun.successfulSourceCount}/`
+          + `${result.collectionRun.sourceCount} 个报表；安全测试模板送达 `
+          + `${deliveredCount}/${result.deliveries.length}`
+          + `${skipped ? `；无适用数据跳过：${skipped}` : ''}`
+          + deliveryDetails
+          + '；售罄预警等 @所有人 告警模板未从测试入口发送。',
+        )
+      }
       await refresh()
+      if (zhuzheBroadcast) onStatusChanged?.()
     } catch (cause) {
       setActionError(businessErrorMessage(cause, '企微测试发送失败'))
     } finally {
@@ -324,7 +336,7 @@ export function HistoryPage({
     if (
       !context
       || !canConfigure
-      || formalBroadcastPending
+      || zhuzheBroadcast
       || !message.retryEligible
       || retryingDeliveryId
       || !weComConfig?.enabled
@@ -368,14 +380,6 @@ export function HistoryPage({
     }
   }
 
-  const latestBrief = [...briefs]
-    .sort((left, right) => left.cutoffAt.localeCompare(right.cutoffAt))
-    .at(-1) ?? null
-  const latestCompleteBrief = latestBrief
-    && latestBrief.completenessCode === 'COMPLETE'
-    && !latestBrief.simulationMode
-    ? latestBrief
-    : null
   const savedBroadcastInterval = weComConfig
     ? configuredBroadcastInterval(weComConfig)
     : 0
@@ -394,10 +398,8 @@ export function HistoryPage({
     || Boolean(webhookDraft.trim())
     || clearWebhook
   )
-  const broadcastScheduled = !formalBroadcastPending && savedBroadcastInterval > 0
-  const nextSavedBroadcast = formalBroadcastPending
-    ? '正式企微播报待接入'
-    : legacyBroadcastSchedule
+  const broadcastScheduled = savedBroadcastInterval > 0
+  const nextSavedBroadcast = legacyBroadcastSchedule
       ? '沿用原播报时段；保存本页设置后显示'
       : nextBroadcastLabel(
           savedBroadcastStartHour,
@@ -410,14 +412,13 @@ export function HistoryPage({
     if (
       !context
       || !canConfigure
-      || formalBroadcastPending
       || replaying
       || !latestCompleteBrief
       || !weComConfig?.enabled
       || !weComConfig.webhookConfigured
     ) return
     const confirmed = window.confirm(
-      `将按最新完整数据（截止${formatBusinessTime(latestCompleteBrief.cutoffAt)}）`
+      `将按${zhuzheBroadcast ? '最新核验的住哲数据' : '最新完整数据'}（截止${formatBusinessTime(latestCompleteBrief.cutoffAt)}）`
       + '补发正式播报到企业微信群。请确认群内尚未收到同一播报，是否继续？',
     )
     if (!confirmed) return
@@ -476,8 +477,8 @@ export function HistoryPage({
         <div>
           <p className="eyebrow">门店播报设置</p>
           <h2>播报设置与记录</h2>
-          <p>{formalBroadcastPending
-            ? '查看当前门店的播报配置和企业微信发送记录。'
+          <p>{zhuzheBroadcast
+            ? '住哲实时经营简报包含预计房费、预计间夜、平均房价、出租率和 RevPAR。'
             : '优先设置当前门店的播报开关和时段，再查看企业微信发送记录。'}</p>
         </div>
         <button className="secondary" disabled={!context || loading} type="button" onClick={() => {
@@ -498,8 +499,8 @@ export function HistoryPage({
               <div>
                 <p className="eyebrow">当前门店独立设置</p>
                 <h3>播报开关与频率</h3>
-                <p>{formalBroadcastPending
-                  ? '住哲经营报表已接入只读采集。企业微信群机器人配置和发送记录可在本页查看。'
+                <p>{zhuzheBroadcast
+                  ? '住哲简报按已保存的时段发送。每次播报前会校验本店当前营业日及数据时效。'
                   : <>
                   在这里直接开启或暂停当前门店播报，并设置每日开始、静默时间和播报频率。暂停后仅停止群消息，
                   PMS 数据仍按每小时一次采集。群内修复链接使用独立开关，关闭后不影响已绑定管理员私聊接手。
@@ -507,27 +508,26 @@ export function HistoryPage({
                 </>}</p>
               </div>
               <b className={broadcastScheduled ? 'broadcast-state-pill enabled' : 'broadcast-state-pill paused'}>
-                {formalBroadcastPending ? '正式播报待接入' : broadcastScheduled ? '当前：播报已开启' : '当前：播报已暂停'}
+                {broadcastScheduled ? '当前：播报已开启' : '当前：播报已暂停'}
               </b>
             </div>
 
             <div className={broadcastScheduled ? 'broadcast-current-state enabled' : 'broadcast-current-state paused'}>
               <div>
-                <strong>{formalBroadcastPending
-                  ? '正式企微播报待接入'
-                  : broadcastScheduled ? '企业微信群会按计划收到播报' : '企业微信群目前不会收到自动播报'}</strong>
+                <strong>{broadcastScheduled
+                  ? zhuzheBroadcast ? '播报计划已启用' : '企业微信群会按计划收到播报'
+                  : '企业微信群目前不会收到自动播报'}</strong>
                 <span>
-                  {formalBroadcastPending
-                    ? '经营报表可在门店概览查看。正式简报接入后才支持自动播报、模板测试和补发。'
-                    : broadcastScheduled
-                      ? `下一次计划播报：${nextSavedBroadcast}（北京时间）`
+                  {broadcastScheduled
+                    ? `下一次计划播报：${nextSavedBroadcast}（北京时间）`
+                    : zhuzheBroadcast ? '门店概览仍可立即采集住哲报表。'
                       : '采集没有停止，恢复播报后会继续使用最新 PMS 数据。'}
                 </span>
               </div>
-              {scheduleChanged ? <b role="status">有修改尚未保存</b> : <b>{formalBroadcastPending ? '配置已保存' : '设置已生效'}</b>}
+              {scheduleChanged ? <b role="status">有修改尚未保存</b> : <b>设置已生效</b>}
             </div>
 
-            {legacyBroadcastSchedule && !formalBroadcastPending ? (
+            {legacyBroadcastSchedule ? (
               <div className="wecom-schedule-note" role="status">
                 当前沿用原播报时段，保存后按本页设置执行。
               </div>
@@ -536,14 +536,12 @@ export function HistoryPage({
             <label className={broadcastEnabled ? 'broadcast-master-toggle enabled' : 'broadcast-master-toggle paused'}>
               <span>
                 <strong>启用当前门店自动播报</strong>
-                <small>{formalBroadcastPending
-                  ? '正式企微播报接入后可开启'
-                  : broadcastEnabled ? '保存后按下方时段自动发送' : '关闭时只采集数据，不发送企业微信群消息'}</small>
+                <small>{broadcastEnabled ? '保存后按下方时段自动发送' : '关闭时只采集数据，不发送企业微信群消息'}</small>
               </span>
               <input
                 aria-label="启用当前门店自动播报"
                 checked={broadcastEnabled}
-                disabled={!canConfigure || savingWeCom || clearWebhook || (formalBroadcastPending && savedBroadcastInterval === 0)}
+                disabled={!canConfigure || savingWeCom || clearWebhook}
                 type="checkbox"
                 onChange={(event) => setBroadcastIntervalHours(
                   event.target.checked
@@ -691,21 +689,23 @@ export function HistoryPage({
                 disabled={
                   !canConfigure
                   || sendingTest
-                  || formalBroadcastPending
+                  || (zhuzheBroadcast && !latestCompleteBrief)
                   || !weComConfig?.webhookConfigured
                 }
                 type="button"
                 onClick={sendTest}
               >
-                {sendingTest
-                  ? '正在采集并发送安全测试模板…'
-                  : '采集并发送安全测试模板'}
+                {zhuzheBroadcast
+                  ? sendingTest ? '正在发送住哲测试简报…' : '发送住哲测试简报'
+                  : sendingTest ? '正在采集并发送安全测试模板…' : '采集并发送安全测试模板'}
               </button>
             </div>
-            {!formalBroadcastPending ? <p className="form-note">
-              测试消息带有醒目标识且不提醒全员；售罄预警、经营综合简报等
-              @所有人 模板不会由此按钮发送。
-            </p> : null}
+            <p className="form-note">
+              {zhuzheBroadcast ? '测试使用最新核验的住哲经营数据，发送一条带测试标识的简报。' : <>
+                测试消息带有醒目标识且不提醒全员；售罄预警、经营综合简报等
+                @所有人 模板不会由此按钮发送。
+              </>}
+            </p>
           </section>
 
           <WeComStoreRepairSummary
@@ -719,8 +719,8 @@ export function HistoryPage({
               <div className="page-heading">
                 <div>
                   <p className="eyebrow">正式播报补发</p>
-                  <h3>补发最新正式播报</h3>
-                  <p>{formalBroadcastPending ? '正式播报接入后可补发。' : <>
+                  <h3>{zhuzheBroadcast ? '补发最新住哲简报' : '补发最新正式播报'}</h3>
+                  <p>{zhuzheBroadcast ? '核对预览中的营业日和采集时间后，可补发本店最新的住哲经营简报。' : <>
                     手工采集仅更新数据，不自动群发。此操作使用最新完整数据补发正式播报，
                     提交前会再次确认，避免产生重复播报。
                   </>}</p>
@@ -728,7 +728,6 @@ export function HistoryPage({
                 <button
                   disabled={
                     replaying
-                    || formalBroadcastPending
                     || !latestCompleteBrief
                     || !weComConfig?.enabled
                     || !weComConfig.webhookConfigured
@@ -736,12 +735,12 @@ export function HistoryPage({
                   type="button"
                   onClick={() => void replayLatestBrief()}
                 >
-                  {replaying ? '正在补发…' : '补发最新正式播报'}
+                  {replaying ? '正在补发…' : zhuzheBroadcast ? '补发最新住哲简报' : '补发最新正式播报'}
                 </button>
               </div>
               <div className="wecom-status-row">
                 <span>
-                  最新完整数据｜
+                  {zhuzheBroadcast ? '最新已核验数据｜' : '最新完整数据｜'}
                   {latestCompleteBrief
                     ? formatBusinessTime(latestCompleteBrief.cutoffAt)
                     : '暂无可补发的完整数据'}
@@ -752,7 +751,7 @@ export function HistoryPage({
                 </span>
                 <span>
                   自动推送｜
-                  {formalBroadcastPending ? '待接入' : weComConfig?.enabled ? '已启用' : '未启用'}
+                  {weComConfig?.enabled ? '已启用' : '未启用'}
                 </span>
               </div>
               {replayResult ? (
@@ -815,7 +814,7 @@ export function HistoryPage({
 
           <div className="history-columns">
             <section>
-              <h3>小时简报</h3>
+              <h3>{zhuzheBroadcast ? '住哲简报预览' : '小时简报'}</h3>
               {briefs.map((brief) => (
                 <details
                   className="history-card"
@@ -832,7 +831,12 @@ export function HistoryPage({
                   </small>
                 </details>
               ))}
-              {briefs.length === 0 ? <div className="state-panel">尚无小时简报。</div> : null}
+              {briefs.length === 0 ? <div className="state-panel">
+                {zhuzheBroadcast ? '暂无通过时效校验的住哲简报。请采集后刷新记录。' : '尚无小时简报。'}
+                {zhuzheBroadcast && canConfigure && onOpenOverview ? (
+                  <button className="text-link" type="button" onClick={onOpenOverview}>前往门店概览</button>
+                ) : null}
+              </div> : null}
             </section>
 
             <section>
@@ -855,8 +859,8 @@ export function HistoryPage({
 
           <section className="outbox-section">
             <h3>企业微信发送记录</h3>
-            <p>{formalBroadcastPending
-              ? '此处保留已产生的企业微信发送记录。'
+            <p>{zhuzheBroadcast
+              ? '这里记录住哲简报的发送结果和送达时间。'
               : <>
               系统会自动避免重复发送；结果待确认或已有部分送达时不会重试。明确失败可由管理员重新采集当前库存后重试一次。
             </>}</p>
@@ -886,7 +890,7 @@ export function HistoryPage({
                   <div className="outbox-diagnostic" role="status">
                     <b>{businessCodeLabel(message.reasonCode, '原因待确认')}</b>
                     <span>{weComDeliveryDiagnostic(message)}</span>
-                    {message.retryEligible && canConfigure && !formalBroadcastPending ? (
+                    {message.retryEligible && canConfigure && !zhuzheBroadcast ? (
                       <button
                         className="secondary"
                         disabled={

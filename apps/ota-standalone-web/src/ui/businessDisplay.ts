@@ -50,6 +50,7 @@ const BUSINESS_CODE_LABELS: Record<string, string> = {
   REPORT_SOURCE_COOKIE_REQUIRED: '需要更新登录凭据',
   REPORT_SOURCE_ENABLED_REQUIRED: '需要启用报表采集',
   PMS_ADAPTER_NOT_READY: 'PMS厂家接口尚未完成适配，配置已保留但暂不采集',
+  WECOM_ZHUZHE_LIVE_REPORT_NOT_READY: '暂无通过时效校验的住哲简报。请回门店概览重新采集，再刷新播报记录',
   PMS_SESSION_REAUTH_REQUIRED: '酒店系统需要重新登录',
   PMS_SYSTEM_CHANGE_INVALID: '请选择新 PMS 厂家并确认门店已更换系统；其他厂家还需填写名称',
   PMS_SYSTEM_VERSION_CONFLICT: 'PMS 配置已被其他操作更新，请点击“刷新配置”后重新选择',
