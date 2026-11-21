@@ -124,6 +124,7 @@ async function loadIssuesForHotel(hotel: SimulationHotelView): Promise<ConsoleIs
       })
     }
   }
+  const hasPmsRepairIncident = issues.some((issue) => issue.kind === 'PMS_REPAIR')
   const monitor = monitorResult.status === 'fulfilled' ? monitorResult.value : null
   if (isZhuzhePilotStore(hotel)) {
     const health = monitor?.pmsReadOnlyHealth
@@ -137,7 +138,7 @@ async function loadIssuesForHotel(hotel: SimulationHotelView): Promise<ConsoleIs
         zhuzheReport: true,
       })
     }
-  } else if (!issues.some((issue) => issue.kind === 'PMS_REPAIR')) {
+  } else if (!hasPmsRepairIncident) {
     const pmsRepair = evaluatePmsRepair({
       monitor,
       trustedDeviceStatus: trustedDeviceResult.status === 'fulfilled' ? trustedDeviceResult.value : null,
