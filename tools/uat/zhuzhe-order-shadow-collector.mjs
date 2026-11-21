@@ -61,7 +61,7 @@ export const buildZhuzheOrderPageQuery = ({ mode, startDate, endDate, page }) =>
     index: page,
     size: PAGE_SIZE,
     sortItems: [{ sortField: 'reserveTime', sortDirection: 'DESC' }],
-    orderStates: mode === 'ACTUAL_CHECKIN_DATE' ? [1, 2, 3] : [0, 1, 2, 3],
+    orderStates: mode === 'CHECKIN_DATE_STATUS_QUALIFIED' ? [1, 2, 3] : [0, 1, 2, 3],
     roomTypes: [],
     channels: [],
     contractTypes: [],
@@ -77,7 +77,7 @@ export const buildZhuzheOrderPageQuery = ({ mode, startDate, endDate, page }) =>
     base.reserveEndTime = end
     return base
   }
-  if (mode === 'ACTUAL_CHECKIN_DATE') {
+  if (mode === 'CHECKIN_DATE_STATUS_QUALIFIED') {
     base.reserveTimeNullForce = true
     base.checkinStartTime = start
     base.checkinEndTime = end
@@ -197,7 +197,7 @@ const countMode = async ({ mode, startDate, endDate, dates, sendPage }) => {
         }
       }
       if (EXCLUDED_STATES.has(state)
-        || (mode === 'ACTUAL_CHECKIN_DATE' && !STAYED_STATES.has(state))) continue
+        || (mode === 'CHECKIN_DATE_STATUS_QUALIFIED' && !STAYED_STATES.has(state))) continue
       const date = rowDate(mode === 'BOOKING_DATE' ? row.reserveTime : row.checkinDate)
       if (!counts.has(date)) throw new Error('ZHUZHE_ORDER_ROW_OUTSIDE_RANGE')
       counts.set(date, counts.get(date) + 1)
@@ -218,7 +218,7 @@ export const collectZhuzhe016OrderCounts = async ({
     mode: 'BOOKING_DATE', startDate, endDate, dates, sendPage,
   })
   const checkedIn = await countMode({
-    mode: 'ACTUAL_CHECKIN_DATE', startDate, endDate, dates, sendPage,
+    mode: 'CHECKIN_DATE_STATUS_QUALIFIED', startDate, endDate, dates, sendPage,
   })
   return {
     state: 'SHADOW_ORDER_COUNTS_ONLY',
@@ -232,6 +232,7 @@ export const collectZhuzhe016OrderCounts = async ({
       bookingDateQuery: booked.schema,
       checkinDateQuery: checkedIn.schema,
       checkinDateMeaning: 'UNVERIFIED',
+      refundAndTerminationExclusion: 'UNVERIFIED',
     },
   }
 }

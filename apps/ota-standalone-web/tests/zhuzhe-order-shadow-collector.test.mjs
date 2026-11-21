@@ -50,7 +50,7 @@ test('016 scope and the two date filters reject cross-store requests and mixed d
   assert.equal(booked.name, undefined)
   assert.equal(booked.phone, undefined)
 
-  const arrived = buildZhuzheOrderPageQuery({ mode: 'ACTUAL_CHECKIN_DATE', ...range, page: 2 })
+  const arrived = buildZhuzheOrderPageQuery({ mode: 'CHECKIN_DATE_STATUS_QUALIFIED', ...range, page: 2 })
   assert.equal(arrived.index, 2)
   assert.equal(arrived.reserveStartTime, '')
   assert.equal(arrived.reserveEndTime, '')
@@ -69,7 +69,7 @@ test('016 scope and the two date filters reject cross-store requests and mixed d
     /ZHUZHE_ORDER_UI_FILTER_PRESENT/u)
 })
 
-test('booking-date and actual-checkin counts exclude cancelled and no-show orders without returning guest fields', async () => {
+test('booking-date and status-qualified checkin-date counts exclude cancelled and no-show without returning guest fields', async () => {
   const sendPage = async query => query.reserveTimeNullForce
     ? result([
       order('arrived-a', 1, '2026-07-30 10:00:00', '2026-08-01'),
