@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { normalizeZhuzhe016CurrentOrders } from './zhuzhe-016-order-activity.mjs'
 
 const SCOPE = Object.freeze({
   tenantId: '10000000-0000-4000-8000-000000000001',
@@ -14,7 +15,7 @@ const FORECAST_MIN_DAYS = 15
 const FORECAST_MAX_DAYS = 17
 const FORECAST_HISTORY_MAX_AGE_MS = 72 * 60 * 60_000
 const FORECAST_HISTORY_MAX_ENTRIES = 144
-const STATUS_FILE_MAX_BYTES = 128 * 1024
+const STATUS_FILE_MAX_BYTES = 256 * 1024
 const DAILY_METRIC_KEYS = [
   'roomNights', 'occupancyRate', 'totalRevenue',
   'roomRevenue', 'avgDailyRate', 'revpar',
@@ -224,6 +225,25 @@ export const normalizeZhuzhe016ShadowStatus = (source, now = new Date()) => {
           checkinDateMeaning: 'UNVERIFIED',
           refundAndTerminationExclusion: 'UNVERIFIED',
         },
+      }
+      if (item.currentDay !== undefined) {
+        const currentDay = normalizeZhuzhe016CurrentOrders(item.currentDay, now)
+        if (currentDay.observedAt > seenAt) fail()
+        result.orders.currentDay = currentDay
+        if (item.orderBaseline !== undefined) {
+          const baseline = normalizeZhuzhe016CurrentOrders(item.orderBaseline, now)
+          if (baseline.observedAt >= currentDay.observedAt
+            || baseline.businessDate !== currentDay.businessDate
+            || baseline.orderKeyVersion !== currentDay.orderKeyVersion) fail()
+          result.orders.orderBaseline = baseline
+        }
+      }
+      if (item.currentDayFailure !== undefined) {
+        const { at, code } = item.currentDayFailure ?? {}
+        if (typeof code !== 'string' || !/^[A-Z][A-Z0-9_]{2,63}$/u.test(code)) fail()
+        const failedAt = observedAt(at, now)
+        if (failedAt > seenAt) fail()
+        result.orders.currentDayFailure = { at: failedAt, code }
       }
     } else if (section === 'businessDaily') {
       assertScope(item)

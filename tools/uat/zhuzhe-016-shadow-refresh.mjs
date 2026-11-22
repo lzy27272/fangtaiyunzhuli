@@ -23,6 +23,7 @@ import {
   probeZhuzhe016NightAuditInContext,
 } from './zhuzhe-016-nightaudit-context.mjs'
 import { validateZhuzhe016NightAuditGate } from './zhuzhe-016-night-audit-gate.mjs'
+import { selectZhuzhe016OrderBaseline } from './zhuzhe-016-order-activity.mjs'
 import {
   loadZhuzhe016ShadowStatus,
   writeZhuzhe016ShadowStatus,
@@ -228,6 +229,8 @@ export const refreshZhuzhe016Shadow = async ({
         const raw = await orderProbe({
           context, page, hotel: HOTEL, vendorHotelCode: HOTEL.vendorHotelCode,
           startDate: window.startDate, endDate: window.endDate,
+          businessDate: businessContext?.businessDate === today ? today : undefined,
+          orderKeySecret: process.env.OTA_REVIEW_PSEUDONYM_SECRET_KEY,
         })
         if (raw?.state !== 'SHADOW_ORDER_COUNTS_ONLY') {
           throw new Error(raw?.state === 'LOGIN_OR_SHIFT_REQUIRED'
@@ -236,7 +239,17 @@ export const refreshZhuzhe016Shadow = async ({
         if (raw.tenantId !== HOTEL.tenantId || raw.hotelId !== HOTEL.hotelId) {
           throw new Error('ZHUZHE_ORDER_SCOPE_MISMATCH')
         }
+        const currentDay = raw.currentDay ?? current.orders?.currentDay
+        const orderBaseline = raw.currentDay
+          ? selectZhuzhe016OrderBaseline(current.orders, raw.currentDay)
+          : current.orders?.orderBaseline
+        const currentDayFailure = raw.currentDayFailure ? {
+          code: safeError(new Error(raw.currentDayFailure)), at: new Date().toISOString(),
+        } : raw.currentDay ? undefined : current.orders?.currentDayFailure
         return { ...summarizeZhuzhe016Probe(raw, window),
+          ...(currentDay ? { currentDay } : {}),
+          ...(orderBaseline ? { orderBaseline } : {}),
+          ...(currentDayFailure ? { currentDayFailure } : {}),
           tenantId: raw.tenantId, hotelId: raw.hotelId }
       }],
       ['businessDaily', () => reportProbe({ context, page, hotel: HOTEL, now })],

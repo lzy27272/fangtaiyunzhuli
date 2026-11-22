@@ -8,6 +8,8 @@ import {
 import { hourlyDeliveryMessageKey } from './wecom/src/hourly-delivery-candidates.mjs'
 import { createTodayRevenueWeComPayload } from './wecom/src/report-monitor-brief.mjs'
 import { assertZhuzhe016Pilot } from './zhuzhe-cloud-shadow-collector.mjs'
+import { summarizeZhuzhe016OrderActivity } from './zhuzhe-016-order-activity.mjs'
+import { zhuzhe016OrderBriefLines } from './zhuzhe-016-wecom-orders.mjs'
 
 const SOURCE = 'ZHUZHE_016_REALTIME'
 const HOURLY_SUFFIX = 'HOURLY_UAT_V1'
@@ -195,6 +197,7 @@ export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date(), config =
     : null
 
   const futureSnapshot = zhuzhe016WeComForecastSnapshot(status, hotel, now, config)
+  const orderActivity = summarizeZhuzhe016OrderActivity(status, report, now, pmsChangedAtMs)
   const snapshot = {
     source: SOURCE, sourceSystem: hotel.pmsSystemCode,
     tenantId: hotel.tenantId, hotelId: hotel.hotelId, hotelCode: hotel.hotelCode,
@@ -202,6 +205,7 @@ export const zhuzhe016WeComSnapshot = (status, hotel, now = new Date(), config =
     businessDate: report.businessDate, observedAt: report.observedAt,
     metrics, roomstate: inventory,
     ...(futureSnapshot ? { futureSnapshot } : {}),
+    ...(orderActivity ? { orderActivity } : {}),
   }
   return { ...snapshot, collectionRunId: collectionRunIdFor(snapshot) }
 }
@@ -256,8 +260,7 @@ export const createZhuzhe016WeComPayloads = ({ hotel, snapshot, messagePrefix })
       '时速｜待核验｜分房型库存｜待核验',
       `P1｜待核验｜未来14天房态｜${snapshot.futureSnapshot ? '见远期房态简报' : '待核验'}`,
     ],
-    dailyOrders: ['渠道订单｜待核验｜入住订单｜待核验'],
-    hourlyOrders: ['小时订单｜新增待核验｜取消待核验'],
+    ...zhuzhe016OrderBriefLines(snapshot.orderActivity),
     advice: '待核验经营目标与订单变化后生成。',
   })]
 }

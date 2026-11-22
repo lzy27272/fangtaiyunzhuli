@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { enterZhuzhe016Pms } from './zhuzhe-cloud-shadow-collector.mjs'
 
@@ -51,7 +52,7 @@ export const assertZhuzhe016OrderScope = (hotel, vendorHotelCode) => {
 }
 
 // Both filters are inclusive calendar days in the hotel's local time.
-export const buildZhuzheOrderPageQuery = ({ mode, startDate, endDate, page }) => {
+export const buildZhuzheOrderPageQuery = ({ mode, startDate, endDate, page, includeTerminalStates = false }) => {
   datesInRange(startDate, endDate)
   if (!Number.isSafeInteger(page) || page < 1 || page > MAX_PAGES) {
     throw new Error('ZHUZHE_ORDER_PAGE_INVALID')
@@ -61,7 +62,8 @@ export const buildZhuzheOrderPageQuery = ({ mode, startDate, endDate, page }) =>
     index: page,
     size: PAGE_SIZE,
     sortItems: [{ sortField: 'reserveTime', sortDirection: 'DESC' }],
-    orderStates: mode === 'CHECKIN_DATE_STATUS_QUALIFIED' ? [1, 2, 3] : [0, 1, 2, 3],
+    orderStates: mode === 'CHECKIN_DATE_STATUS_QUALIFIED' ? [...STAYED_STATES]
+      : includeTerminalStates ? [...VALID_STATES, ...EXCLUDED_STATES] : [...VALID_STATES],
     roomTypes: [],
     channels: [],
     contractTypes: [],
@@ -143,25 +145,14 @@ const pageData = (root, page, size) => {
   return data
 }
 
-const countMode = async ({ mode, startDate, endDate, dates, sendPage }) => {
-  const counts = new Map(dates.map(date => [date, 0]))
+const scanOrderPages = async ({ mode, startDate, endDate, includeTerminalStates, sendPage, visit }) => {
   const seen = new Set()
-  const schema = {
-    rows: 0,
-    statusCounts: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 6: 0 },
-    fieldPresence: {
-      checkinDate: 0, checkinTime: 0,
-      planCheckinDate: 0, planCheckinTime: 0,
-    },
-    plannedAndCheckinDateSame: 0,
-    plannedAndCheckinDateDifferent: 0,
-  }
   let expectedTotal
   let expectedPages
   for (let page = 1; page <= (expectedPages ?? 1); page += 1) {
     if (page > MAX_PAGES) throw new Error('ZHUZHE_ORDER_PAGE_LIMIT')
     if (page > 1) await sleep(150)
-    const query = buildZhuzheOrderPageQuery({ mode, startDate, endDate, page })
+    const query = buildZhuzheOrderPageQuery({ mode, startDate, endDate, page, includeTerminalStates })
     const data = pageData(await sendPage(query), page, PAGE_SIZE)
     if (expectedTotal === undefined) {
       expectedTotal = data.total
@@ -179,7 +170,27 @@ const countMode = async ({ mode, startDate, endDate, dates, sendPage }) => {
         throw new Error('ZHUZHE_ORDER_DUPLICATE_OR_MISSING_ID')
       }
       seen.add(id)
-      const state = orderState(row.orderState)
+      visit(row, orderState(row.orderState), id)
+    }
+  }
+  if (seen.size !== expectedTotal) throw new Error('ZHUZHE_ORDER_PAGINATION_INCOMPLETE')
+}
+
+const countMode = async ({ mode, startDate, endDate, dates, sendPage }) => {
+  const counts = new Map(dates.map(date => [date, 0]))
+  const schema = {
+    rows: 0,
+    statusCounts: { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 6: 0 },
+    fieldPresence: {
+      checkinDate: 0, checkinTime: 0,
+      planCheckinDate: 0, planCheckinTime: 0,
+    },
+    plannedAndCheckinDateSame: 0,
+    plannedAndCheckinDateDifferent: 0,
+  }
+  await scanOrderPages({
+    mode, startDate, endDate, sendPage,
+    visit: (row, state) => {
       schema.rows += 1
       schema.statusCounts[state] += 1
       for (const field of Object.keys(schema.fieldPresence)) {
@@ -197,23 +208,136 @@ const countMode = async ({ mode, startDate, endDate, dates, sendPage }) => {
         }
       }
       if (EXCLUDED_STATES.has(state)
-        || (mode === 'CHECKIN_DATE_STATUS_QUALIFIED' && !STAYED_STATES.has(state))) continue
+        || (mode === 'CHECKIN_DATE_STATUS_QUALIFIED' && !STAYED_STATES.has(state))) return
       const date = rowDate(mode === 'BOOKING_DATE' ? row.reserveTime : row.checkinDate)
       if (!counts.has(date)) throw new Error('ZHUZHE_ORDER_ROW_OUTSIDE_RANGE')
       counts.set(date, counts.get(date) + 1)
-    }
-  }
-  if (seen.size !== expectedTotal) throw new Error('ZHUZHE_ORDER_PAGINATION_INCOMPLETE')
+    },
+  })
   return { dailyCounts: dates.map(date => ({ date, count: counts.get(date) })), schema }
 }
 
-// Returns counts only; order IDs, guest data, phones and prices stay in memory.
+const CURRENT_CHANNEL_CODES = Object.freeze({
+  MD: 'FRONT_DESK',
+  ZL_XC: 'CTRIP',
+  FZL_XCXX: 'CTRIP',
+  ZL_TCLX: 'TONGCHENG',
+  FZL_TCXX: 'TONGCHENG',
+  FZL_MTXX: 'MEITUAN',
+  ZL_FZ: 'FEIZHU',
+  FZL_FZXX: 'FEIZHU',
+  ZL_DY: 'DOUYIN',
+  FZL_DYXX: 'DOUYIN',
+  ZL_ELSL: 'TMC',
+})
+const CURRENT_FAILURE_CODES = new Set([
+  'ZHUZHE_ORDER_DATE_RANGE_INVALID', 'ZHUZHE_ORDER_TRANSPORT_REQUIRED', 'ZHUZHE_ORDER_CURRENT_KEY_REQUIRED',
+  'ZHUZHE_ORDER_CURRENT_OBSERVATION_INVALID', 'ZHUZHE_ORDER_CURRENT_CHANNEL_INVALID',
+  'ZHUZHE_ORDER_CURRENT_RESERVE_TIME_INVALID', 'ZHUZHE_ORDER_ROW_OUTSIDE_RANGE',
+  'ZHUZHE_ORDER_PAGE_LIMIT', 'ZHUZHE_ORDER_RESPONSE_INVALID', 'ZHUZHE_ORDER_PAGINATION_CHANGED',
+  'ZHUZHE_ORDER_ROW_SCOPE_MISMATCH', 'ZHUZHE_ORDER_DUPLICATE_OR_MISSING_ID',
+  'ZHUZHE_ORDER_STATE_UNKNOWN', 'ZHUZHE_ORDER_PAGINATION_INCOMPLETE',
+  'ZHUZHE_ORDER_HTTP_FAILED', 'ZHUZHE_ORDER_RESPONSE_TOO_LARGE',
+])
+
+const currentOrderChannel = code => {
+  if (typeof code !== 'string' || !/^[A-Z0-9_]{1,64}$/u.test(code)) {
+    throw new Error('ZHUZHE_ORDER_CURRENT_CHANNEL_INVALID')
+  }
+  return CURRENT_CHANNEL_CODES[code] ?? 'OTHER'
+}
+
+const currentOrderReservedAt = (value, businessDate, cutoff) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/u.test(value)
+    || !canonicalDate(value.slice(0, 10))) throw new Error('ZHUZHE_ORDER_CURRENT_RESERVE_TIME_INVALID')
+  if (!value.startsWith(businessDate + ' ') || value > cutoff) {
+    throw new Error('ZHUZHE_ORDER_ROW_OUTSIDE_RANGE')
+  }
+  return new Date(value.replace(' ', 'T') + '+08:00').toISOString()
+}
+
+const collectRegisteredArrivals = async ({ businessDate, sendPage }) => {
+  const counts = {}
+  try {
+    await scanOrderPages({
+      mode: 'CHECKIN_DATE_STATUS_QUALIFIED', startDate: businessDate, endDate: businessDate, sendPage,
+      visit: (row, state) => {
+        if (!STAYED_STATES.has(state)) return
+        const checkinBusinessDate = canonicalDate(row.checkinBusinessDate)
+        if (!checkinBusinessDate) throw new Error('ZHUZHE_ORDER_ACTUAL_BUSINESS_DATE_INVALID')
+        if (checkinBusinessDate !== businessDate) return
+        const channel = currentOrderChannel(row.channelCode)
+        counts[channel] = (counts[channel] ?? 0) + 1
+      },
+    })
+    return counts
+  } catch {
+    // The booking snapshot can still be used without an incomplete arrival count.
+    return undefined
+  }
+}
+export const collectZhuzhe016CurrentOrders = async ({
+  hotel, vendorHotelCode, businessDate, orderKeySecret, sendPage, now = new Date(),
+}) => {
+  assertZhuzhe016OrderScope(hotel, vendorHotelCode)
+  if (!canonicalDate(businessDate)) throw new Error('ZHUZHE_ORDER_DATE_RANGE_INVALID')
+  if (typeof sendPage !== 'function') throw new Error('ZHUZHE_ORDER_TRANSPORT_REQUIRED')
+  if (typeof orderKeySecret !== 'string' || orderKeySecret.length < 32) {
+    throw new Error('ZHUZHE_ORDER_CURRENT_KEY_REQUIRED')
+  }
+  if (!(now instanceof Date) || !Number.isFinite(now.getTime())) {
+    throw new Error('ZHUZHE_ORDER_CURRENT_OBSERVATION_INVALID')
+  }
+
+  const observedAt = now.toISOString()
+  const shanghaiTime = new Date(now.getTime() + 8 * 60 * 60_000).toISOString().slice(0, 19).replace('T', ' ')
+  const localDate = shanghaiTime.slice(0, 10)
+  if (businessDate > localDate) throw new Error('ZHUZHE_ORDER_DATE_RANGE_INVALID')
+  const cutoff = businessDate === localDate ? shanghaiTime : businessDate + ' 23:59:59'
+  const hash = suffix => createHmac('sha256', orderKeySecret).update(
+    ['zhuzhe-order-v1', hotel.tenantId, hotel.hotelId, vendorHotelCode, suffix].join(':'),
+  ).digest('hex')
+  const rows = []
+  await scanOrderPages({
+    mode: 'BOOKING_DATE', startDate: businessDate, endDate: businessDate,
+    includeTerminalStates: true,
+    sendPage: query => sendPage({ ...query, reserveEndTime: cutoff }),
+    visit: (row, state, id) => rows.push({
+      key: hash('order:' + id).slice(0, 32),
+      channel: currentOrderChannel(row.channelCode),
+      status: state === 4 ? 'CANCELLED' : state === 6 ? 'EXCLUDED' : 'ACTIVE',
+      reservedAt: currentOrderReservedAt(row.reserveTime, businessDate, cutoff),
+      arrivalDay: canonicalDate(row.planCheckinDate),
+    }),
+  })
+  // The browser's check-in filter uses calendar dates. Use it only when the
+  // PMS business date aligns, and attribute arrivals by the native business date.
+  const arrivedByChannel = businessDate === localDate
+    ? await collectRegisteredArrivals({ businessDate, sendPage }) : undefined
+  return {
+    businessDate, observedAt, orderKeyVersion: hash('key-version').slice(0, 16), rows,
+    ...(arrivedByChannel === undefined ? {} : { arrivedByChannel }),
+  }
+}
+
+// Historical counts and optional scoped current-day rows contain no original order IDs or guest data.
 export const collectZhuzhe016OrderCounts = async ({
-  hotel, vendorHotelCode, startDate, endDate, sendPage,
+  hotel, vendorHotelCode, startDate, endDate, sendPage, businessDate, orderKeySecret,
 }) => {
   assertZhuzhe016OrderScope(hotel, vendorHotelCode)
   const dates = datesInRange(startDate, endDate)
   if (typeof sendPage !== 'function') throw new Error('ZHUZHE_ORDER_TRANSPORT_REQUIRED')
+  let current = {}
+  if (businessDate !== undefined) {
+    try {
+      current = { currentDay: await collectZhuzhe016CurrentOrders({
+        hotel, vendorHotelCode, businessDate, orderKeySecret, sendPage,
+      }) }
+    } catch (error) {
+      current = { currentDayFailure: CURRENT_FAILURE_CODES.has(error?.message)
+        ? error.message : 'ZHUZHE_ORDER_CURRENT_UNAVAILABLE' }
+    }
+  }
   const booked = await countMode({
     mode: 'BOOKING_DATE', startDate, endDate, dates, sendPage,
   })
@@ -226,6 +350,7 @@ export const collectZhuzhe016OrderCounts = async ({
     hotelId: hotel.hotelId,
     startDate,
     endDate,
+    ...current,
     bookingDateCounts: booked.dailyCounts,
     checkinDateStatusQualifiedCounts: checkedIn.dailyCounts,
     schema: {
@@ -238,7 +363,7 @@ export const collectZhuzhe016OrderCounts = async ({
 }
 
 export const probeZhuzhe016Orders = async ({
-  hotel, vendorHotelCode, startDate, endDate, context, page: providedPage = null,
+  hotel, vendorHotelCode, startDate, endDate, context, page: providedPage = null, businessDate, orderKeySecret,
 }) => {
   assertZhuzhe016OrderScope(hotel, vendorHotelCode)
   datesInRange(startDate, endDate)
@@ -284,7 +409,7 @@ export const probeZhuzhe016Orders = async ({
     const headers = Object.fromEntries(Object.entries(originalHeaders)
       .filter(([name]) => !['host', 'content-length', 'accept-encoding', 'connection'].includes(name.toLowerCase())))
     return await collectZhuzhe016OrderCounts({
-      hotel, vendorHotelCode, startDate, endDate,
+      hotel, vendorHotelCode, startDate, endDate, businessDate, orderKeySecret,
       sendPage: async query => {
         const response = await context.request.post(ORDER_API, {
           headers,

@@ -5,6 +5,7 @@ import {
   applyZhuzheOrderRequestTemplate,
   buildZhuzheOrderPageQuery,
   collectZhuzhe016OrderCounts,
+  collectZhuzhe016CurrentOrders,
 } from '../../../tools/uat/zhuzhe-order-shadow-collector.mjs'
 import {
   zhuzhe016ProbeWindow,
@@ -142,6 +143,154 @@ test('one-off probe summarizes yesterday and month without claiming planned date
   assert.equal(first.startDate, '2026-08-31')
 })
 
+const currentDate = '2026-08-02'
+const currentOptions = {
+  ...scope, businessDate: currentDate,
+  orderKeySecret: '0123456789abcdef0123456789abcdef',
+  now: new Date('2026-08-02T04:09:51.012Z'),
+}
+const currentOrder = (id, state, channelCode, reserveTime = '2026-08-02 10:00:00', planCheckinDate = currentDate) => ({
+  ...order(id, state, reserveTime, currentDate),
+  channelCode, planCheckinDate,
+})
+
+test('reads current-day pagination with all known statuses and hashes order keys', async () => {
+  const seenQueries = []
+  const source = [
+    currentOrder('private-order-1', 0, 'MD'),
+    currentOrder('private-order-2', 1, 'ZL_XC'),
+    currentOrder('private-order-3', 2, 'ZL_TCLX', undefined, '2026-08-03'),
+    currentOrder('private-order-4', 3, 'FZL_DYXX'),
+    currentOrder('private-order-5', 4, 'FZL_MTXX', '2026-08-02 12:09:51'),
+    currentOrder('private-order-6', 6, 'UNKNOWN_CHANNEL', undefined, ''),
+    currentOrder('private-order-7', 0, 'ZL_FZ'),
+    currentOrder('private-order-8', 0, 'FZL_FZXX'),
+    currentOrder('private-order-9', 0, 'ZL_ELSL'),
+  ]
+  const sendPage = async query => {
+    seenQueries.push(query)
+    return result(query.reserveTimeNullForce ? [] : source)
+  }
+  const current = await collectZhuzhe016CurrentOrders({ ...currentOptions, sendPage })
+  assert.equal(current.businessDate, currentDate)
+  assert.equal(current.observedAt, '2026-08-02T04:09:51.012Z')
+  assert.match(current.orderKeyVersion, /^[0-9a-f]{16}$/u)
+  assert.deepEqual(seenQueries.map(query => [query.orderStates, query.reserveStartTime, query.reserveEndTime]),
+    [[[0, 1, 2, 3, 4, 6], '2026-08-02 00:00:00', '2026-08-02 12:09:51'], [[1, 2, 3], '', '']])
+  assert.equal(seenQueries[0].checkinStartTime, '')
+  assert.equal(seenQueries[1].checkinStartTime, '2026-08-02 00:00:00')
+  assert.equal(seenQueries[1].checkinEndTime, '2026-08-02 23:59:59')
+  assert.deepEqual(current.arrivedByChannel, {})
+  assert.deepEqual(current.rows.map(row => [row.channel, row.status, row.arrivalDay]), [
+    ['FRONT_DESK', 'ACTIVE', currentDate],
+    ['CTRIP', 'ACTIVE', currentDate],
+    ['TONGCHENG', 'ACTIVE', '2026-08-03'],
+    ['DOUYIN', 'ACTIVE', currentDate],
+    ['MEITUAN', 'CANCELLED', currentDate],
+    ['OTHER', 'EXCLUDED', null],
+    ['FEIZHU', 'ACTIVE', currentDate],
+    ['FEIZHU', 'ACTIVE', currentDate],
+    ['TMC', 'ACTIVE', currentDate],
+  ])
+  assert.equal(current.rows[0].reservedAt, '2026-08-02T02:00:00.000Z')
+  assert.equal(current.rows[4].reservedAt, '2026-08-02T04:09:51.000Z')
+  assert.equal(current.rows.every(row => /^[0-9a-f]{32}$/u.test(row.key)), true)
+  assert.doesNotMatch(JSON.stringify(current), /private-order|synthetic guest|UNKNOWN_CHANNEL|bookPhone|checkinDate/u)
+
+  source[0].orderState = 4
+  const changed = await collectZhuzhe016CurrentOrders({ ...currentOptions, sendPage })
+  assert.equal(changed.rows[0].key, current.rows[0].key)
+  assert.equal(changed.rows[0].status, 'CANCELLED')
+  const rotated = await collectZhuzhe016CurrentOrders({ ...currentOptions, sendPage,
+    orderKeySecret: 'abcdef0123456789abcdef0123456789' })
+  assert.notEqual(rotated.orderKeyVersion, current.orderKeyVersion)
+  assert.notEqual(rotated.rows[0].key, current.rows[0].key)
+})
+
+test('rejects unsafe current date, late rows, incomplete pagination, and unknown states', async () => {
+  const options = { ...currentOptions, sendPage: async () => result([]) }
+  await assert.rejects(collectZhuzhe016CurrentOrders({ ...options, businessDate: '2026-08-03' }),
+    /ZHUZHE_ORDER_DATE_RANGE_INVALID/u)
+  await assert.rejects(collectZhuzhe016CurrentOrders({ ...options, orderKeySecret: '' }),
+    /ZHUZHE_ORDER_CURRENT_KEY_REQUIRED/u)
+  const reject = async (row, message) => assert.rejects(
+    collectZhuzhe016CurrentOrders({ ...options, sendPage: async () => result([row]) }), { message },
+  )
+  await reject(currentOrder('test', 0, 'MD', '2026-08-02 12:09:52'), 'ZHUZHE_ORDER_ROW_OUTSIDE_RANGE')
+  await reject(currentOrder('test', 0, 'MD', '2026-08-02 08:66:00'), 'ZHUZHE_ORDER_CURRENT_RESERVE_TIME_INVALID')
+  await reject(currentOrder('test', 0, 'MD', '2026-08-01 12:09:51'), 'ZHUZHE_ORDER_ROW_OUTSIDE_RANGE')
+  await reject(currentOrder('test', 5, 'MD'), 'ZHUZHE_ORDER_STATE_UNKNOWN')
+  await reject(currentOrder('test', 0, null), 'ZHUZHE_ORDER_CURRENT_CHANNEL_INVALID')
+  await reject({ ...currentOrder('test', 0, 'MD'), hotelCode: 'wrong-hotel' }, 'ZHUZHE_ORDER_ROW_SCOPE_MISMATCH')
+
+  const row = currentOrder('test', 1, 'MD')
+  await assert.rejects(collectZhuzhe016CurrentOrders({
+    ...options, sendPage: async () => result([row, row]),
+  }), /ZHUZHE_ORDER_DUPLICATE_OR_MISSING_ID/u)
+  await assert.rejects(collectZhuzhe016CurrentOrders({
+    ...options, sendPage: async () => result([row], 1, 2),
+  }), /ZHUZHE_ORDER_PAGINATION_INCOMPLETE/u)
+})
+
+test('counts vendor-registered arrivals by native business day and channel, independent of booking day or plan', async () => {
+  const booking = currentOrder('today-booked-private', 0, 'MD')
+  const registered = [
+    { ...currentOrder('earlier-booked-private', 1, 'ZL_XC', '2026-07-30 10:00:00', '2026-08-01'),
+      checkinBusinessDate: currentDate },
+    { ...currentOrder('earlier-room-private', 2, 'ZL_XC'), checkinBusinessDate: currentDate },
+    { ...currentOrder('checkout-private', 3, 'FZL_MTXX'), checkinBusinessDate: currentDate },
+    { ...currentOrder('prior-business-day-private', 1, 'MD'), checkinBusinessDate: '2026-08-01' },
+    currentOrder('cancelled-private', 4, 'MD'),
+    currentOrder('no-show-private', 6, 'MD'),
+  ]
+  const snapshot = await collectZhuzhe016CurrentOrders({
+    ...currentOptions, sendPage: async query => result(query.reserveTimeNullForce ? registered : [booking]),
+  })
+  assert.deepEqual(snapshot.arrivedByChannel, { CTRIP: 2, MEITUAN: 1 })
+  assert.equal(snapshot.rows.length, 1)
+  assert.equal(snapshot.rows[0].channel, 'FRONT_DESK')
+  assert.doesNotMatch(JSON.stringify(snapshot), /-private|checkinBusinessDate/u)
+})
+
+test('omits arrivals when the native date evidence or pagination is incomplete, retaining current bookings', async () => {
+  const booking = currentOrder('today-booking', 0, 'MD')
+  const current = { ...currentOrder('today-in-house', 1, 'MD'), checkinBusinessDate: currentDate }
+  const arrivalResponses = [
+    () => result([{ ...current, checkinBusinessDate: null }]),
+    () => result([{ ...current, checkinBusinessDate: '2026-02-30' }]),
+    () => result([current, current]),
+    () => result([current], 1, 2),
+    () => { throw new Error('PRIVATE_UPSTREAM_ERROR') },
+  ]
+  for (const arrivals of arrivalResponses) {
+    const snapshot = await collectZhuzhe016CurrentOrders({
+      ...currentOptions, sendPage: async query => query.reserveTimeNullForce ? arrivals() : result([booking]),
+    })
+    assert.equal(Object.hasOwn(snapshot, 'arrivedByChannel'), false)
+    assert.equal(snapshot.rows.length, 1)
+    assert.doesNotMatch(JSON.stringify(snapshot), /PRIVATE_UPSTREAM_ERROR/u)
+  }
+})
+test('an unavailable current-day read preserves both historical counts and reports a safe reason', async () => {
+  const sentModes = []
+  const output = await collectZhuzhe016OrderCounts({
+    ...scope, ...range, businessDate: currentDate, orderKeySecret: currentOptions.orderKeySecret,
+    sendPage: async query => {
+      sentModes.push(query.orderStates)
+      if (query.orderStates.includes(4)) throw new Error('DO_NOT_EXPOSE_PRIVATE_BROWSER_DETAIL')
+      return result(query.reserveTimeNullForce
+        ? [order('historical-checkin', 1, '2026-07-31 10:00:00', '2026-08-02')]
+        : [order('historical-booking', 0, '2026-08-01 10:00:00')])
+    },
+  })
+  assert.deepEqual(sentModes, [[0, 1, 2, 3, 4, 6], [0, 1, 2, 3], [1, 2, 3]])
+  assert.equal(output.currentDay, undefined)
+  assert.equal(output.currentDayFailure, 'ZHUZHE_ORDER_CURRENT_UNAVAILABLE')
+  assert.deepEqual(output.bookingDateCounts, [{ date: '2026-08-01', count: 1 }, { date: '2026-08-02', count: 0 }])
+  assert.deepEqual(output.checkinDateStatusQualifiedCounts,
+    [{ date: '2026-08-01', count: 0 }, { date: '2026-08-02', count: 1 }])
+  assert.doesNotMatch(JSON.stringify(output), /PRIVATE_BROWSER_DETAIL|historical-booking|historical-checkin/u)
+})
 test('unknown status and malformed API response fail rather than report zero', async () => {
   const unknownState = async () => result([order('o1', 5, '2026-08-01 08:00:00')])
   await assert.rejects(collectZhuzhe016OrderCounts({ ...scope, ...range, sendPage: unknownState }),

@@ -15437,6 +15437,10 @@ const server = createServer(async (request, response) => {
           return
         }
         const { forecastHistory, ...status } = loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, selected)
+        if (status.orders) {
+          const { currentDay, orderBaseline, ...historicalOrders } = status.orders
+          status.orders = historicalOrders
+        }
         json(response, 200, {
           data: {
             ...status,
