@@ -195,11 +195,20 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             background.add(temporary.context)
           }
           const page = (temporary ?? session).page
-          const assertScope = async () => {
-            if (closing || (!temporary && (session.closed || session.expiresAt <= now()))) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
-            if (!matches(await inspect(page, pilot))) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+          const assertScope = async (allowLoading = false) => {
+            const deadline = Date.now() + (allowLoading ? 20_000 : 0)
+            for (;;) {
+              if (closing || (!temporary && (session.closed || session.expiresAt <= now()))) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
+              const observed = await inspect(page, pilot)
+              if (matches(observed)) return
+              // The merchant iframe is populated after the initial HTML has loaded.
+              if (observed?.state !== 'LOGIN_REQUIRED' || Date.now() >= deadline) {
+                throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+              }
+              await delay(500)
+            }
           }
-          await assertScope()
+          await assertScope(Boolean(temporary))
           const result = await readForecast({ page, includeBooking: body.includeBooking === true,
             assertScope, now: () => new Date(now()) })
           await assertScope()

@@ -100,6 +100,35 @@ test('the 009 forecast reader requires a saved binding and respects interactive 
   } finally { await f.cleanup() }
 })
 
+test('the 009 background reader waits for a newly restored workbench and refuses a mismatched store', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const interactive = extras => request(pilot, extras)
+  let observed = 'READY'
+  let reads = 0
+  const f = await fixture({
+    inspect: async (_page, scope) => {
+      if (observed === 'LOADING_ONCE') {
+        observed = 'READY'
+        return { state: 'LOGIN_REQUIRED' }
+      }
+      return observed === 'READY' ? ready(scope) : { state: 'STORE_MISMATCH' }
+    },
+    readForecast: async () => { reads++; return { live: {} } },
+  })
+  try {
+    const opened = await f.manager.execute(interactive({ action: 'open' }))
+    await f.manager.execute(interactive({ action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(interactive({ action: 'close', sessionId: opened.sessionId }))
+    const scheduled = interactive({ action: 'forecast-source', actorId: CLOUD_FORECAST_ACTOR_ID })
+    observed = 'LOADING_ONCE'
+    assert.deepEqual(await f.manager.execute(scheduled), { live: {} })
+    observed = 'STORE_MISMATCH'
+    await assert.rejects(f.manager.execute(scheduled), /LOGIN_OR_STORE_REQUIRED/)
+    assert.equal(reads, 1)
+    assert.equal(f.opened.at(-1).context.closed, true)
+  } finally { await f.cleanup() }
+})
+
 test('the data-center update timestamp must name the current Beijing day and be current', () => {
   const observedAt = '2026-11-23T12:03:00.000Z'
   assert.deepEqual(meituanRealtimeTimestamp('数据更新时间：2026/11/23 19:59', observedAt),
