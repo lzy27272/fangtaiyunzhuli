@@ -119,8 +119,24 @@ function historicalPaidRate(days, date, hour) {
   return amount(subset.reduce((sum, row) => sum + row.paid, 0), subset.reduce((sum, row) => sum + row.browse, 0))
 }
 
-function roomsPerPaid(days) {
-  const outcomes = days.map(day => day.outcome).filter(outcome => count(outcome?.paidOrders) && outcome.paidOrders > 0
+function verifiedRoomOutcomes(outcomes, businessDate, issuedAt) {
+  const asOf = time(issuedAt)
+  if (!Array.isArray(outcomes) || !validDate(businessDate) || !Number.isFinite(asOf)) return []
+  const byDate = new Map()
+  for (const outcome of outcomes) {
+    const date = outcome?.businessDate
+    if (!validDate(date) || date >= businessDate) continue
+    const verifiedAt = time(outcome.verifiedAt)
+    const usable = !byDate.has(date) && verifiedAt >= slotTime(date, 24) && verifiedAt <= asOf
+      && count(outcome.paidOrders) && outcome.paidOrders > 0 && outcome.paidOrders <= 10_000_000
+      && Number.isSafeInteger(outcome.sameNightNetRooms) && Math.abs(outcome.sameNightNetRooms) <= 10_000
+    byDate.set(date, usable ? outcome : null)
+  }
+  return [...byDate.values()].filter(Boolean).sort((a, b) => a.businessDate.localeCompare(b.businessDate)).slice(-60)
+}
+
+function roomsPerPaid(values) {
+  const outcomes = values.filter(outcome => count(outcome?.paidOrders) && outcome.paidOrders > 0
     && Number.isSafeInteger(outcome.sameNightNetRooms))
   const paid = outcomes.reduce((sum, outcome) => sum + outcome.paidOrders, 0)
   return outcomes.length >= MIN_HISTORY_DAYS && paid >= MIN_CALIBRATION_ORDERS
@@ -197,7 +213,8 @@ function matchedWeatherPlan(rows, rain, date, hour, currentBrowse) {
 }
 
 export function calculateHourlyForecast({
-  date = null, hour, previous, current, pms, history = [], bookingShares = null, weather = null, priceChanges = [], issuedAt = null,
+  date = null, hour, previous, current, pms, history = [], roomOutcomes,
+  bookingShares = null, weather = null, priceChanges = [], issuedAt = null,
 } = {}) {
   const businessDate = date ?? current?.date ?? chinaDate(time(current?.sourceAt))
   const interval = latestInterval(previous, current, businessDate, hour)
@@ -212,7 +229,9 @@ export function calculateHourlyForecast({
       ?? bookingProxy(bookingShares, hour, current.browse) : null
   const pmsInput = validDate(businessDate) && Number.isInteger(hour) && hour >= 0 && hour <= 23
     && validPms(pms, businessDate, hour) ? pms : null
-  const factor = roomsPerPaid(days)
+  const outcomes = roomOutcomes === undefined ? days.map(day => day.outcome)
+    : verifiedRoomOutcomes(roomOutcomes, businessDate, issuedAt)
+  const factor = roomsPerPaid(outcomes)
   const changes = priceChanges.filter(row => time(row.effectiveAt) > time(interval.fromAt) && time(row.effectiveAt) < time(interval.toAt))
   const confidence = interval.browse < 20 || interval.paid < 5 ? 'LOW_SAMPLE'
     : changes.length ? 'PRICE_CHANGED_DURING_INTERVAL' : browse?.basis === 'BOOKING_SHARE_PROXY' ? 'PROXY' : 'STANDARD'

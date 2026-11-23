@@ -73,6 +73,47 @@ test('009 samples and forecast survive restart, price notes deduplicate, midnigh
   assert.deepEqual(errors, [])
 })
 
+test('the first ready forecast can use verified daily room outcomes without old stored snapshots', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-calibration-')), 'pilot.json')
+  const hours = Array.from({ length: 24 }, (_, hour) => ({
+    hour, ownPercent: hour === 23 ? 8 : 4, peerPercent: hour === 23 ? 8 : 4,
+  }))
+  const outcomes = ['2026-11-20', '2026-11-21', '2026-11-22'].map(businessDate => ({
+    businessDate, paidOrders: 10, sameNightNetRooms: 5, verifiedAt: at(date, 8),
+  }))
+  const errors = []
+  let clock = at(date, 19, 5)
+  let calibrationAvailable = false
+  const service = createHourlyForecastPilot({
+    path, automaticCapture: true, now: () => new Date(clock),
+    readMeituan: ({ date: d, hour }) => ({
+      live: live(d, hour, clock), booking: { period: 'LAST_7_DAYS', observedAt: clock, hours },
+    }),
+    readPms: ({ cutoff }) => pms(new Date(cutoff).toISOString()),
+    readRoomCalibration: async ({ date: d, asOf }) => {
+      assert.equal(d, date)
+      assert.equal(asOf, new Date(clock).toISOString())
+      if (!calibrationAvailable) throw new Error('fixture reader unavailable')
+      return outcomes
+    },
+    onError: code => { errors.push(code) },
+  })
+  await service.tick()
+  assert.equal(service.view(date).slots[0].current.paid, 14)
+  assert.equal(service.view(date).slots[0].forecast.roomsPerPaid, null)
+  clock = at(date, 20, 5)
+  calibrationAvailable = true
+  await service.tick()
+  const slot = service.view(date).slots[1]
+  assert.equal(slot.inputStatus, 'READY')
+  assert.equal(slot.forecast.browseBasis, 'BOOKING_SHARE_PROXY')
+  assert.equal(slot.forecast.roomsPerPaid, 0.5)
+  assert.equal(slot.forecast.remainingRooms, 3.25)
+  assert.equal(slot.forecast.expectedOccupancy, 70.5)
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, 'utf8')).days), [date])
+  assert.deepEqual(errors, [])
+})
+
 test('weather stores only current observation and as-of remaining-hour fields from the configured provider', async () => {
   const source = createHourlyWeatherReader({ host: 'fixture.qweatherapi.com', apiKey: 'fixture',
     now: () => new Date(at(date, 20, 5)),

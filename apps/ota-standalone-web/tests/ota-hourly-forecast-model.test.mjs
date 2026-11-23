@@ -100,6 +100,24 @@ test('a verified PMS snapshot remains available when the Meituan sample is missi
   assert.ok(!result.forecast.missing.includes('PMS_CURRENT_SLOT_UNAVAILABLE'))
 })
 
+test('configured calibration excludes duplicated, premature and later-verified report dates', () => {
+  const issuedAt = at(date, 20, '05')
+  const roomOutcomes = [
+    { businessDate: '2026-11-14', verifiedAt: at('2026-11-15', 8) },
+    { businessDate: '2026-11-15', verifiedAt: at('2026-11-16', 8) },
+    { businessDate: '2026-11-17', verifiedAt: at('2026-11-18', 8) },
+    { businessDate: '2026-11-17', verifiedAt: at('2026-11-18', 8) },
+    { businessDate: '2026-11-18', verifiedAt: at('2026-11-18', 8) },
+    { businessDate: '2026-11-19', verifiedAt: at(date, 21) },
+    { businessDate: date, verifiedAt: at('2026-11-24', 8) },
+  ].map(row => ({ ...row, paidOrders: 10, sameNightNetRooms: 5 }))
+  const waiting = calculateHourlyForecast({ ...input, history, roomOutcomes, issuedAt })
+  assert.equal(waiting.forecast.remainingPaid, 6)
+  assert.equal(waiting.forecast.roomsPerPaid, null)
+  assert.equal(waiting.forecast.expectedOccupancy, null)
+  assert.ok(waiting.forecast.missing.includes('ROOM_ORDER_CALIBRATION_INSUFFICIENT'))
+})
+
 test('weather variant uses only weather known at issue time and needs observations for both conditions', () => {
   const rainy = history.map(item => day(item.date, { finalBrowse: 340, rain: true }))
   const dry = ['2026-11-03','2026-11-10','2026-11-17'].map(key => day(key, { rain: false }))

@@ -140,7 +140,7 @@ export function formatHourlyForecastMessage(date, slot) {
 
 export function createHourlyForecastPilot({ path, automaticCapture = false, weatherConfigured = false, wecomEnabled = false,
   roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
-  readRoomActivity = () => null, send, onError = () => {} }) {
+  readRoomCalibration, readRoomActivity = () => null, send, onError = () => {} }) {
   let state
   let running = false
   let lastAttemptAt = 0
@@ -222,19 +222,23 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
       Promise.resolve().then(() => readPms({ date, cutoff, mode: 'hourly' })).catch(() => null),
       weatherConfigured ? Promise.resolve().then(() => readWeather({ date, cutoff })).catch(() => null) : null,
     ])
+    const issued = new Date(now())
+    const issuedAt = issued.toISOString()
+    const roomOutcomes = readRoomCalibration
+      ? await Promise.resolve().then(() => readRoomCalibration({ date, asOf: issuedAt })).catch(() => [])
+      : undefined
     const day = getDay(date)
     const existingSlot = day.slots.find(slot => slot.hour === hour)
-    const current = verifiedCurrent(existingSlot?.current) ?? liveForCutoff(result?.live, date, hour, +now())
+    const current = verifiedCurrent(existingSlot?.current) ?? liveForCutoff(result?.live, date, hour, +issued)
     const unverifiedCurrent = existingSlot?.unverifiedCurrent
       ?? (existingSlot?.current && !verifiedCurrent(existingSlot.current) ? existingSlot.current : null)
     const pms = existingSlot?.pms ?? nearestPms(pmsSource, cutoff, 10 * MINUTE)
-    const booking = readBooking(result?.booking, +now()) ?? readBooking(day.booking, +now())
+    const booking = readBooking(result?.booking, +issued) ?? readBooking(day.booking, +issued)
     const previous = day.slots.find(slot => slot.hour === hour - 1)
     const previousCurrent = verifiedCurrent(previous?.current)
     const stampedWeather = existingSlot?.weather ?? weather
-    const issuedAt = new Date(now()).toISOString()
     const model = calculateHourlyForecast({
-      date, hour, previous: previousCurrent, current, pms, history: historyBefore(date),
+      date, hour, previous: previousCurrent, current, pms, history: historyBefore(date), roomOutcomes,
       bookingShares: booking?.hours.map(row => row.ownPercent) ?? null, weather: stampedWeather, issuedAt,
       priceChanges: day.priceChanges,
     })

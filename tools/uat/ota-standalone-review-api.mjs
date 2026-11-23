@@ -13537,29 +13537,38 @@ const forecastPmsRows = (hotel, date) => (liveSnapshotStore[hotel?.hotelId] ?? [
   .filter(snapshot => snapshot.businessDate === date)
   .map(snapshot => forecastPms(snapshot, hotel)).filter(Boolean)
 const forecastProofPath = process.env.OTA_009_FORECAST_RECONCILIATION_PATH?.trim()
-const forecastPlatformProof = (date) => {
-  if (!forecastProofPath || !existsSync(forecastProofPath)) return null
+  || (dataPath ? join(dirname(dataPath), 'ota-009-meituan-reconciliation.json') : null)
+const forecastProofDays = () => {
+  if (!forecastProofPath) return null
   try {
-    if (statSync(forecastProofPath).size > 1_000_000) return null
+    const stat = statSync(forecastProofPath)
+    if (!stat.isFile() || stat.size > 1_000_000) return null
     const evidence = JSON.parse(readFileSync(forecastProofPath, 'utf8'))
     if (evidence?.version !== 1 || evidence.hotelId !== HOURLY_FORECAST_HOTEL_ID
       || evidence.tenantId !== HOURLY_FORECAST_TENANT_ID || evidence.source !== 'VERIFIED_MEITUAN_REPORT') return null
-    const row = evidence.days?.[date]
-    if (!row || row.businessDate !== date) return null
-    const beginning = Date.parse(`${date}T00:00:00+08:00`)
-    const now = Date.now()
-    const finalizedAt = Date.parse(row.final?.verifiedAt)
-    const final = row.final?.verified === true && finalizedAt >= beginning + 86_400_000 && finalizedAt <= now
-      ? row.final : null
-    const hourly = Object.fromEntries(Array.from({ length: 23 }, (_, index) => index + 1).flatMap(hour => {
-      const value = row.hourly?.[hour]
-      const verifiedAt = Date.parse(value?.verifiedAt)
-      return value?.verified === true && value.hour === hour && Number.isSafeInteger(value.netRooms)
-        && Math.abs(value.netRooms) <= 10_000 && verifiedAt >= beginning + hour * 3_600_000 && verifiedAt <= now
-        ? [[hour, value.netRooms]] : []
-    }))
-    return { final, hourly }
+    return evidence.days && typeof evidence.days === 'object' && !Array.isArray(evidence.days) ? evidence.days : null
   } catch { return null }
+}
+const finalizedForecastProof = (row, date, asOf) => {
+  if (row?.businessDate !== date || row.final?.verified !== true) return null
+  const cutover = Date.parse(`${date}T00:00:00+08:00`) + 86_400_000
+  const verifiedAt = Date.parse(row.final.verifiedAt)
+  return verifiedAt >= cutover && verifiedAt <= asOf ? row.final : null
+}
+const forecastPlatformProof = (date) => {
+  const row = forecastProofDays()?.[date]
+  if (row?.businessDate !== date) return null
+  const beginning = Date.parse(`${date}T00:00:00+08:00`)
+  const now = Date.now()
+  const final = finalizedForecastProof(row, date, now)
+  const hourly = Object.fromEntries(Array.from({ length: 23 }, (_, index) => index + 1).flatMap(hour => {
+    const value = row.hourly?.[hour]
+    const verifiedAt = Date.parse(value?.verifiedAt)
+    return value?.verified === true && value.hour === hour && Number.isSafeInteger(value.netRooms)
+      && Math.abs(value.netRooms) <= 10_000 && verifiedAt >= beginning + hour * 3_600_000 && verifiedAt <= now
+      ? [[hour, value.netRooms]] : []
+  }))
+  return { final, hourly }
 }
 const forecastAutomatic = process.env.OTA_009_FORECAST_CAPTURE_ENABLED === 'true'
 const forecastWeCom = forecastAutomatic && process.env.OTA_009_FORECAST_WECOM_ENABLED === 'true'
@@ -13568,12 +13577,22 @@ const hourlyForecastPilot = createHourlyForecastPilot({
   automaticCapture: forecastAutomatic,
   wecomEnabled: forecastWeCom,
   weatherConfigured: Boolean(forecastWeather),
-  roomCalibrationConfigured: Boolean(forecastProofPath && existsSync(forecastProofPath)),
+  roomCalibrationConfigured: Boolean(forecastProofDays()),
   readWeather: forecastWeather,
   async readMeituan({ includeBooking }) {
     if (!forecastHotel()) throw new Error('OTA_HOURLY_SCOPE_UNAVAILABLE')
     return cloudBrowserRequest({ tenantId: HOURLY_FORECAST_TENANT_ID, hotelId: HOURLY_FORECAST_HOTEL_ID,
       platformCode: 'MEITUAN', actorId: CLOUD_FORECAST_ACTOR_ID, action: 'forecast-source', includeBooking }, { timeoutMs: 110_000 })
+  },
+  readRoomCalibration({ date, asOf }) {
+    const days = forecastProofDays()
+    if (!days) return undefined
+    return Object.entries(days).flatMap(([businessDate, row]) => {
+      if (businessDate >= date) return []
+      const final = finalizedForecastProof(row, businessDate, Date.parse(asOf))
+      return final ? [{ businessDate, paidOrders: final.paidOrders, sameNightNetRooms: final.sameNightNetRooms,
+        verifiedAt: final.verifiedAt }] : []
+    })
   },
   readRoomActivity: ({ date, hour }) => forecastPlatformProof(date)?.hourly?.[hour] ?? null,
   async readPms({ date, cutoff, mode }) {
