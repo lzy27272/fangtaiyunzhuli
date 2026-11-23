@@ -113,7 +113,7 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
 
 const collectForecastSource = async ({ page, includeBooking, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
-  await assertScope()
+  await assertScope(true)
   const live = await readMeituanRealtime({ frame, now })
   let booking = null, bookingIssue = null
   if (includeBooking) {

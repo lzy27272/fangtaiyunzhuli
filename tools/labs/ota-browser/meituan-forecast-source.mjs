@@ -24,18 +24,25 @@ const controlGroup = async (heading, labels) => {
 
 const selectPeriod = async (section, label) => {
   const option = await requireOne(section, label, 'MEITUAN_DATA_FORECAST_PERIOD_UNVERIFIED')
-  await option.click({ timeout: 4000 })
-  const selected = await option.evaluate(node => {
+  const isSelected = () => option.evaluate(node => {
     let candidate = node
     // The selected marker may live on the text's control or its radio wrapper.
     for (let depth = 0; candidate && depth < 4; depth++, candidate = candidate.parentElement) {
       if (candidate.matches('[aria-selected="true"],[aria-pressed="true"],[aria-checked="true"],[aria-current="true"],[data-state="active"],[data-state="checked"],.ant-radio-button-wrapper-checked')) return true
+      if (candidate.matches('.mtd-btn-group.time-select > button.mtd-btn-primary')
+        && candidate.parentElement.querySelectorAll(':scope > button.mtd-btn-primary').length === 1) return true
       if ([...candidate.classList].some(name => /(?:^|[-_])(?:selected|active|checked)(?:$|[-_])/i.test(name))) return true
       if (candidate.querySelector('input[type="radio"]:checked') && candidate.innerText.trim() === node.innerText.trim()) return true
     }
     return false
   }, undefined, { timeout: 4000 })
-  if (!selected) throw new Error('MEITUAN_DATA_FORECAST_PERIOD_UNVERIFIED')
+  if (await isSelected()) return
+  await option.click({ timeout: 4000 })
+  for (let n = 0; n < 8; n++) {
+    if (await isSelected()) return
+    await delay(250)
+  }
+  throw new Error('MEITUAN_DATA_FORECAST_PERIOD_UNVERIFIED')
 }
 
 export const meituanRealtimeTimestamp = (raw, observedAt) => {
@@ -89,24 +96,35 @@ export const readMeituanRealtime = async ({ frame, now = () => new Date() }) => 
   const home = await requireOne(frame, '首页')
   await home.click({ timeout: 4000 })
   const title = text(frame, '基础经营')
-  await title.waitFor({ timeout: 4000 })
-  const section = await controlGroup(await requireOne(frame, '基础经营'),
-    [...LIVE_GROUP, '曝光人数', '浏览人数', '支付订单数'])
-  await selectPeriod(section, '今日实时')
-  // Read all cards in the same rendered update. A provider refresh mid-read
-  // must not mix values from different cumulative snapshots.
-  const before = await section.innerText({ timeout: 4000 })
-  const [exposure, browse, paid] = await Promise.all([
-    readCount(section, '曝光人数', '次'),
-    readCount(section, '浏览人数', '人'),
-    readCount(section, '支付订单数', '单'),
-  ])
-  const observedAt = now().toISOString()
-  const after = await section.innerText({ timeout: 4000 })
-  verifyFrame(frame)
-  const timed = meituanRealtimeTimestamp(after, observedAt)
-  if (before !== after) throw new Error('MEITUAN_DATA_FORECAST_UPDATE_CHANGED')
-  return { ...timed, exposure, browse, paid }
+  await title.waitFor({ timeout: 8000 }).catch(() => { throw new Error('MEITUAN_DATA_FORECAST_PAGE_REQUIRED') })
+  const heading = await requireOne(frame, '基础经营')
+  await selectPeriod(await controlGroup(heading, LIVE_GROUP), '今日实时')
+  // Date controls render ahead of the metric cards. Wait for the full
+  // snapshot without mixing cumulative values from successive provider updates.
+  const deadline = Date.now() + 12_000
+  for (;;) {
+    verifyFrame(frame)
+    try {
+      const section = await controlGroup(heading, [...LIVE_GROUP, '曝光人数', '浏览人数', '支付订单数'])
+      const before = await section.innerText({ timeout: 4000 })
+      const [exposure, browse, paid] = await Promise.all([
+        readCount(section, '曝光人数', '次'),
+        readCount(section, '浏览人数', '人'),
+        readCount(section, '支付订单数', '单'),
+      ])
+      const observedAt = now().toISOString()
+      const after = await section.innerText({ timeout: 4000 })
+      verifyFrame(frame)
+      const timed = meituanRealtimeTimestamp(after, observedAt)
+      if (before !== after) throw new Error('MEITUAN_DATA_FORECAST_UPDATE_CHANGED')
+      return { ...timed, exposure, browse, paid }
+    } catch (error) {
+      if (Date.now() >= deadline || !['MEITUAN_DATA_FORECAST_CONTROLS_UNVERIFIED',
+        'MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED', 'MEITUAN_DATA_FORECAST_UPDATE_CHANGED',
+        'MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED'].includes(error?.message)) throw error
+      await delay(350)
+    }
+  }
 }
 
 const findChart = async heading => {
@@ -156,6 +174,8 @@ export const readMeituanBookingHours = async ({ frame, page, now = () => new Dat
   await text(frame, '人群画像').waitFor({ timeout: 4000 })
   const group = await controlGroup(await requireOne(frame, '人群画像'), BOOKING_GROUP)
   await selectPeriod(group, '近7天')
+  await text(frame, '24小时预订时间段').waitFor({ timeout: 8000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_BOOKING_CHART_UNVERIFIED') })
   const heading = await requireOne(frame, '24小时预订时间段', 'MEITUAN_DATA_BOOKING_CHART_UNVERIFIED')
   const chart = await findChart(heading)
   await chart.scrollIntoViewIfNeeded({ timeout: 4000 })
