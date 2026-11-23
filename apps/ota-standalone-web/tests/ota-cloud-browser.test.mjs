@@ -129,6 +129,18 @@ test('the 009 background reader waits for a newly restored workbench and refuses
   } finally { await f.cleanup() }
 })
 
+test('Meituan verification ignores an attached frame that has no URL yet', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const page = { url: () => 'https://me.meituan.com/ebooking/merchant/ebIframe', frames: () => [
+    { url: () => '' },
+    { url: () => 'https://eb.meituan.com/ebooking/new-workbench/index.html',
+      locator: () => ({ innerText: async () => pilot.propertyName }) },
+  ] }
+  assert.deepEqual(await inspectCloudHotel(page, pilot), {
+    state: 'READY', poiId: pilot.poiId, partnerId: pilot.partnerId, propertyName: pilot.propertyName,
+  })
+})
+
 test('the data-center update timestamp must name the current Beijing day and be current', () => {
   const observedAt = '2026-11-23T12:03:00.000Z'
   assert.deepEqual(meituanRealtimeTimestamp('数据更新时间：2026/11/23 19:59', observedAt),

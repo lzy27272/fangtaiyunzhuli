@@ -34,7 +34,8 @@ export const inspectCloudHotel = async (page, pilot) => {
     return { state: 'READY', hotelId: match[1], propertyName: pilot.propertyName }
   }
   for (const frame of page.frames()) {
-    const url = new URL(frame.url())
+    let url
+    try { url = new URL(frame.url()) } catch { continue }
     if (!['https://me.meituan.com', 'https://eb.meituan.com'].includes(url.origin)) continue
     if (!/new-workbench|data-center-pc/.test(url.pathname)) continue
     const body = await frame.locator('body').innerText({ timeout: 4000 }).catch(() => '')
