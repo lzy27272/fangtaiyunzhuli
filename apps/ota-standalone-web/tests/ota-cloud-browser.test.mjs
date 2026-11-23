@@ -5,8 +5,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createCloudBrowserManager, inspectCloudHotel, cloudBrowserEnvironment } from '../../../tools/uat/ota-cloud-browser.mjs'
-import { CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
+import { CLOUD_FORECAST_ACTOR_ID, CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
   validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
+import { meituanRealtimeTimestamp } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 
 const actorId = '90000000-0000-4000-8000-000000000001'
 const secondActor = '90000000-0000-4000-8000-000000000002'
@@ -69,6 +70,47 @@ test('unexpected error details cannot disclose credentials through the public pr
   assert.equal(cloudError(new Error('password=secret')), 'OTA_CLOUD_OPERATION_FAILED')
   assert.equal(cloudError(new Error('MEITUAN_DATA_HTTP_403')), 'MEITUAN_DATA_HTTP_403')
 })
+test('the 009 forecast reader requires a saved binding and respects interactive profile ownership', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const interactive = extras => request(pilot, extras)
+  const scheduled = extras => request(pilot, { action: 'forecast-source', actorId: CLOUD_FORECAST_ACTOR_ID, ...extras })
+  let reads = 0
+  const f = await fixture({ readForecast: async ({ includeBooking, assertScope }) => {
+    await assertScope()
+    reads++
+    return { includeBooking }
+  } })
+  try {
+    assert.throws(() => validateCloudEnvelope(scheduled({ hotelId: CLOUD_PILOTS[0].hotelId })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(scheduled({ includeBooking: 'true' })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(interactive({ action: 'forecast-source' })), /SESSION_REQUIRED/)
+    await assert.rejects(f.manager.execute(scheduled()), /BINDING_REQUIRED/)
+    assert.equal(f.opened.length, 0)
+    const opened = await f.manager.execute(interactive({ action: 'open' }))
+    await f.manager.execute(interactive({ action: 'inspect', sessionId: opened.sessionId }))
+    await assert.rejects(f.manager.execute(scheduled()), /IN_USE/)
+    await assert.rejects(f.manager.execute(interactive({ action: 'forecast-source', actorId: secondActor, sessionId: opened.sessionId })), /SESSION_EXPIRED/)
+    assert.deepEqual(await f.manager.execute(interactive({ action: 'forecast-source', sessionId: opened.sessionId, includeBooking: true })), { includeBooking: true })
+    await f.manager.execute(interactive({ action: 'close', sessionId: opened.sessionId }))
+    assert.deepEqual(await f.manager.execute(scheduled()), { includeBooking: false })
+    assert.equal(f.opened.length, 2)
+    assert.equal(f.opened[1].directory, f.opened[0].directory)
+    assert.equal(f.opened[1].context.closed, true)
+    assert.equal(reads, 2)
+  } finally { await f.cleanup() }
+})
+
+test('the data-center update timestamp must name the current Beijing day and be current', () => {
+  const observedAt = '2026-11-23T12:03:00.000Z'
+  assert.deepEqual(meituanRealtimeTimestamp('数据更新时间：2026/11/23 19:59', observedAt),
+    { businessDate: '2026-11-23', sourceUpdatedAt: '2026-11-23T11:59:00.000Z', observedAt })
+  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：19:59', observedAt), /UPDATE_UNVERIFIED/)
+  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/02/30 19:59', observedAt), /UPDATE_UNVERIFIED/)
+  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/11/22 23:59', observedAt), /DATE_MISMATCH/)
+  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/11/23 20:20', observedAt), /UPDATE_STALE/)
+  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/11/23 17:59', observedAt), /UPDATE_STALE/)
+})
+
 test('separate cloud sessions cannot view or control another actor or hotel', async () => {
   const f = await fixture()
   try {

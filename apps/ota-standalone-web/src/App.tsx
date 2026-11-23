@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { hasRefreshContext, login, logout, refreshSession } from './api/auth'
 import type { OtaPlatformCode, SimulationHotelView } from './api/business'
+import { isHourlyForecastPilot } from './api/hourlyForecast'
 import { clearSession, getSession, setSession, type AuthSession } from './auth/session'
 import { Brand, Icon, LoadingState } from './components/ConsoleUi'
 import { CollectionNavigation } from './components/CollectionNavigation'
@@ -19,6 +20,12 @@ import {
 
 type AppPage = 'stores' | 'exceptions' | 'people' | 'security' | 'store-detail' | 'new-store'
 const REPAIR_HOTEL_QUERY_PARAM = 'repairHotel'
+const FORECAST_PILOT_QUERY_PARAM = 'forecastPilot'
+
+const forecastPilotFromLocation = () => {
+  const values = new URLSearchParams(window.location.search).getAll(FORECAST_PILOT_QUERY_PARAM)
+  return values.length === 1 && values[0] === '009'
+}
 
 const repairHotelCodeFromLocation = () => {
   const values = new URLSearchParams(window.location.search)
@@ -38,7 +45,7 @@ const clearRepairHotelFromLocation = () => {
   )
 }
 
-function LoginPanel({ expired, repairHotelCode, onAuthenticated }: { expired: boolean; repairHotelCode: string | null; onAuthenticated: (session: AuthSession) => void }) {
+function LoginPanel({ expired, repairHotelCode, forecastPilot, onAuthenticated }: { expired: boolean; repairHotelCode: string | null; forecastPilot: boolean; onAuthenticated: (session: AuthSession) => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -59,7 +66,8 @@ function LoginPanel({ expired, repairHotelCode, onAuthenticated }: { expired: bo
       <section className="login-intro"><p className="section-kicker">四方馆酒店经营中心</p><h1>让每一家门店的<br />数据与播报<span>清晰可控</span></h1><p>统一管理酒店系统、渠道数据连接、采集状态和企业微信播报，账号只访问已授权门店。</p><ul><li><Icon name="shield" />门店级权限隔离</li><li><Icon name="radio" />采集与播报状态可追踪</li><li><Icon name="alert" />异常一键直达处理</li></ul></section>
       <section className="new-login-panel"><form onSubmit={submit}>
         <div className="login-form-title"><span className="brand-mark"><Icon name="hotel" /></span><div><h2>登录经营中心</h2><p>使用平台管理账号登录</p></div></div>
-        {repairHotelCode ? <div className="inline-message success" role="status">登录成功后将直接进入 {repairHotelCode} 门店的修复指引。</div> : null}
+        {repairHotelCode ? <div className="inline-message success" role="status">登录成功后将直接进入 {repairHotelCode} 门店的修复指引。</div>
+          : forecastPilot ? <div className="inline-message success" role="status">使用 009 归来的已授权账号登录后查看整点预测。</div> : null}
         {expired ? <div className="session-expired"><Icon name="alert" /><span><strong>登录会话已过期</strong><small>请重新登录，未保存的账号密码不会被保留。</small></span></div> : null}
         <label>登录账号<input autoComplete="username" autoFocus required value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入账号" /></label>
         <label>登录密码<input autoComplete="current-password" required type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="请输入密码" /></label>
@@ -72,7 +80,7 @@ function LoginPanel({ expired, repairHotelCode, onAuthenticated }: { expired: bo
   </main>
 }
 
-function ConsoleShell({ session, initialRepairHotelCode, onSessionChange, onSignedOut }: { session: AuthSession; initialRepairHotelCode: string | null; onSessionChange: (session: AuthSession) => void; onSignedOut: () => void }) {
+function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, onSessionChange, onSignedOut }: { session: AuthSession; initialRepairHotelCode: string | null; initialForecastPilot: boolean; onSessionChange: (session: AuthSession) => void; onSignedOut: () => void }) {
   const [page, setPage] = useState<AppPage>('stores')
   const [peopleTab, setPeopleTab] = useState<PeopleTab>('accounts')
   const [hotels, setHotels] = useState<SimulationHotelView[]>([])
@@ -91,6 +99,7 @@ function ConsoleShell({ session, initialRepairHotelCode, onSessionChange, onSign
   const [accountMenu, setAccountMenu] = useState(false)
   const [mobileMenu, setMobileMenu] = useState(false)
   const repairLinkHandled = useRef(false)
+  const forecastLinkHandled = useRef(false)
 
   const platformAdmin = session.account.roles.includes('PLATFORM_ADMIN')
   const canConfigure = platformAdmin
@@ -130,6 +139,21 @@ function ConsoleShell({ session, initialRepairHotelCode, onSessionChange, onSign
     setSelectedTab('repair')
     setPage('store-detail')
   }, [directoryError, hotels, initialRepairHotelCode, loadingDirectory])
+  useEffect(() => {
+    if (forecastLinkHandled.current || !initialForecastPilot || initialRepairHotelCode || loadingDirectory || directoryError) return
+    forecastLinkHandled.current = true
+    const current = new URL(window.location.href)
+    current.searchParams.delete(FORECAST_PILOT_QUERY_PARAM)
+    window.history.replaceState({}, '', `${current.pathname}${current.search}${current.hash}`)
+    const target = hotels.find(isHourlyForecastPilot)
+    if (!target) {
+      setDirectoryError('当前账号没有 009 归来的门店权限，请使用已授权账号登录。')
+      return
+    }
+    setSelectedHotel(target)
+    setSelectedTab('hourly-forecast')
+    setPage('store-detail')
+  }, [directoryError, hotels, initialForecastPilot, initialRepairHotelCode, loadingDirectory])
 
   const navigate = (next: AppPage) => { setPage(next); setAccountMenu(false); setMobileMenu(false) }
   const openPeople = (tab: PeopleTab = 'accounts') => {
@@ -198,6 +222,7 @@ function ConsoleShell({ session, initialRepairHotelCode, onSessionChange, onSign
 export default function App() {
   const initialSession = getSession()
   const [repairHotelCode] = useState(() => repairHotelCodeFromLocation())
+  const [forecastPilot] = useState(() => forecastPilotFromLocation())
   const [session, updateSession] = useState<AuthSession | null>(initialSession)
   const [restoring, setRestoring] = useState(initialSession === null && hasRefreshContext())
   const [expired, setExpired] = useState(false)
@@ -216,5 +241,5 @@ export default function App() {
   }, [session])
 
   if (restoring) return <main className="restore-screen"><Brand /><LoadingState label="正在安全恢复会话…" /></main>
-  return session ? <ConsoleShell session={session} initialRepairHotelCode={repairHotelCode} onSessionChange={(next) => { setSession(next); updateSession(next) }} onSignedOut={() => updateSession(null)} /> : <LoginPanel expired={expired} repairHotelCode={repairHotelCode} onAuthenticated={(next) => { setExpired(false); updateSession(next) }} />
+  return session ? <ConsoleShell session={session} initialRepairHotelCode={repairHotelCode} initialForecastPilot={forecastPilot} onSessionChange={(next) => { setSession(next); updateSession(next) }} onSignedOut={() => updateSession(null)} /> : <LoginPanel expired={expired} repairHotelCode={repairHotelCode} forecastPilot={forecastPilot} onAuthenticated={(next) => { setExpired(false); updateSession(next) }} />
 }

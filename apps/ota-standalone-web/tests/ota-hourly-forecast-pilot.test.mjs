@@ -1,0 +1,99 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createHourlyForecastPilot, createHourlyWeatherReader } from '../../../tools/uat/ota-hourly-forecast-pilot.mjs'
+
+const date = '2026-11-23'
+const at = (d, h, m = 0) => `${d}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00+08:00`
+const pms = (observedAt, sold = 32) => ({ sold, capacity: 50, available: 50 - sold, observedAt })
+const live = (d, h, time) => ({ businessDate: d, sourceUpdatedAt: at(d, h), observedAt: time,
+  exposure: h === 20 ? 2314 : 1954, browse: h === 20 ? 260 : 220, paid: h === 20 ? 18 : 14 })
+
+test('009 samples and forecast survive restart, price notes deduplicate, midnight and final stay distinct', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-pilot-')), 'pilot.json')
+  const days = Object.fromEntries(['2026-11-02', '2026-11-09', '2026-11-16'].map(d => {
+    const current = live(d, 20, at(d, 20))
+    return [d, {
+      slots: [{ hour: 20, current: { ...current, hour: 20, sourceAt: current.sourceUpdatedAt },
+        interval: { status: 'READY', paid: 2, browse: 40 } }],
+      close: { final: { sold: 36, capacity: 50, browse: 320, paid: 20 } },
+      outcome: { paidOrders: 20, sameNightNetRooms: 10 },
+    }]
+  }))
+  writeFileSync(path, JSON.stringify({ version: 1, days }))
+  let clock = at(date, 19, 5)
+  let sourceReads = 0
+  let sent = []
+  let errors = []
+  const config = {
+    path, automaticCapture: true, wecomEnabled: true, now: () => new Date(clock),
+    readMeituan: ({ date: d, hour }) => {
+      sourceReads++
+      return { live: live(d, hour, clock) }
+    },
+    readPms: ({ date: d, cutoff, mode }) => mode === 'midnight'
+      ? pms(new Date(cutoff + 5 * 60_000).toISOString(), 35)
+      : pms(new Date(cutoff).toISOString(), d === date ? 32 : 0),
+    readFinal: ({ cutoff }) => ({ verified: true, pms: pms(new Date(cutoff + 6 * 60_000).toISOString(), 36),
+      browse: 325, paidOrders: 24, sameNightNetRooms: 12, outcomeVerified: true }),
+    send: entry => { sent.push(entry) },
+    onError: code => { errors.push(code) },
+  }
+  let service = createHourlyForecastPilot(config)
+  await service.tick()
+  assert.equal(service.view(date).slots[0].hour, 19)
+  clock = at(date, 20, 5)
+  const note = { roomType: '大床房', oldPrice: 109, newPrice: 99, effectiveAt: at(date, 19, 30) }
+  const recorded = service.recordPrice(note)
+  assert.equal(service.recordPrice(note).id, recorded.id)
+  assert.throws(() => service.recordPrice({ ...note, newPrice: '99' }), /PRICE_INVALID/)
+  await service.tick()
+  const twenty = service.view(date).slots[1]
+  assert.equal(twenty.interval.paidRate, 10)
+  assert.equal(twenty.forecast.remainingRooms, 3)
+  assert.equal(twenty.forecast.expectedOccupancy, 70)
+  assert.equal(sent.length, 1)
+  assert.match(sent[0].message, /19:30.*大床房 ¥109 → ¥99/)
+  service = createHourlyForecastPilot(config)
+  await service.tick()
+  assert.equal(sourceReads, 2)
+  assert.equal(sent.length, 1)
+  assert.equal(service.view(date).slots[1].issuedAt, twenty.issuedAt)
+  clock = at('2026-11-24', 0, 5)
+  await service.tick()
+  assert.equal(service.view(date).close.midnight.sold, 35)
+  assert.equal(service.view(date).close.final, null)
+  clock = at('2026-11-24', 8, 5)
+  await service.tick()
+  assert.equal(service.view(date).close.final.sold, 36)
+  assert.equal(service.view(date).close.final.occupancy, 72)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).days[date].outcome.sameNightNetRooms, 12)
+  assert.deepEqual(errors, [])
+})
+
+test('weather stores only current observation and as-of remaining-hour fields from the configured provider', async () => {
+  const source = createHourlyWeatherReader({ host: 'fixture.qweatherapi.com', apiKey: 'fixture',
+    now: () => new Date(at(date, 20, 5)),
+    fetchImpl: async (url, options) => {
+      assert.equal(options.headers['X-QW-Api-Key'], 'fixture')
+      assert.equal(options.redirect, 'error')
+      const metadata = { attributions: ['https://developer.qweather.com/attribution.html'], tag: 'IGNORED' }
+      const value = url.includes('/current/')
+        ? { metadata, validTime: at(date, 20), condition: { text: '小雨' }, temperature: { value: 13, unit: '°C' } }
+        : { metadata, hours: [
+          { forecastTime: at(date, 21), precipitation: { amount: { value: 0.4, unit: 'mm' }, probability: 0.6 } },
+          { forecastTime: at('2026-11-24', 0), precipitation: { probability: 0.4 } },
+        ] }
+      return new Response(JSON.stringify(value))
+    } })
+  const result = await source({ date, cutoff: +new Date(at(date, 20)) })
+  assert.equal(result.condition, '小雨')
+  assert.equal(result.temperature, 13)
+  assert.equal(result.remainingRain, true)
+  assert.equal(result.remaining.length, 1)
+  assert.equal(result.asOf, new Date(at(date, 20, 5)).toISOString())
+  assert.ok(!JSON.stringify(result).includes('IGNORED'))
+  assert.equal(createHourlyWeatherReader({ host: 'unverified.example.com', apiKey: 'fixture' }), null)
+})

@@ -42,8 +42,9 @@ import {
 } from './zhuzhe-016-wecom-brief.mjs'
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
-import { CLOUD_PILOTS, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
+import { CLOUD_PILOTS, CLOUD_FORECAST_ACTOR_ID, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
+import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID, HOURLY_FORECAST_TENANT_ID } from './ota-hourly-forecast-pilot.mjs'
 import { collectOtaSource } from './ota-source-collector.mjs'
 import {
   mergeRoomTypeCatalogs,
@@ -13517,6 +13518,101 @@ const changeHotelPmsSystem = (hotelId, body) => {
 
 recoverPmsSystemChangeTransaction()
 
+const forecastWeather = createHourlyWeatherReader({
+  host: process.env.OTA_009_FORECAST_WEATHER_HOST?.trim(),
+  apiKey: process.env.OTA_009_FORECAST_WEATHER_API_KEY?.trim(),
+})
+const forecastHotel = () => hotels.find(hotel => hotel.hotelId === HOURLY_FORECAST_HOTEL_ID
+  && hotel.tenantId === HOURLY_FORECAST_TENANT_ID && hotel.hotelCode === '009')
+const forecastPms = (snapshot, hotel) => {
+  if (!snapshot || snapshot.hotelId !== hotel?.hotelId || snapshot.tenantId !== hotel.tenantId
+    || snapshot.sourceSystem !== hotel.pmsSystemCode || snapshot.businessDateBasis !== 'PMS_CONFIRMED'
+    || snapshot.completeness === 'UNAVAILABLE') return null
+  try { assertCurrentPmsSnapshot(hotel.hotelId, snapshot) } catch { return null }
+  const { roomCount, soldRooms, availableRooms } = snapshot.overview ?? {}
+  if (![roomCount, soldRooms, availableRooms].every(Number.isSafeInteger)) return null
+  return { capacity: roomCount, sold: soldRooms, available: Math.max(0, availableRooms), observedAt: snapshot.observedAt, snapshot }
+}
+const forecastPmsRows = (hotel, date) => (liveSnapshotStore[hotel?.hotelId] ?? [])
+  .filter(snapshot => snapshot.businessDate === date)
+  .map(snapshot => forecastPms(snapshot, hotel)).filter(Boolean)
+const forecastProofPath = process.env.OTA_009_FORECAST_RECONCILIATION_PATH?.trim()
+const forecastPlatformProof = (date) => {
+  if (!forecastProofPath || !existsSync(forecastProofPath)) return null
+  try {
+    if (statSync(forecastProofPath).size > 1_000_000) return null
+    const evidence = JSON.parse(readFileSync(forecastProofPath, 'utf8'))
+    if (evidence?.version !== 1 || evidence.hotelId !== HOURLY_FORECAST_HOTEL_ID
+      || evidence.tenantId !== HOURLY_FORECAST_TENANT_ID || evidence.source !== 'VERIFIED_MEITUAN_REPORT') return null
+    const row = evidence.days?.[date]
+    if (!row || row.businessDate !== date) return null
+    const beginning = Date.parse(`${date}T00:00:00+08:00`)
+    const now = Date.now()
+    const finalizedAt = Date.parse(row.final?.verifiedAt)
+    const final = row.final?.verified === true && finalizedAt >= beginning + 86_400_000 && finalizedAt <= now
+      ? row.final : null
+    const hourly = Object.fromEntries(Array.from({ length: 23 }, (_, index) => index + 1).flatMap(hour => {
+      const value = row.hourly?.[hour]
+      const verifiedAt = Date.parse(value?.verifiedAt)
+      return value?.verified === true && value.hour === hour && Number.isSafeInteger(value.netRooms)
+        && Math.abs(value.netRooms) <= 10_000 && verifiedAt >= beginning + hour * 3_600_000 && verifiedAt <= now
+        ? [[hour, value.netRooms]] : []
+    }))
+    return { final, hourly }
+  } catch { return null }
+}
+const forecastAutomatic = process.env.OTA_009_FORECAST_CAPTURE_ENABLED === 'true'
+const forecastWeCom = forecastAutomatic && process.env.OTA_009_FORECAST_WECOM_ENABLED === 'true'
+const hourlyForecastPilot = createHourlyForecastPilot({
+  path: dataPath ? join(dirname(dataPath), 'ota-009-hourly-forecast.json') : null,
+  automaticCapture: forecastAutomatic,
+  wecomEnabled: forecastWeCom,
+  weatherConfigured: Boolean(forecastWeather),
+  readWeather: forecastWeather,
+  async readMeituan({ includeBooking }) {
+    if (!forecastHotel()) throw new Error('OTA_HOURLY_SCOPE_UNAVAILABLE')
+    return cloudBrowserRequest({ tenantId: HOURLY_FORECAST_TENANT_ID, hotelId: HOURLY_FORECAST_HOTEL_ID,
+      platformCode: 'MEITUAN', actorId: CLOUD_FORECAST_ACTOR_ID, action: 'forecast-source', includeBooking }, { timeoutMs: 110_000 })
+  },
+  readRoomActivity: ({ date, hour }) => forecastPlatformProof(date)?.hourly?.[hour] ?? null,
+  async readPms({ date, cutoff, mode }) {
+    const hotel = forecastHotel()
+    if (!hotel?.collectionEnabled) return null
+    const distance = row => Math.abs(Date.parse(row.observedAt) - cutoff)
+    const cached = forecastPmsRows(hotel, date).filter(row => distance(row) <= 10 * 60_000).sort((a, b) => distance(a) - distance(b))[0]
+    if (cached || mode !== 'midnight') return cached ?? null
+    const collected = await collectLiveFor(hotel.hotelId, { publishSnapshot: false })
+    return collected?.snapshot?.businessDate === date ? forecastPms(collected.snapshot, hotel) : null
+  },
+  readFinal({ date, cutoff }) {
+    const hotel = forecastHotel()
+    if (!hotel) return null
+    const candidates = liveSnapshotStore[hotel.hotelId] ?? []
+    const rolled = candidates.some(snapshot => snapshot.businessDate > date && forecastPms(snapshot, hotel)
+      && Date.parse(snapshot.observedAt) >= cutoff)
+    const pms = forecastPmsRows(hotel, date)
+      .filter(row => Date.parse(row.observedAt) >= cutoff)
+      .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0]
+    if (!rolled) return null
+    const proof = forecastPlatformProof(date)
+    return { verified: true, pms, browse: proof?.final?.browse, paidOrders: proof?.final?.paidOrders,
+      outcomeVerified: Boolean(proof?.final), sameNightNetRooms: proof?.final?.sameNightNetRooms,
+      hourlyNetRooms: proof?.hourly }
+  },
+  async send({ date, hour, message, pmsSource }) {
+    const hotel = forecastHotel()
+    if (!hotel || !pmsSource.snapshot || !isBroadcastWindowOpenForConfig(new Date(), weComConfigFor(hotel.hotelId))) return
+    const previewUrl = new URL('https://www.sfgzt.cn/ota-console/')
+    previewUrl.searchParams.set('forecastPilot', '009')
+    await deliverWeComSnapshot({
+      hotelId: hotel.hotelId, snapshot: pmsSource.snapshot, deliveryType: 'OTA_HOURLY_FORECAST',
+      messageKey: `ota-hourly-forecast:${hotel.hotelId}:${date}:${hour}`,
+      payloadFactory: () => [{ msgtype: 'text', text: { content: `${message}\n查看预测与复核：${previewUrl}` } }],
+    })
+  },
+  onError(code) { process.stderr.write(`${JSON.stringify({ event: 'OTA_009_FORECAST_TICK_FAILED', code })}\n`) },
+})
+
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? '/', `http://${host}:${port}`)
@@ -14733,6 +14829,32 @@ const server = createServer(async (request, response) => {
         })
       }
 
+      if (suffix === '/ota-hourly-forecast' && ['GET', 'POST'].includes(request.method)) {
+        if (hotelId !== HOURLY_FORECAST_HOTEL_ID || selected.tenantId !== HOURLY_FORECAST_TENANT_ID || !forecastHotel()) {
+          rejectForbidden(response); return
+        }
+        try {
+          if (request.method === 'GET') {
+            json(response, 200, { data: hourlyForecastPilot.view(url.searchParams.get('date') ?? undefined) })
+          } else {
+            if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
+            const body = await readBody(request)
+            const allowed = ['action', 'roomType', 'oldPrice', 'newPrice', 'effectiveAt']
+            if (body?.action !== 'record-price' || Object.keys(body).some(key => !allowed.includes(key))) {
+              json(response, 400, { code: 'OTA_HOURLY_REQUEST_INVALID' }); return
+            }
+            const data = hourlyForecastPilot.recordPrice(body)
+            auditSecurityEvent({ action: 'OTA_HOURLY_PRICE_RECORDED', outcome: 'SUCCEEDED', request, principal: requestPrincipal, hotelId })
+            json(response, 200, { data })
+          }
+        } catch (error) {
+          const code = error?.message
+          if (['OTA_HOURLY_DATE_INVALID', 'OTA_HOURLY_PRICE_INVALID', 'OTA_HOURLY_PRICE_LIMIT'].includes(code)) {
+            json(response, 400, { code })
+          } else json(response, 503, { code: 'OTA_HOURLY_UNAVAILABLE' })
+        }
+        return
+      }
       if (request.method === 'GET' && suffix === '/ota-cloud-browser') {
         const pilots = CLOUD_PILOTS.filter(p => p.tenantId === selected.tenantId && p.hotelId === hotelId)
         const data = await Promise.all(pilots.map(async pilot => {
@@ -16443,6 +16565,7 @@ server.listen(port, host, () => {
     scheduledYilianWeComCardOperationTick()
     void scheduledYilianWeComResultTick()
     void scheduledCollectionTick()
+    void hourlyForecastPilot.tick()
     void scheduledForecastSetupTick()
     void scheduledOtaSourceTick()
     scheduledAnalyticsRetentionTick()

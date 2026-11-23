@@ -3,6 +3,7 @@ import { createMeituanLoginNetwork } from '../labs/ota-browser/meituan-login-net
 
 export const CLOUD_VIEWPORT = Object.freeze({ width: 1280, height: 800 })
 export const CLOUD_SOCKET = '/run/sifangguan-ota-cloud/browser.sock'
+export const CLOUD_FORECAST_ACTOR_ID = '90000000-0000-4000-8000-000000000009'
 const tenantId = '10000000-0000-4000-8000-000000000001'
 export const CLOUD_PILOTS = Object.freeze([
   Object.freeze({ tenantId, hotelId: '20000000-0000-4000-8000-000000000002', hotelCode: '002',
@@ -40,13 +41,24 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 }
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const validateCloudEnvelope = (body) => {
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !cloudPilotFor(body)
-    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'collect', 'close'].includes(body.action)) {
+  const pilot = cloudPilotFor(body)
+  if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
+    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'collect', 'close', 'forecast-source'].includes(body.action)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
-  const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId', 'sequence', 'input'])
+  const forecast = body.action === 'forecast-source'
+  const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
+  if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
+  if (forecast) allowed.add('includeBooking')
   if (Object.keys(body).some(k => !allowed.has(k))) throw new Error('OTA_CLOUD_REQUEST_INVALID')
-  if (!['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) throw new Error('OTA_CLOUD_SESSION_REQUIRED')
+  if (forecast && (pilot.hotelCode !== '009' || pilot.platformCode !== 'MEITUAN'
+      || (Object.hasOwn(body, 'includeBooking') && typeof body.includeBooking !== 'boolean'))) {
+    throw new Error('OTA_CLOUD_REQUEST_INVALID')
+  }
+  const backgroundForecast = forecast && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID
+  if (!backgroundForecast && !['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
+    throw new Error('OTA_CLOUD_SESSION_REQUIRED')
+  }
   if (body.action === 'input') {
     if (!Number.isSafeInteger(body.sequence) || body.sequence < 1) throw new Error('OTA_CLOUD_INPUT_INVALID')
     validateCloudInput(body.input)

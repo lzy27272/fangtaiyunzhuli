@@ -4,6 +4,7 @@ import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
 import { collectMeituanBusiness } from '../labs/ota-browser/meituan-data-engine.mjs'
+import { readMeituanRealtime, readMeituanBookingHours } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { CLOUD_PILOTS, CLOUD_VIEWPORT, cloudPilotFor, cloudProfileId, cloudNetworkAllowed,
   cloudError, validateCloudEnvelope } from './ota-cloud-browser-policy.mjs'
 
@@ -77,9 +78,7 @@ export const launchCloudBrowser = async ({ chromium, directory, pilot, onBlocked
   } catch (e) { await context.close().catch(() => {}); throw e }
 }
 
-export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress }) => {
-  if (pilot.platformCode === 'CTRIP') return collectCtripData({ page, hotelId: binding.hotelId,
-    profileId, assertScope, progress, maxPages: 300 })
+const meituanDataCenter = async page => {
   // Navigate only through an already-rendered official menu, not a guessed URL.
   let frame = page.frames().find(f => /^https:\/\/eb\.meituan\.com\/newhb-sub-app\/data-center-pc\//.test(f.url()))
   if (!frame) {
@@ -93,6 +92,13 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
     }
   }
   if (!frame) throw new Error('MEITUAN_DATA_PAGE_REQUIRED')
+  return frame
+}
+
+export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress }) => {
+  if (pilot.platformCode === 'CTRIP') return collectCtripData({ page, hotelId: binding.hotelId,
+    profileId, assertScope, progress, maxPages: 300 })
+  const frame = await meituanDataCenter(page)
   const datasets = {}
   for (const period of ['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']) {
     await assertScope()
@@ -104,13 +110,26 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
     missing: ['STAYED_ORDERS', 'COMPLETE_PERIOD_REVIEWS', 'COMPARABLE_COMPETITOR_PRICES'], readyForAlerts: false }
 }
 
+const collectForecastSource = async ({ page, includeBooking, assertScope, now }) => {
+  const frame = await meituanDataCenter(page)
+  await assertScope()
+  const live = await readMeituanRealtime({ frame, now })
+  let booking = null, bookingIssue = null
+  if (includeBooking) {
+    try { booking = await readMeituanBookingHours({ frame, page, now }) }
+    catch (error) { bookingIssue = cloudError(error) }
+  }
+  await assertScope()
+  return { live, booking, bookingIssue }
+}
+
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
-  launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
+  launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData, readForecast = collectForecastSource,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000 } = {}) => {
   privateDirectory(root)
   const profiles = join(root, 'profiles'); privateDirectory(profiles)
   const states = join(root, 'snapshots'); privateDirectory(states)
-  const sessions = new Map(), locks = new Set(), snapshots = new Map()
+  const sessions = new Map(), locks = new Set(), snapshots = new Map(), background = new Set()
   let closing = false
   for (const pilot of CLOUD_PILOTS) {
     const path = join(states, `${cloudProfileId(pilot)}.json`)
@@ -158,6 +177,40 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     locks.add(key)
     try {
       let session = sessions.get(key)
+      if (body.action === 'forecast-source') {
+        const binding = snapshots.get(key)?.binding
+        const matches = candidate => candidate?.state === 'READY' && candidate.poiId === pilot.poiId
+          && candidate.partnerId === pilot.partnerId && candidate.propertyName === pilot.propertyName
+        if (!matches(binding)) throw new Error('OTA_CLOUD_FORECAST_BINDING_REQUIRED')
+        let temporary
+        try {
+          if (body.sessionId) {
+            if (!session || session.closed || session.id !== body.sessionId
+              || session.actorId !== body.actorId || session.expiresAt <= now()) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
+            if (session.collecting) throw new Error('OTA_CLOUD_BUSY')
+          } else {
+            if (session?.expiresAt <= now()) { await close(key); session = null }
+            if (session) throw new Error('OTA_CLOUD_IN_USE')
+            temporary = await launch({ chromium, directory: join(profiles, key), pilot, onBlocked: () => {} })
+            background.add(temporary.context)
+          }
+          const page = (temporary ?? session).page
+          const assertScope = async () => {
+            if (closing || (!temporary && (session.closed || session.expiresAt <= now()))) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
+            if (!matches(await inspect(page, pilot))) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+          }
+          await assertScope()
+          const result = await readForecast({ page, includeBooking: body.includeBooking === true,
+            assertScope, now: () => new Date(now()) })
+          await assertScope()
+          return result
+        } finally {
+          if (temporary) {
+            await temporary.context.close().catch(() => {})
+            background.delete(temporary.context)
+          }
+        }
+      }
       if (body.action === 'open') {
         if (session?.expiresAt <= now()) { await close(key); session = null }
         if (session && session.actorId !== body.actorId) throw new Error('OTA_CLOUD_IN_USE')
@@ -238,5 +291,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       throw new Error(cloudError(e))
     } finally { locks.delete(key) }
   }
-  return { execute, async closeAll() { closing = true; await Promise.all([...sessions.keys()].map(close)) } }
+  return { execute, async closeAll() {
+    closing = true
+    await Promise.all([...sessions.keys()].map(close).concat([...background].map(context => context.close().catch(() => {}))))
+  } }
 }

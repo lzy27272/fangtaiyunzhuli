@@ -1,0 +1,89 @@
+import { authenticatedRequest, scopedPath, type HotelContext } from './business'
+
+export const isHourlyForecastPilot = ({ hotelId, tenantId }: HotelContext) =>
+  hotelId === '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9' && tenantId === '10000000-0000-4000-8000-000000000001'
+
+export interface HourlyPmsSnapshot {
+  sold: number
+  capacity: number
+  available: number | null
+  observedAt: string
+  occupancy?: number | null
+}
+
+export interface HourlyForecastNumbers {
+  remainingBrowse: number | null
+  remainingPaid: number | null
+  remainingRooms: number | null
+  expectedSold: number | null
+  expectedOccupancy: number | null
+  nextHourRooms?: number | null
+  browseBasis?: string | null
+  confidence?: string
+  missing?: string[]
+}
+
+export interface HourlyForecastSlot {
+  hour: number
+  inputStatus: string
+  current: { exposure: number; browse: number; paid: number; sourceAt: string } | null
+  interval: {
+    exposure: number | null
+    browse: number | null
+    paid: number | null
+    exposureRate: number | null
+    paidRate: number | null
+    status: string
+    fromAt?: string
+    toAt?: string
+  } | null
+  pms: HourlyPmsSnapshot | null
+  weather: {
+    asOf: string | null
+    observedAt: string | null
+    condition: string | null
+    temperature: number | null
+    remainingRain?: boolean | null
+    remaining?: { at: string; rainMm?: number | null; rainProbability?: number | null }[]
+    attributions?: string[]
+  } | null
+  forecast: HourlyForecastNumbers | null
+  variants: Record<string, HourlyForecastNumbers | null>
+  priceChangesInInterval?: unknown[]
+  nextCheck?: { hour: number; predictedRooms: number | null; actualRooms: number | null; errorRooms: number | null } | null
+}
+
+interface PriceChangeInput {
+  roomType: string
+  oldPrice: number
+  newPrice: number
+  effectiveAt: string
+}
+
+export interface HourlyForecastView {
+  businessDate: string
+  state: 'READY' | 'WARMING_UP' | 'DISABLED'
+  slots: HourlyForecastSlot[]
+  priceChanges: (PriceChangeInput & { id: string; recordedAt: string })[]
+  close: { midnight: HourlyPmsSnapshot | null; final: HourlyPmsSnapshot | null }
+  metrics: {
+    pairedDays: number
+    pairedSamples: number
+    models: { key: string; maeRooms: number | null; maeOccupancy: number | null; biasRooms: number | null; biasOccupancy: number | null }[]
+  } | null
+  capabilities: { automaticCapture: boolean; weatherConfigured: boolean; wecomEnabled: boolean }
+}
+
+export function loadHourlyForecast(context: HotelContext, date?: string, signal?: AbortSignal) {
+  const query = date ? `?date=${encodeURIComponent(date)}` : ''
+  return authenticatedRequest<HourlyForecastView>(scopedPath(context, '/ota-hourly-forecast') + query, { signal })
+}
+
+export function saveForecastPriceChange(context: HotelContext, input: PriceChangeInput, signal?: AbortSignal) {
+  return authenticatedRequest<unknown>(scopedPath(context, '/ota-hourly-forecast'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ action: 'record-price', ...input }),
+    signal,
+  })
+}

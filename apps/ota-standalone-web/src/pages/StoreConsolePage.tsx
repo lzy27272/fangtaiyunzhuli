@@ -39,6 +39,7 @@ import {
   type PmsRepairReason,
 } from '../domain/pmsRepair'
 import { isZhuzhePilotStore, zhuzheReportStatus } from '../domain/zhuzhePilot'
+import { isHourlyForecastPilot } from '../api/hourlyForecast'
 import {
   loadTrustedDeviceStatus,
   trustedDeviceRepairUrl,
@@ -69,6 +70,7 @@ import { OtaSourceConfigPanel } from './OtaSourceConfigPanel'
 import { StoreRepairPanel } from './StoreRepairPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 const OccupancyReviewPanel = lazy(() => import('./OccupancyReviewPanel').then((module) => ({ default: module.OccupancyReviewPanel })))
+const HourlyForecastPanel = lazy(() => import('./HourlyForecastPanel').then((module) => ({ default: module.HourlyForecastPanel })))
 
 export interface HotelSummary {
   hotel: SimulationHotelView
@@ -81,7 +83,7 @@ export interface HotelSummary {
   unavailable: boolean
 }
 
-type StoreTab = 'overview' | 'repair' | 'collection' | 'operations' | 'broadcast' | 'occupancy'
+type StoreTab = 'overview' | 'repair' | 'collection' | 'operations' | 'broadcast' | 'occupancy' | 'hourly-forecast'
 
 export interface StoreOpenOptions {
   collectionSection?: CollectionSection
@@ -467,11 +469,12 @@ export function StoreDetailPage({
   onHotelChanged: (hotel: SimulationHotelView) => void
 }) {
   const context = useMemo<HotelContext>(() => ({ tenantId: hotel.tenantId, hotelId: hotel.hotelId }), [hotel])
-  const authorizedInitialTab = initialTab === 'collection'
-    && !canConfigure
-    && initialCollectionSection !== 'ota'
-    ? 'repair'
-    : initialTab
+  const hourlyForecastPilot = isHourlyForecastPilot(context)
+  const authorizedInitialTab = initialTab === 'hourly-forecast' && !hourlyForecastPilot
+    ? 'overview'
+    : initialTab === 'collection' && !canConfigure && initialCollectionSection !== 'ota'
+      ? 'repair'
+      : initialTab
   const [tab, setTab] = useState<StoreTab>(authorizedInitialTab)
   const [collectionSection, setCollectionSection] =
     useState<CollectionSection>(initialCollectionSection)
@@ -541,22 +544,15 @@ export function StoreDetailPage({
   }, [canConfigure, context])
 
   useEffect(() => {
-    setTab(
-      initialTab === 'collection'
-      && !canConfigure
-      && initialCollectionSection !== 'ota'
-        ? 'repair'
-        : initialTab,
-    )
+    setTab(authorizedInitialTab)
     setCollectionSection(initialCollectionSection)
     setOtaAttentionSourceId(initialOtaAttentionSourceId)
     setOtaAttentionPlatformCode(initialOtaAttentionPlatformCode)
   }, [
-    canConfigure,
+    authorizedInitialTab,
     initialCollectionSection,
     initialOtaAttentionPlatformCode,
     initialOtaAttentionSourceId,
-    initialTab,
   ])
   useEffect(() => {
     collectionAbortRef.current?.abort()
@@ -836,6 +832,7 @@ export function StoreDetailPage({
         {([
           ['overview', '门店概览'],
           ['occupancy', '出租率复盘'],
+          ...(hourlyForecastPilot ? [['hourly-forecast', '整点预测'] as [StoreTab, string]] : []),
           ['repair', repairTabLabel],
           ...(canConfigure || tab === 'collection'
             ? [[
@@ -922,6 +919,9 @@ export function StoreDetailPage({
         </div>
       ) : null}
       {!loading && tab === 'occupancy' ? <Suspense fallback={<LoadingState label="正在打开出租率复盘…" />}><OccupancyReviewPanel key={hotel.hotelId} context={context} canConfigure={canRevenueConfigure} /></Suspense> : null}
+      {!loading && tab === 'hourly-forecast' && hourlyForecastPilot ? <Suspense fallback={<LoadingState label="正在打开整点预测…" />}>
+        <HourlyForecastPanel key={contextKey} context={context} canConfigure={canConfigure} />
+      </Suspense> : null}
 
       {!loading && tab === 'collection' && canConfigure ? <div className="embedded-legacy-page"><ReportSourceConfigPage key={`${hotel.hotelId}:${hotel.pmsSystemCode}:${hotel.rowVersion}`} context={context} canConfigure hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} pmsSystemName={hotel.pmsSystemName} attentionItems={pmsAttentionItems} initialSection={collectionSection} navigationSequence={collectionNavigationSequence} onSectionChange={setCollectionSection} otaAttentionPlatformCode={otaAttentionPlatformCode} otaAttentionSourceId={otaAttentionSourceId} onPmsSystemChanged={(updated) => {
         setData(emptyDetail)

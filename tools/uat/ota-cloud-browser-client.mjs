@@ -1,5 +1,6 @@
 import { request } from 'node:http'
 import { CLOUD_SOCKET, cloudPilotFor } from './ota-cloud-browser-policy.mjs'
+const requestError = value => /^(?:OTA_CLOUD|MEITUAN_DATA)_[A-Z0-9_]{1,80}$/.test(value ?? '')
 
 export const cloudBrowserRequest = (input, { socketPath = CLOUD_SOCKET, timeoutMs = 50_000 } = {}) => new Promise((resolve, reject) => {
   if (!cloudPilotFor(input)) { reject(new Error('OTA_CLOUD_SCOPE_INVALID')); return }
@@ -13,9 +14,9 @@ export const cloudBrowserRequest = (input, { socketPath = CLOUD_SOCKET, timeoutM
     res.on('end', () => {
       try {
         const value = JSON.parse(Buffer.concat(chunks).toString('utf8'))
-        if (res.statusCode !== 200 || !value.data) throw new Error(/^OTA_CLOUD_[A-Z0-9_]+$/.test(value.code ?? '') ? value.code : 'OTA_CLOUD_UNAVAILABLE')
+        if (res.statusCode !== 200 || !value.data) throw new Error(requestError(value.code) ? value.code : 'OTA_CLOUD_UNAVAILABLE')
         resolve(value.data)
-      } catch (e) { reject(/^OTA_CLOUD_[A-Z0-9_]+$/.test(e.message) ? e : new Error('OTA_CLOUD_UNAVAILABLE')) }
+      } catch (e) { reject(requestError(e.message) ? e : new Error('OTA_CLOUD_UNAVAILABLE')) }
     })
   })
   req.setTimeout(timeoutMs, () => req.destroy(new Error('OTA_CLOUD_TIMEOUT')))

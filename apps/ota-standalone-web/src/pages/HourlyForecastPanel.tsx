@@ -1,0 +1,403 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
+import type { HotelContext } from '../api/business'
+import {
+  loadHourlyForecast,
+  saveForecastPriceChange,
+  type HourlyForecastSlot,
+  type HourlyForecastView,
+  type HourlyPmsSnapshot,
+} from '../api/hourlyForecast'
+import { EmptyState, Icon, LoadingState } from '../components/ConsoleUi'
+import { businessErrorMessage } from '../ui/businessDisplay'
+import './hourlyForecast.css'
+
+const shanghai = 'Asia/Shanghai'
+const hours = (hour: number) => `${String(hour).padStart(2, '0')}:00`
+const intervalLabel = (hour: number) => hour > 0 ? `${hours(hour - 1)}–${hours(hour)}` : '00:00 起始快照'
+const todayInShanghai = () => new Intl.DateTimeFormat('sv-SE', { timeZone: shanghai }).format(new Date())
+const localTime = (value?: string | null) => {
+  const date = value ? new Date(value) : null
+  return date && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat('zh-CN', {
+    timeZone: shanghai, hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
+  }).format(date) : '—'
+}
+const valueText = (value?: number | null, unit = '', decimals = 1) =>
+  typeof value === 'number' && Number.isFinite(value)
+    ? `${value.toLocaleString('zh-CN', { maximumFractionDigits: decimals })}${unit}`
+    : '—'
+const rateText = (value?: number | null) =>
+  typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(2)}%` : '—'
+const signed = (value?: number | null, unit = '') =>
+  value != null && value > 0 ? `+${valueText(value, unit)}` : valueText(value, unit)
+const pmsRate = (pms?: HourlyPmsSnapshot | null) => pms && pms.capacity > 0 ? pms.occupancy ?? 100 * pms.sold / pms.capacity : null
+const subtract = (first?: number | null, second?: number | null) =>
+  typeof first === 'number' && typeof second === 'number' ? first - second : null
+
+const intervalStates: Record<string, string> = {
+  CUTOFF_UNAVAILABLE: '等待可比较的整点快照',
+  FUNNEL_SNAPSHOT_MISSING: '缺少相邻整点数据',
+  FUNNEL_SOURCE_TIME_MISMATCH: '美团源更新时间未覆盖本时段',
+  FUNNEL_COUNTER_REVISED: '美团累计值回调，暂不计算本时段',
+  NO_BROWSE_BASE: '本时段新增浏览为 0，下单转化率留空',
+  FUNNEL_CONVERSION_UNVERIFIED: '本时段转化待核对',
+}
+const browseBasis: Record<string, string> = {
+  OBSERVED_BROWSE: '按历史浏览曲线估算剩余浏览',
+  BOOKING_SHARE_PROXY: '暂用历史预订时段分布估算剩余浏览',
+  OBSERVED_BROWSE_MATCHED_WEATHER: '按可比天气的历史浏览曲线估算',
+}
+const modelLabels: Record<string, string> = {
+  historical: '历史同小时转化率',
+  latest: '最新时段转化率',
+  weather: '最新时段 + 天气',
+}
+const missingLabels: Record<string, string> = {
+  BROWSE_HISTORY_INSUFFICIENT: '待积累剩余浏览的估算依据',
+  ROOM_ORDER_CALIBRATION_INSUFFICIENT: '待积累支付订单与当晚净售的配对',
+  PMS_CURRENT_SLOT_UNAVAILABLE: '待获取可用的 PMS 整点快照',
+}
+const inputLabels: Record<string, string> = {
+  OTA_HOURLY_SOURCE_TIME_UNVERIFIED: '美团来源日期或更新时间待核对',
+  OTA_HOURLY_PMS_UNAVAILABLE: 'PMS 缺少本整点可用的房量快照',
+  OTA_HOURLY_PLATFORM_UNAVAILABLE: '美团整点采集暂不可用',
+  OTA_CLOUD_IN_USE: '当前美团工作台正用于登录或核对，等待下一次采集',
+}
+
+function weatherSources(attributions?: string[]) {
+  return (attributions ?? []).flatMap((link) => {
+    try {
+      const url = new URL(link)
+      return url.protocol === 'https:' && !url.username && !url.password ? [url] : []
+    } catch {
+      return []
+    }
+  })
+}
+
+function ForecastPriceDialog({ context, businessDate, onSaved }: {
+  context: HotelContext
+  businessDate: string
+  onSaved: () => void
+}) {
+  const dialog = useRef<HTMLDialogElement>(null)
+  const form = useRef<HTMLFormElement>(null)
+  const saving = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function record(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (saving.current) return
+    const fields = new FormData(event.currentTarget)
+    const roomType = String(fields.get('roomType') ?? '').trim()
+    const oldPrice = Number(fields.get('oldPrice'))
+    const newPrice = Number(fields.get('newPrice'))
+    const time = String(fields.get('time') ?? '')
+    const maxPrice = 99999
+    if (!roomType || !/^\d{2}:\d{2}$/.test(time) || !Number.isFinite(oldPrice) ||
+      !Number.isFinite(newPrice) || oldPrice <= 0 || newPrice <= 0 || oldPrice > maxPrice || newPrice > maxPrice) {
+      setError('请填写房型、有效的调价金额和平台生效时间。')
+      return
+    }
+    if (oldPrice === newPrice) { setError('调价前后的金额相同，请检查记录。'); return }
+    saving.current = true
+    setBusy(true)
+    setError('')
+    try {
+      await saveForecastPriceChange(context, { roomType, oldPrice, newPrice, effectiveAt: `${businessDate}T${time}:00+08:00` })
+      dialog.current?.close()
+      onSaved()
+    } catch (cause) {
+      setError(businessErrorMessage(cause, '调价记录保存失败，请重试'))
+    } finally {
+      saving.current = false
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <button className="quiet-button" type="button" onClick={() => {
+      form.current?.reset()
+      setError('')
+      dialog.current?.showModal()
+    }}>记录调价</button>
+    <dialog className="hourly-price-dialog" ref={dialog} aria-labelledby="hourly-price-title"
+      onCancel={(event) => { if (saving.current) event.preventDefault() }}>
+      <form ref={form} onSubmit={(event) => void record(event)}>
+        <h3 id="hourly-price-title">记录调价</h3>
+        <p>009 归来 · 美团 · {businessDate}。填写平台实际生效时间。</p>
+        <label>房型<input name="roomType" maxLength={40} disabled={busy} required /></label>
+        <div className="hourly-price-pair">
+          <label>原价（元）<input name="oldPrice" type="number" step="0.01" min="0.01" max="99999" disabled={busy} required /></label>
+          <label>新价（元）<input name="newPrice" type="number" step="0.01" min="0.01" max="99999" disabled={busy} required /></label>
+        </div>
+        <label>平台生效时间（北京时间）<input name="time" type="time" disabled={busy} required /></label>
+        {error ? <div className="inline-message error" role="alert">{error}</div> : null}
+        <div className="hourly-controls">
+          <button className="quiet-button" type="button" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>
+          <button className="primary-button" type="submit" disabled={busy}>{busy ? '保存中…' : '保存记录'}</button>
+        </div>
+      </form>
+    </dialog>
+  </>
+}
+
+function NextCheck({ slot }: { slot?: HourlyForecastSlot }) {
+  const check = slot?.nextCheck
+  if (!check) return <div className="hourly-card hourly-next">
+    <div><h3>上一轮对账</h3><p>等待同一时段的美团当晚净售实绩。</p></div>
+    {slot?.forecast?.nextHourRooms != null && slot.hour < 24
+      ? <p>下一轮 {hours(slot.hour + 1)} · 预计净售 <strong>{valueText(slot.forecast.nextHourRooms, ' 间')}</strong></p>
+      : null}
+  </div>
+  return <div className="hourly-card hourly-next">
+    <div><h3>上一轮对账</h3><p>{intervalLabel(check.hour)} · 美团当晚净售</p></div>
+    <dl className="hourly-kpi-triplet">
+      <div><dt>上一轮预测</dt><dd>{valueText(check.predictedRooms, ' 间')}</dd></div>
+      <div><dt>实际新增</dt><dd>{valueText(check.actualRooms, ' 间')}</dd></div>
+      <div><dt>偏差（预测−实际）</dt><dd>{signed(check.errorRooms, ' 间')}</dd></div>
+    </dl>
+  </div>
+}
+
+function LatestForecast({ view, context, canConfigure, onSaved }: {
+  view: HourlyForecastView
+  context: HotelContext
+  canConfigure: boolean
+  onSaved: () => void
+}) {
+  const slots = [...view.slots].filter((item) => item.hour < 24).sort((a, b) => b.hour - a.hour)
+  const slot = slots[0]
+  const prior = slot ? slots.find((item) => item.hour === slot.hour - 1) : undefined
+  const { forecast, interval, pms, weather } = slot ?? {}
+  const change = view.priceChanges.length ? [...view.priceChanges].sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt))[0] : null
+  const gapExposure = subtract(interval?.exposureRate, prior?.interval?.exposureRate)
+  const gapPaid = subtract(interval?.paidRate, prior?.interval?.paidRate)
+  const missing = forecast?.missing?.map((code) => missingLabels[code]).filter(Boolean) ?? []
+  const hasPriceMix = Boolean(slot?.priceChangesInInterval?.length || forecast?.confidence === 'PRICE_CHANGED_DURING_INTERVAL')
+  const weatherLinks = weatherSources(weather?.attributions)
+  return <>
+    <div className="hourly-grid hourly-hero">
+      <section className="hourly-card hourly-primary">
+        <div className="hourly-headline">
+          <div><h3>预计 24:00 出租率</h3><strong>{valueText(forecast?.expectedOccupancy, '%')}</strong>
+            <p>{forecast?.expectedSold != null && pms ? `预计已售 ${valueText(forecast.expectedSold)} / ${valueText(pms.capacity)} 间` : '等待足够数据生成预测'}</p>
+          </div>
+          <div><h3>美团今晚预计新增</h3><strong>{signed(forecast?.remainingRooms, ' 间')}</strong></div>
+        </div>
+        <p className="hourly-pms">
+          PMS 当前 {pms ? `${valueText(pms.sold)} / ${valueText(pms.capacity)} 间` : '—'} · 出租率 {valueText(pmsRate(pms), '%')} · 剩余可售 {valueText(pms?.available, ' 间')}
+          {pms?.observedAt ? ` · 更新 ${localTime(pms.observedAt)}` : ''}
+        </p>
+      </section>
+      <section className="hourly-card">
+        <h3>剩余时段预测 {slot ? <small>{hours(slot.hour)}–24:00</small> : null}</h3>
+        <dl className="hourly-kpi-triplet hourly-flow">
+          <div><dt>预计浏览</dt><dd>{valueText(forecast?.remainingBrowse, ' 人')}</dd></div>
+          <div><dt>预计支付</dt><dd>{valueText(forecast?.remainingPaid, ' 单')}</dd></div>
+          <div><dt>当晚净售</dt><dd>{valueText(forecast?.remainingRooms, ' 间')}</dd></div>
+        </dl>
+        <p>{interval?.paidRate != null && slot ? `本轮以 ${intervalLabel(slot.hour)} 下单转化率 ${rateText(interval.paidRate)} 为依据。` : '等待最新时段有效的下单转化率。'}</p>
+        {forecast?.browseBasis && browseBasis[forecast.browseBasis] ? <p>{browseBasis[forecast.browseBasis]}。</p> : null}
+        {missing.length ? <p>{[...new Set(missing)].join('；')}。</p> : null}
+        {slot && inputLabels[slot.inputStatus] ? <p role="status">{inputLabels[slot.inputStatus]}。</p> : null}
+      </section>
+    </div>
+    <div className="hourly-grid hourly-details">
+      <section className="hourly-card">
+        <div className="hourly-row"><h3>美团时段漏斗</h3>{slot?.current?.sourceAt ? <small>来源更新 {localTime(slot.current.sourceAt)}</small> : null}</div>
+        {slot ? <div className="hourly-scroll" tabIndex={0} role="region" aria-label="美团近两个时段漏斗">
+          <table>
+            <thead><tr><th scope="col">时段</th><th scope="col">曝光</th><th scope="col">浏览</th><th scope="col">支付</th><th scope="col">曝光→浏览</th><th scope="col">浏览→支付</th></tr></thead>
+            <tbody>{(prior ? [slot, prior] : [slot]).map((item) => <tr key={item.hour}>
+              <th scope="row">{intervalLabel(item.hour)}</th>
+              <td>{valueText(item.interval?.exposure)}</td><td>{valueText(item.interval?.browse)}</td><td>{valueText(item.interval?.paid)}</td>
+              <td>{rateText(item.interval?.exposureRate)}</td><td><strong>{rateText(item.interval?.paidRate)}</strong></td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <p>等待本营业日的首轮整点采集。</p>}
+        {interval?.status && intervalStates[interval.status] ? <p>{intervalStates[interval.status]}。</p> : null}
+        {gapExposure != null || gapPaid != null ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
+      </section>
+      <section className="hourly-card hourly-context">
+        <div className="hourly-row"><h3>调价与天气</h3>
+          {canConfigure ? <ForecastPriceDialog context={context} businessDate={view.businessDate} onSaved={onSaved} /> : null}
+        </div>
+        <div>
+          {change ? <strong>{localTime(change.effectiveAt)}　美团{change.roomType}　¥{valueText(change.oldPrice)} → ¥{valueText(change.newPrice)}</strong> : <strong>暂无调价记录</strong>}
+          {hasPriceMix ? <p>本时段包含调价，下一轮核对完整生效时段。</p> :
+            change ? <p>对比最近时段的转化、净售和销售额。</p> : null}
+          {forecast?.confidence === 'LOW_SAMPLE' ? <p>最新时段样本较少，保留原始计数以便复核。</p> : null}
+          {view.priceChanges.length > 1 ? <details>
+            <summary>查看当日调价记录（{view.priceChanges.length}）</summary>
+            <ul>{[...view.priceChanges].sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt)).map((item) => <li key={item.id}>{localTime(item.effectiveAt)} · {item.roomType} · ¥{valueText(item.oldPrice)} → ¥{valueText(item.newPrice)}</li>)}</ul>
+          </details> : null}
+        </div>
+        <div>
+          <strong>贵阳 {weather?.condition || weather?.temperature != null ? `${localTime(weather.observedAt)} ${weather.condition ?? ''} ${valueText(weather.temperature, '°C')}` : '暂无实况'}</strong>
+          <p>{weather?.asOf ? `本轮记录了 ${localTime(weather.asOf)} 可获得的天气信息。` :
+            view.capabilities.weatherConfigured ? '等待该时段的天气数据。' : '天气数据源待配置。'}</p>
+          {weather?.remainingRain === true ? <p>剩余时段有降雨预报，保存为回测变量。</p> : null}
+          {weatherLinks.length ? <div className="hourly-attributions">天气来源：
+            {weatherLinks.map((url) => <a key={url.href} href={url.href} target="_blank" rel="noopener noreferrer">{url.hostname}</a>)}
+          </div> : null}
+        </div>
+      </section>
+    </div>
+    <NextCheck slot={slot} />
+    <p className="hourly-disclaimer">预计出租率以 PMS 全渠道当前已售为基数，加上剩余时段的美团预计净售。</p>
+  </>
+}
+
+function CloseForecastChart({ slots, final }: { slots: HourlyForecastSlot[]; final: HourlyPmsSnapshot | null }) {
+  const points = slots.flatMap((slot) => typeof slot.forecast?.expectedSold === 'number' ? [{ hour: slot.hour, sold: slot.forecast.expectedSold }] : [])
+  if (!points.length) return null
+  const allValues = final ? [...points.map((point) => point.sold), final.sold] : points.map((point) => point.sold)
+  const low = Math.max(0, Math.floor(Math.min(...allValues)) - 1)
+  const high = Math.max(low + 3, Math.ceil(Math.max(...allValues)) + 1)
+  const xMin = points[0].hour
+  const xMax = Math.max(xMin + 1, final ? 24 : points[points.length - 1].hour)
+  const x = (hour: number) => 43 + (hour - xMin) * 590 / (xMax - xMin)
+  const y = (sold: number) => 123 - 99 * (sold - low) / (high - low)
+  const yLabels = [low, Math.round((low + high) / 2), high]
+  const xLabels = [...new Set([xMin, ...points.filter((_, index) => index % Math.ceil(points.length / 6) === 0).map((point) => point.hour), xMax])]
+    .filter((hour, index, list) => index === 0 || hour - list[index - 1] >= Math.max(1, Math.ceil((xMax - xMin) / 10)))
+  const path = points.map((point, index) => {
+    const start = index === 0 || points[index - 1].hour !== point.hour - 1
+    return `${start ? 'M' : 'L'}${x(point.hour)},${y(point.sold)}`
+  }).join(' ')
+  return <figure className="hourly-chart">
+    <figcaption><span>● 各整点预计售房</span>{final ? <span>┄ 最终售房 {valueText(final.sold, ' 间')}</span> : null}</figcaption>
+    <svg viewBox="0 0 660 156" role="img" aria-label="各整点预测售房量变化，精确数值在下方表格">
+      {yLabels.map((label) => <g key={label}><line x1="43" x2="634" y1={y(label)} y2={y(label)} stroke="#dce6e0" />
+        <text x="33" y={y(label) + 4} textAnchor="end">{label}</text></g>)}
+      {final ? <line x1="43" x2="634" y1={y(final.sold)} y2={y(final.sold)} stroke="#526863" strokeWidth="1.7" strokeDasharray="6 4" /> : null}
+      <path d={path}
+        fill="none" stroke="#0a674c" strokeWidth="2.5" strokeLinejoin="round" strokeLinecap="round" />
+      {points.map((point) => <circle key={point.hour} cx={x(point.hour)} cy={y(point.sold)} r="3.8" fill="#fff" stroke="#0a674c" strokeWidth="2" />)}
+      {xLabels.map((hour) => <text key={hour} x={x(hour)} y="146" textAnchor="middle">{hours(hour)}</text>)}
+    </svg>
+  </figure>
+}
+
+function CloseReview({ view }: { view: HourlyForecastView }) {
+  const { midnight, final } = view.close
+  const slots = [...view.slots].sort((a, b) => a.hour - b.hour).filter((slot) => slot.hour > 0 && slot.hour < 24)
+  const last = [...slots].reverse().find((slot) => slot.forecast?.expectedSold != null)
+  const lastCheck = [...slots].reverse().find((slot) => slot.nextCheck)
+  return <>
+    <div className="hourly-close-cards">
+      <section className="hourly-card"><h3>24:00 收盘快照</h3><strong>{valueText(midnight?.sold, ' 间')}</strong><p>{midnight ? `出租率 ${valueText(pmsRate(midnight), '%')} · 数据 ${localTime(midnight.observedAt)}` : '等待当天收盘快照'}</p></section>
+      <section className="hourly-card"><h3>最终出租率</h3><strong>{valueText(pmsRate(final), '%')}</strong><p>{final ? `最终售房 ${valueText(final.sold)} / ${valueText(final.capacity)} 间 · 数据 ${localTime(final.observedAt)}` : '等待次日数据核定'}</p></section>
+      <section className="hourly-card"><h3>{last ? `${hours(last.hour)} 预测误差` : '预测误差'}</h3>
+        <strong>{signed(subtract(last?.forecast?.expectedSold, final?.sold), ' 间')}</strong>
+        <p>出租率偏差 {signed(subtract(last?.forecast?.expectedOccupancy, pmsRate(final)), ' 个百分点')}</p></section>
+    </div>
+    <div className="hourly-grid hourly-details">
+      <section className="hourly-card">
+        <h3>各整点对收盘的预测</h3>
+        <CloseForecastChart slots={slots} final={final} />
+        {slots.length > 0 ? <div className="hourly-scroll hourly-close-table" tabIndex={0} role="region" aria-label="逐小时预测与实际误差">
+          <table>
+            <thead><tr><th scope="col">预测时间</th><th scope="col">预计售房</th><th scope="col">售房误差</th><th scope="col">预计出租率</th><th scope="col">出租率误差</th></tr></thead>
+            <tbody>{slots.map((slot) => <tr key={slot.hour}>
+              <th scope="row">{hours(slot.hour)}</th>
+              <td>{valueText(slot.forecast?.expectedSold, ' 间')}</td>
+              <td>{signed(subtract(slot.forecast?.expectedSold, final?.sold), ' 间')}</td>
+              <td>{valueText(slot.forecast?.expectedOccupancy, '%')}</td>
+              <td>{signed(subtract(slot.forecast?.expectedOccupancy, pmsRate(final)), ' 个百分点')}</td>
+            </tr>)}</tbody>
+          </table>
+        </div> : <p>此营业日暂无整点记录。</p>}
+        <p>误差为当时预测减去最终核定值。</p>
+      </section>
+      <section className="hourly-card">
+        <h3>预测方法比较</h3>
+        {view.metrics?.pairedSamples ? <>
+          <p>{view.metrics.pairedDays} 个可比营业日 · {view.metrics.pairedSamples} 组同日同整点配对</p>
+          <div className="hourly-scroll" tabIndex={0} role="region" aria-label="预测方法误差对照">
+            <table>
+              <thead><tr><th scope="col">方法</th><th scope="col">售房平均绝对误差</th><th scope="col">出租率平均绝对误差</th></tr></thead>
+              <tbody>{view.metrics.models.filter((model) => modelLabels[model.key]).map((model) => <tr key={model.key}>
+                <th scope="row">{modelLabels[model.key]}</th>
+                <td>{valueText(model.maeRooms, ' 间', 2)}</td><td>{valueText(model.maeOccupancy, ' 个百分点', 2)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>
+          <p>天气模型须经后续日期的配对比较验证。</p>
+        </> : <p>等待足够的同日同整点预测和最终核定数据。</p>}
+      </section>
+    </div>
+    <NextCheck slot={lastCheck} />
+  </>
+}
+
+export function HourlyForecastPanel({ context, canConfigure }: { context: HotelContext; canConfigure: boolean }) {
+  const [mode, setMode] = useState<'forecast' | 'review'>('forecast')
+  const [date, setDate] = useState('')
+  const [view, setView] = useState<HourlyForecastView | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const [revision, setRevision] = useState(0)
+  const refresh = useCallback(() => setRevision((value) => value + 1), [])
+  const { tenantId, hotelId } = context
+
+  useEffect(() => {
+    const controller = new AbortController()
+    let request = 0
+    const pull = (interactive = false) => {
+      const sequence = ++request
+      if (interactive) setLoading(true)
+      void loadHourlyForecast({ tenantId, hotelId }, date || undefined, controller.signal)
+        .then((loaded) => {
+          if (!controller.signal.aborted && sequence === request) { setView(loaded); setError('') }
+        })
+        .catch((cause: unknown) => {
+          if (!controller.signal.aborted && sequence === request) setError(businessErrorMessage(cause, '读取整点预测失败'))
+        })
+        .finally(() => { if (!controller.signal.aborted && sequence === request) setLoading(false) })
+    }
+    pull(true)
+    const timer = date ? undefined : window.setInterval(() => { if (!document.hidden) pull() }, 60_000)
+    return () => { controller.abort(); window.clearInterval(timer) }
+  }, [date, hotelId, revision, tenantId])
+
+  const today = todayInShanghai()
+  const selectedDate = date || today
+  const datedView = view?.businessDate === selectedDate ? view : null
+  const available = datedView?.state !== 'DISABLED'
+
+  return <section className="hourly-forecast" aria-labelledby="hourly-title">
+    <header className="hourly-header">
+      <div><h2 id="hourly-title">{mode === 'review' ? '24:00 收盘复盘' : '整点预测'}</h2><p>009 归来 · 美团 + PMS · 北京时间</p></div>
+      <div className="hourly-controls">
+        <label>营业日<input type="date" value={selectedDate} max={today} onChange={(event) => {
+          setDate(event.target.value === today ? '' : event.target.value)
+          setNotice('')
+        }} /></label>
+        <button className="quiet-button" type="button" onClick={refresh} disabled={loading}><Icon name="refresh" />刷新</button>
+      </div>
+    </header>
+    <div className="hourly-controls hourly-view-nav" aria-label="预测与复盘视图">
+      <button className="quiet-button" type="button" aria-pressed={mode === 'forecast'} onClick={() => setMode('forecast')}>整点预测</button>
+      <button className="quiet-button" type="button" aria-pressed={mode === 'review'} onClick={() => setMode('review')}>收盘复盘</button>
+    </div>
+    {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
+    {error ? <div className="inline-message error" role="alert">{error}</div> : null}
+    {!datedView && loading ? <LoadingState label="正在读取整点预测…" /> : null}
+    {datedView && !available ? <EmptyState title="整点预测暂未启用" detail="开启 009 归来试点后，页面将展示实时采集与预测结果。" /> : null}
+    {datedView && available ? <>
+      <p className="hourly-disclaimer" role="status">
+        {datedView.capabilities.automaticCapture ? '整点采集已开启' : '整点采集暂未开启'} ·
+        {datedView.capabilities.wecomEnabled ? '企微自动推送已开启' : '企微自动推送暂未开启'}
+        {datedView.state === 'WARMING_UP' ? ' · 等待整点样本，缺失指标显示为「—」' : ''}
+      </p>
+      {mode === 'forecast'
+        ? <LatestForecast view={datedView} context={context}
+          canConfigure={canConfigure && datedView.businessDate === today}
+          onSaved={() => { setNotice('调价记录已保存。'); refresh() }} />
+        : <CloseReview view={datedView} />}
+    </> : null}
+  </section>
+}

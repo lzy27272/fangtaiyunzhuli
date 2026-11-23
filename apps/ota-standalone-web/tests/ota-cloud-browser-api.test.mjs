@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,6 +11,17 @@ import { randomUUID } from 'node:crypto'
 
 test('cloud gateway authenticates, checks hotel scope, restricts interactive access, and refuses forged scope', { timeout: 20000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'ota-cloud-api-'))
+  const forecastHotelId = '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
+  const tenantId = '10000000-0000-4000-8000-000000000001'
+  await writeFile(join(root, 'simulation-hotels.json'), JSON.stringify([
+    [forecastHotelId, '009'], ['20000000-0000-4000-8000-000000000002', '002'],
+  ].map(([hotelId, hotelCode]) => ({
+    tenantId, hotelId, tenantCode: '001', tenantName: 'Synthetic tenant',
+    hotelCode, hotelName: `Synthetic ${hotelCode}`, ownershipType: 'DIRECT',
+    pmsSystemCode: 'LUOPAN_CLOUD', pmsSystemName: '罗盘PMS', timezone: 'Asia/Shanghai',
+    collectionEnabled: false, rowVersion: 1, lifecycleStatus: 'PILOT', messageEnabled: false,
+    configuredMockConnectors: 0, simulationOnly: true,
+  }))))
   const accessToken = randomUUID()
   const allocator = createServer(); allocator.listen(0, '127.0.0.1'); await once(allocator, 'listening')
   const port = allocator.address().port; allocator.close(); await once(allocator, 'close')
@@ -20,7 +31,8 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
       OTA_REVIEW_PASSWORD: 'example-Cloud-Test-Password-42', OTA_REVIEW_ACCESS_TOKEN: accessToken,
       OTA_REVIEW_DATA_PATH: join(root, 'report-sources.json'), OTA_REVIEW_COOKIE_SECRETS_PATH: join(root, 'cookies.json'),
       OTA_REVIEW_SECRET_KEY: Buffer.alloc(32, 18).toString('base64url'),
-      OTA_REVIEW_PSEUDONYM_SECRET_KEY: Buffer.alloc(32, 19).toString('base64url'), OTA_REVIEW_AUTO_COLLECTION_ENABLED: 'false' },
+      OTA_REVIEW_PSEUDONYM_SECRET_KEY: Buffer.alloc(32, 19).toString('base64url'), OTA_REVIEW_AUTO_COLLECTION_ENABLED: 'false',
+      OTA_009_FORECAST_CAPTURE_ENABLED: 'false', OTA_009_FORECAST_WECOM_ENABLED: 'false' },
     stdio: ['ignore', 'ignore', 'ignore'] })
   const api = `http://127.0.0.1:${port}`
   const auth = { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }
@@ -54,6 +66,23 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
       body: JSON.stringify({ platformCode: 'CTRIP', action: 'open' }) })).status, 403)
     assert.equal((await fetch(api + path.replace('20000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001'),
       { headers: viewerAuth })).status, 404)
+    const forecastPath = path.replace('20000000-0000-4000-8000-000000000002', forecastHotelId)
+      .replace('/ota-cloud-browser', '/ota-hourly-forecast')
+    assert.equal((await fetch(api + forecastPath)).status, 401)
+    assert.equal((await fetch(api + forecastPath, { headers: viewerAuth })).status, 404)
+    assert.equal((await fetch(api + path.replace('/ota-cloud-browser', '/ota-hourly-forecast'), { headers: auth })).status, 403)
+    const forecast = await fetch(api + forecastPath, { headers: auth })
+    assert.equal(forecast.status, 200)
+    const view = (await forecast.json()).data
+    assert.equal(view.state, 'WARMING_UP')
+    assert.equal(view.capabilities.automaticCapture, false)
+    assert.deepEqual(view.slots, [])
+    assert.equal((await fetch(api + forecastPath + '?date=2026-02-31', { headers: auth })).status, 400)
+    const posted = await fetch(api + forecastPath, { method: 'POST', headers: auth, body: JSON.stringify({
+      action: 'record-price', roomType: '大床房', oldPrice: 109, newPrice: 99, effectiveAt: new Date().toISOString(),
+    }) })
+    assert.equal(posted.status, 200)
+    assert.equal((await posted.json()).data.newPrice, 99)
   } finally {
     if (child.exitCode === null) { child.kill(); await once(child, 'exit') }
     await rm(root, { recursive: true, force: true })
@@ -64,7 +93,8 @@ test('cloud release packages only runtime sources and uses isolated local-socket
   const source = fileURLToPath(new URL('../../../', import.meta.url))
   const publish = await readFile(join(source, 'infra/ota-standalone-server/scripts/Publish-OtaStandaloneServer.ps1'), 'utf8')
   for (const file of ['ota-cloud-browser.mjs', 'ota-cloud-browser-client.mjs', 'ota-cloud-browser-worker.mjs', 'ota-cloud-browser-policy.mjs',
-    'ctrip-data-contract.mjs', 'ctrip-data-engine.mjs', 'meituan-data-contract.mjs', 'meituan-data-engine.mjs']) assert.ok(publish.includes(file))
+    'ctrip-data-contract.mjs', 'ctrip-data-engine.mjs', 'meituan-data-contract.mjs', 'meituan-data-engine.mjs',
+    'meituan-forecast-source.mjs', 'ota-hourly-forecast-model.mjs', 'ota-hourly-forecast-pilot.mjs']) assert.ok(publish.includes(file))
   const service = await readFile(join(source, 'infra/ota-standalone-server/systemd/sifangguan-ota-cloud.service'), 'utf8')
   assert.match(service, /User=sifangguan-ota-cloud/); assert.match(service, /MemoryMax=2300M/)
   assert.match(service, /InaccessiblePaths=.*\/etc\/sifangguan-ota/)
