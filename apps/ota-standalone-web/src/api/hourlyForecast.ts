@@ -72,7 +72,7 @@ export interface HourlyForecastView {
     pairedSamples: number
     models: { key: string; maeRooms: number | null; maeOccupancy: number | null; biasRooms: number | null; biasOccupancy: number | null }[]
   } | null
-  capabilities: { automaticCapture: boolean; weatherConfigured: boolean; wecomEnabled: boolean }
+  capabilities: { automaticCapture: boolean; weatherConfigured: boolean; wecomEnabled: boolean; roomCalibrationConfigured?: boolean }
 }
 
 export function loadHourlyForecast(context: HotelContext, date?: string, signal?: AbortSignal) {

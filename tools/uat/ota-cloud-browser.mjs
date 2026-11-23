@@ -117,7 +117,7 @@ const collectForecastSource = async ({ page, includeBooking, scope, assertScope,
   const live = await readMeituanRealtime({ frame, page, scope, now })
   let booking = null, bookingIssue = null
   if (includeBooking) {
-    try { booking = await readMeituanBookingHours({ frame, page, now }) }
+    try { booking = await readMeituanBookingHours({ frame, page, scope, now }) }
     catch (error) { bookingIssue = cloudError(error) }
   }
   await assertScope()

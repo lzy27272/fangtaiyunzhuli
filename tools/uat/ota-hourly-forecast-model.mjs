@@ -210,7 +210,8 @@ export function calculateHourlyForecast({
   const browse = currentUsable
     ? browsePlan(profiles.rows, current.browse, profiles.scope, 'OBSERVED_BROWSE')
       ?? bookingProxy(bookingShares, hour, current.browse) : null
-  const pmsInput = currentUsable && validPms(pms, businessDate, hour) ? pms : null
+  const pmsInput = validDate(businessDate) && Number.isInteger(hour) && hour >= 0 && hour <= 23
+    && validPms(pms, businessDate, hour) ? pms : null
   const factor = roomsPerPaid(days)
   const changes = priceChanges.filter(row => time(row.effectiveAt) > time(interval.fromAt) && time(row.effectiveAt) < time(interval.toAt))
   const confidence = interval.browse < 20 || interval.paid < 5 ? 'LOW_SAMPLE'

@@ -139,7 +139,8 @@ export function formatHourlyForecastMessage(date, slot) {
 }
 
 export function createHourlyForecastPilot({ path, automaticCapture = false, weatherConfigured = false, wecomEnabled = false,
-  now = () => new Date(), readMeituan, readPms, readFinal, readWeather, readRoomActivity = () => null, send, onError = () => {} }) {
+  roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
+  readRoomActivity = () => null, send, onError = () => {} }) {
   let state
   let running = false
   let lastAttemptAt = 0
@@ -172,7 +173,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     const slots = day.slots.map(publicSlot)
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
       slots, priceChanges: day.priceChanges, close: day.close, metrics,
-      capabilities: { automaticCapture, weatherConfigured, wecomEnabled } }
+      capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }
   const recordPrice = input => {
     const roomType = typeof input?.roomType === 'string' ? input.roomType.trim() : ''

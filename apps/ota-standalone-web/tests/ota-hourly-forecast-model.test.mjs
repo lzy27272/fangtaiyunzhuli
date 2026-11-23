@@ -93,6 +93,13 @@ test('forecast inventory caps use PMS remaining, while linked negative net sales
   assert.equal(decrement.expectedOccupancy, 0)
 })
 
+test('a verified PMS snapshot remains available when the Meituan sample is missing', () => {
+  const result = calculateHourlyForecast({ ...input, current: null, history })
+  assert.equal(result.interval.status, 'FUNNEL_SNAPSHOT_MISSING')
+  assert.equal(result.forecast.expectedOccupancy, null)
+  assert.ok(!result.forecast.missing.includes('PMS_CURRENT_SLOT_UNAVAILABLE'))
+})
+
 test('weather variant uses only weather known at issue time and needs observations for both conditions', () => {
   const rainy = history.map(item => day(item.date, { finalBrowse: 340, rain: true }))
   const dry = ['2026-11-03','2026-11-10','2026-11-17'].map(key => day(key, { rain: false }))

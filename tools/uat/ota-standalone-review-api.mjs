@@ -13568,6 +13568,7 @@ const hourlyForecastPilot = createHourlyForecastPilot({
   automaticCapture: forecastAutomatic,
   wecomEnabled: forecastWeCom,
   weatherConfigured: Boolean(forecastWeather),
+  roomCalibrationConfigured: Boolean(forecastProofPath && existsSync(forecastProofPath)),
   readWeather: forecastWeather,
   async readMeituan({ includeBooking }) {
     if (!forecastHotel()) throw new Error('OTA_HOURLY_SCOPE_UNAVAILABLE')

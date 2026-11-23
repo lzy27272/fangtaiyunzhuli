@@ -34,7 +34,7 @@ const subtract = (first?: number | null, second?: number | null) =>
   typeof first === 'number' && typeof second === 'number' ? first - second : null
 
 const intervalStates: Record<string, string> = {
-  CUTOFF_UNAVAILABLE: '等待可比较的整点快照',
+  CUTOFF_UNAVAILABLE: '00:00 是本营业日起点，首个可比较时段为 00:00–01:00',
   FUNNEL_SNAPSHOT_MISSING: '缺少相邻整点数据',
   FUNNEL_SOURCE_TIME_MISMATCH: '美团源更新时间未覆盖本时段',
   FUNNEL_COUNTER_REVISED: '美团累计值回调，暂不计算本时段',
@@ -51,16 +51,10 @@ const modelLabels: Record<string, string> = {
   latest: '最新时段转化率',
   weather: '最新时段 + 天气',
 }
-const missingLabels: Record<string, string> = {
-  BROWSE_HISTORY_INSUFFICIENT: '待积累剩余浏览的估算依据',
-  ROOM_ORDER_CALIBRATION_INSUFFICIENT: '待积累支付订单与当晚净售的配对',
-  PMS_CURRENT_SLOT_UNAVAILABLE: '待获取可用的 PMS 整点快照',
-}
 const inputLabels: Record<string, string> = {
   OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED: '美团统计范围校验未通过，该读数已排除出计算',
   MEITUAN_DATA_FORECAST_LIVE_RESPONSE_MISSING: '美团未返回可核实的今日实时读数',
   OTA_HOURLY_SOURCE_TIME_UNVERIFIED: '美团来源日期或更新时间待核对',
-  OTA_HOURLY_PMS_UNAVAILABLE: 'PMS 缺少本整点可用的房量快照',
   OTA_HOURLY_PLATFORM_UNAVAILABLE: '美团整点采集暂不可用',
   OTA_CLOUD_IN_USE: '当前美团工作台正用于登录或核对，等待下一次采集',
 }
@@ -162,10 +156,9 @@ function NextCheck({ slot }: { slot?: HourlyForecastSlot }) {
   </div>
 }
 
-function LatestCaptureStatus({ slot, prior }: { slot: HourlyForecastSlot; prior?: HourlyForecastSlot }) {
+function LatestCaptureStatus({ slot }: { slot: HourlyForecastSlot }) {
   const complete = slot.inputStatus === 'READY' && slot.forecast?.expectedOccupancy != null
   const hasSnapshot = Boolean(slot.current || slot.pms)
-  const missingAdjacent = slot.hour > 0 && slot.current && !prior?.current && slot.interval?.status === 'FUNNEL_SNAPSHOT_MISSING'
   return <div className="hourly-card hourly-capture-status" role="status">
     <div className="hourly-row">
       <h3>{hours(slot.hour)} 整点 · {complete ? '预测已生成' : hasSnapshot ? '已保存快照，预测待补齐' : '已记录本轮采集状态'}</h3>
@@ -173,7 +166,6 @@ function LatestCaptureStatus({ slot, prior }: { slot: HourlyForecastSlot; prior?
     </div>
     <p>美团：{slot.current ? `已保存累计快照，平台更新 ${localTime(slot.current.sourceAt)}` : '本轮暂无可用快照'}
       {'　·　'}PMS：{slot.pms ? `已保存房量快照，采样于 ${localTime(slot.pms.observedAt)}` : '本轮暂无可用快照'}</p>
-    {missingAdjacent ? <p>缺少 {hours(slot.hour - 1)} 的美团整点快照，{intervalLabel(slot.hour)} 的新增订单与转化率暂无法计算。</p> : null}
   </div>
 }
 
@@ -190,21 +182,34 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
   const change = view.priceChanges.length ? [...view.priceChanges].sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt))[0] : null
   const gapExposure = subtract(interval?.exposureRate, prior?.interval?.exposureRate)
   const gapPaid = subtract(interval?.paidRate, prior?.interval?.paidRate)
-  const missing = forecast?.missing?.map((code) => missingLabels[code]).filter(Boolean) ?? []
+  const missing = forecast?.missing ?? []
+  const missingHours: string[] = []
+  if (slot && slot.hour > 0 && !prior?.current) missingHours.push(hours(slot.hour - 1))
+  if (slot && !slot.current) missingHours.push(hours(slot.hour))
+  let conversionStatus = '等待首个可计算的时段'
+  if (slot && interval?.paidRate != null) {
+    conversionStatus = `本轮以 ${intervalLabel(slot.hour)} 下单转化率 ${rateText(interval.paidRate)} 为依据`
+  } else if (missingHours.length) {
+    conversionStatus = `缺少 ${missingHours.join(' 和 ')} 的有效美团整点快照，暂无法计算时段转化率`
+  } else if (interval?.status && intervalStates[interval.status]) {
+    conversionStatus = intervalStates[interval.status]
+  }
+  const calibrationPending = slot && forecast?.expectedOccupancy == null
+    && (view.capabilities.roomCalibrationConfigured === false || missing.includes('ROOM_ORDER_CALIBRATION_INSUFFICIENT'))
   const hasPriceMix = Boolean(slot?.priceChangesInInterval?.length || forecast?.confidence === 'PRICE_CHANGED_DURING_INTERVAL')
   const weatherLinks = weatherSources(weather?.attributions)
   return <>
-    {slot ? <LatestCaptureStatus slot={slot} prior={prior} /> : null}
+    {slot ? <LatestCaptureStatus slot={slot} /> : null}
     <div className="hourly-grid hourly-hero">
       <section className="hourly-card hourly-primary">
         <div className="hourly-headline">
           <div><h3>预计 24:00 出租率</h3><strong>{valueText(forecast?.expectedOccupancy, '%')}</strong>
-            <p>{forecast?.expectedSold != null && pms ? `预计已售 ${valueText(forecast.expectedSold)} / ${valueText(pms.capacity)} 间` : '等待足够数据生成预测'}</p>
+            <p>{forecast?.expectedSold != null && pms ? `预计已售 ${valueText(forecast.expectedSold)} / ${valueText(pms.capacity)} 间` : '本轮暂无预测'}</p>
           </div>
           <div><h3>美团今晚预计新增</h3><strong>{signed(forecast?.remainingRooms, ' 间')}</strong></div>
         </div>
         <p className="hourly-pms">
-          PMS 当前 {pms ? `${valueText(pms.sold)} / ${valueText(pms.capacity)} 间` : '—'} · 出租率 {valueText(pmsRate(pms), '%')} · 剩余可售 {valueText(pms?.available, ' 间')}
+          PMS 实测 {pms ? `${valueText(pms.sold)} / ${valueText(pms.capacity)} 间` : '—'} · 出租率 {valueText(pmsRate(pms), '%')} · 剩余可售 {valueText(pms?.available, ' 间')}
           {pms?.observedAt ? ` · 更新 ${localTime(pms.observedAt)}` : ''}
         </p>
       </section>
@@ -215,9 +220,13 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
           <div><dt>预计支付</dt><dd>{valueText(forecast?.remainingPaid, ' 单')}</dd></div>
           <div><dt>当晚净售</dt><dd>{valueText(forecast?.remainingRooms, ' 间')}</dd></div>
         </dl>
-        <p>{interval?.paidRate != null && slot ? `本轮以 ${intervalLabel(slot.hour)} 下单转化率 ${rateText(interval.paidRate)} 为依据。` : '等待最新时段有效的下单转化率。'}</p>
+        <p>{conversionStatus}。</p>
         {forecast?.browseBasis && browseBasis[forecast.browseBasis] ? <p>{browseBasis[forecast.browseBasis]}。</p> : null}
-        {missing.length ? <p>{[...new Set(missing)].join('；')}。</p> : null}
+        {slot?.current && slot.hour > 0 && missing.includes('BROWSE_HISTORY_INSUFFICIENT')
+          ? <p>待取得有效的 24 小时预订占比或积累可比的历史浏览记录。</p> : null}
+        {calibrationPending ? <p>{view.capabilities.roomCalibrationConfigured === false
+          ? '美团当晚净售数据源尚未接入，暂无法将预计支付单数换算为净售间数。'
+          : '待积累可核对的支付订单和当晚净售配对记录。'}</p> : null}
         {slot && inputLabels[slot.inputStatus] ? <p role="status">{inputLabels[slot.inputStatus]}。</p> : null}
       </section>
     </div>
@@ -234,7 +243,6 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
             </tr>)}</tbody>
           </table>
         </div> : <p>等待本营业日的首轮整点采集。</p>}
-        {interval?.status && intervalStates[interval.status] ? <p>{intervalStates[interval.status]}。</p> : null}
         {gapExposure != null || gapPaid != null ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
       </section>
       <section className="hourly-card hourly-context">
@@ -415,7 +423,7 @@ export function HourlyForecastPanel({ context, canConfigure }: { context: HotelC
       <p className="hourly-disclaimer" role="status">
         {datedView.capabilities.automaticCapture ? '整点采集已开启' : '整点采集暂未开启'} ·
         {datedView.capabilities.wecomEnabled ? '企微自动推送已开启' : '企微自动推送暂未开启'}
-        {datedView.state === 'WARMING_UP' ? ' · 等待整点样本，缺失指标显示为「—」' : ''}
+        {' · 预测由整点任务生成，刷新可查看最新记录'}
       </p>
       {mode === 'forecast'
         ? <LatestForecast view={datedView} context={context}
