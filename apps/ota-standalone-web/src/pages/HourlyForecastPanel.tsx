@@ -54,6 +54,8 @@ const modelLabels: Record<string, string> = {
 const inputLabels: Record<string, string> = {
   OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED: '美团统计范围校验未通过，该读数已排除出计算',
   MEITUAN_DATA_FORECAST_LIVE_RESPONSE_MISSING: '美团未返回可核实的今日实时读数',
+  MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED: '美团今日实时计数校验未通过',
+  MEITUAN_DATA_FORECAST_PAID_UNAVAILABLE: '美团暂未提供今日实时支付单数',
   OTA_HOURLY_SOURCE_TIME_UNVERIFIED: '美团来源日期或更新时间待核对',
   OTA_HOURLY_PLATFORM_UNAVAILABLE: '美团整点采集暂不可用',
   OTA_CLOUD_IN_USE: '当前美团工作台正用于登录或核对，等待下一次采集',
@@ -156,7 +158,10 @@ function NextCheck({ slot }: { slot?: HourlyForecastSlot }) {
   </div>
 }
 
-function LatestCaptureStatus({ slot }: { slot: HourlyForecastSlot }) {
+function LatestCaptureStatus({ slot, latestMeituan }: {
+  slot: HourlyForecastSlot
+  latestMeituan: HourlyForecastSlot['current']
+}) {
   const complete = slot.inputStatus === 'READY' && slot.forecast?.expectedOccupancy != null
   const hasSnapshot = Boolean(slot.current || slot.pms)
   return <div className="hourly-card hourly-capture-status" role="status">
@@ -164,8 +169,10 @@ function LatestCaptureStatus({ slot }: { slot: HourlyForecastSlot }) {
       <h3>{hours(slot.hour)} 整点 · {complete ? '预测已生成' : hasSnapshot ? '已保存快照，预测待补齐' : '已记录本轮采集状态'}</h3>
       {slot.issuedAt ? <small>记录时间 {localTime(slot.issuedAt)}</small> : null}
     </div>
-    <p>美团：{slot.current ? `已保存累计快照，平台更新 ${localTime(slot.current.sourceAt)}` : '本轮暂无可用快照'}
+    <p>美团：{slot.current ? '本轮已保存累计快照' : '本轮暂无可用快照'}
       {'　·　'}PMS：{slot.pms ? `已保存房量快照，采样于 ${localTime(slot.pms.observedAt)}` : '本轮暂无可用快照'}</p>
+    {latestMeituan ? <p>最近美团累计（平台更新 {localTime(latestMeituan.sourceAt)}） · 曝光 {valueText(latestMeituan.exposure)}
+      {' · '}浏览 {valueText(latestMeituan.browse)} · 支付 {valueText(latestMeituan.paid, ' 单')}</p> : null}
   </div>
 }
 
@@ -177,8 +184,12 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
 }) {
   const slots = [...view.slots].filter((item) => item.hour < 24).sort((a, b) => b.hour - a.hour)
   const slot = slots[0]
+  const latestMeituan = slots.find((item) => item.current)?.current ?? null
   const prior = slot ? slots.find((item) => item.hour === slot.hour - 1) : undefined
   const { forecast, interval, pms, weather } = slot ?? {}
+  const availability = pms?.available != null && pms.sold + pms.available > pms.capacity
+    ? `PMS 报表可售 ${valueText(pms.available, ' 间')}（待核对），预测增量上限 ${valueText(pms.capacity - pms.sold, ' 间')}`
+    : `剩余可售 ${valueText(pms?.available, ' 间')}`
   const change = view.priceChanges.length ? [...view.priceChanges].sort((a, b) => Date.parse(b.effectiveAt) - Date.parse(a.effectiveAt))[0] : null
   const gapExposure = subtract(interval?.exposureRate, prior?.interval?.exposureRate)
   const gapPaid = subtract(interval?.paidRate, prior?.interval?.paidRate)
@@ -199,7 +210,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
   const hasPriceMix = Boolean(slot?.priceChangesInInterval?.length || forecast?.confidence === 'PRICE_CHANGED_DURING_INTERVAL')
   const weatherLinks = weatherSources(weather?.attributions)
   return <>
-    {slot ? <LatestCaptureStatus slot={slot} /> : null}
+    {slot ? <LatestCaptureStatus slot={slot} latestMeituan={latestMeituan} /> : null}
     <div className="hourly-grid hourly-hero">
       <section className="hourly-card hourly-primary">
         <div className="hourly-headline">
@@ -209,7 +220,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
           <div><h3>美团今晚预计新增</h3><strong>{signed(forecast?.remainingRooms, ' 间')}</strong></div>
         </div>
         <p className="hourly-pms">
-          PMS 实测 {pms ? `${valueText(pms.sold)} / ${valueText(pms.capacity)} 间` : '—'} · 出租率 {valueText(pmsRate(pms), '%')} · 剩余可售 {valueText(pms?.available, ' 间')}
+          PMS 实测 {pms ? `${valueText(pms.sold)} / ${valueText(pms.capacity)} 间` : '—'} · 出租率 {valueText(pmsRate(pms), '%')} · {availability}
           {pms?.observedAt ? ` · 更新 ${localTime(pms.observedAt)}` : ''}
         </p>
       </section>

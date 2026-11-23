@@ -143,13 +143,14 @@ test('Meituan verification ignores an attached frame that has no URL yet', async
 
 test('the data-center update timestamp must name the current Beijing day and be current', () => {
   const observedAt = '2026-11-23T12:03:00.000Z'
-  assert.deepEqual(meituanRealtimeTimestamp('数据更新时间：2026/11/23 19:59', observedAt),
+  const epoch = (date, time) => String(Date.parse(`${date}T${time}:00+08:00`))
+  assert.deepEqual(meituanRealtimeTimestamp(epoch('2026-11-23', '19:59'), observedAt),
     { businessDate: '2026-11-23', sourceUpdatedAt: '2026-11-23T11:59:00.000Z', observedAt })
-  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：19:59', observedAt), /UPDATE_UNVERIFIED/)
-  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/02/30 19:59', observedAt), /UPDATE_UNVERIFIED/)
-  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/11/22 23:59', observedAt), /DATE_MISMATCH/)
-  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/11/23 20:20', observedAt), /UPDATE_STALE/)
-  assert.throws(() => meituanRealtimeTimestamp('数据更新时间：2026/11/23 17:59', observedAt), /UPDATE_STALE/)
+  assert.throws(() => meituanRealtimeTimestamp('-', observedAt), /UPDATE_UNVERIFIED/)
+  assert.throws(() => meituanRealtimeTimestamp(1795477757, observedAt), /UPDATE_UNVERIFIED/)
+  assert.throws(() => meituanRealtimeTimestamp(epoch('2026-11-22', '23:59'), observedAt), /DATE_MISMATCH/)
+  assert.throws(() => meituanRealtimeTimestamp(epoch('2026-11-23', '20:20'), observedAt), /UPDATE_STALE/)
+  assert.throws(() => meituanRealtimeTimestamp(epoch('2026-11-23', '17:59'), observedAt), /UPDATE_STALE/)
 })
 
 test('separate cloud sessions cannot view or control another actor or hotel', async () => {

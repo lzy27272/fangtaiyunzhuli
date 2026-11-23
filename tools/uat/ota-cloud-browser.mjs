@@ -114,14 +114,20 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
 const collectForecastSource = async ({ page, includeBooking, scope, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
   await assertScope(true)
-  const live = await readMeituanRealtime({ frame, page, scope, now })
+  let live = null, issue = null
+  try { live = await readMeituanRealtime({ frame, page, scope, now }) }
+  catch (error) {
+    if (!includeBooking) throw error
+    issue = cloudError(error)
+    await assertScope()
+  }
   let booking = null, bookingIssue = null
   if (includeBooking) {
     try { booking = await readMeituanBookingHours({ frame, page, scope, now }) }
     catch (error) { bookingIssue = cloudError(error) }
   }
   await assertScope()
-  return { live, booking, bookingIssue }
+  return { live, booking, bookingIssue, ...(issue ? { issue } : {}) }
 }
 
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),

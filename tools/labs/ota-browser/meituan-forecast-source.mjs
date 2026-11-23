@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { MEITUAN_DATA_RECIPES, meituanDisplayNumber } from './meituan-data-contract.mjs'
+import { MEITUAN_DATA_RECIPES } from './meituan-data-contract.mjs'
 
 const LIVE_GROUP = ['今日实时', '昨日', '近7天', '近30天']
 const BOOKING_GROUP = ['近7天', '近30天', '自定义']
@@ -48,15 +48,10 @@ const selectPeriod = async (section, label) => {
 }
 
 export const meituanRealtimeTimestamp = (raw, observedAt) => {
-  const match = /数据更新时间\s*[:：]\s*(\d{4})[/-](\d{1,2})[/-](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?(?!\d)/u.exec(raw)
-  if (!match) throw new Error('MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED')
-  const [, year, month, day, hour, minute, second = '00'] = match
-  const pad = value => value.padStart(2, '0')
-  const stamp = `${year}-${pad(month)}-${pad(day)}T${pad(hour)}:${minute}:${second}`
-  const ms = Date.parse(`${stamp}+08:00`), observed = Date.parse(observedAt)
-  if (!Number.isFinite(ms) || new Date(ms + 8 * HOUR).toISOString().slice(0, 19) !== stamp) {
+  if ((typeof raw !== 'number' && typeof raw !== 'string') || !/^\d{13}$/u.test(String(raw))) {
     throw new Error('MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED')
   }
+  const ms = Number(raw), observed = Date.parse(observedAt)
   if (!Number.isFinite(observed) || clockDay(ms) !== clockDay(observed)) {
     throw new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH')
   }
@@ -85,40 +80,43 @@ const matchesReportResponse = (response, frame, scope, { origin, path }, range) 
   } catch { return false }
 }
 
-// Observed on 009: 今日实时 emits 0; 昨日 emits 1 even with the same update clock.
-export const isMeituanLiveBusinessResponse = (response, frame, scope) =>
-  matchesReportResponse(response, frame, scope, MEITUAN_DATA_RECIPES.business, '0')
+export const isMeituanLiveFunnelResponse = (response, frame, scope) => {
+  if (!matchesReportResponse(response, frame, scope, MEITUAN_DATA_RECIPES.flow, '0')) return false
+  const params = new URL(response.url()).searchParams
+  return params.getAll('dataScope').length === 1 && params.get('dataScope') === 'vpoi'
+    && !params.has('startDate') && !params.has('endDate')
+}
 
 export const isMeituanWeeklyBookingResponse = (response, frame, scope) =>
   matchesReportResponse(response, frame, scope, { origin: 'https://eb.meituan.com', path: BOOKING_PATH }, '7')
 
-export const projectMeituanLiveBusiness = (root, observedAt) => {
-  if (root?.status !== 0 || !Array.isArray(root?.data?.cards) || root.data.cards.length > 50) {
+export const projectMeituanLiveFunnel = (root, observedAt) => {
+  const { indexName, myHotel, rtDataUpdateTime } = root?.data ?? {}
+  if (root?.status !== 0 || indexName?.exposureUV !== '曝光人数' || indexName?.intentionUV !== '浏览人数'
+    || indexName?.payOrderCnt !== '支付订单数' || !myHotel || typeof myHotel !== 'object') {
     throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
   }
-  const count = label => {
-    const cards = root.data.cards.filter(row => row?.title === label)
-    if (cards.length !== 1) throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
-    const { value, approximate } = meituanDisplayNumber(cards[0].value, cards[0].unit)
-    if (approximate || !Number.isSafeInteger(value) || value < 0) throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
-    return value
+  const { exposureUV: exposure, intentionUV: browse, payOrderCnt: paid } = myHotel
+  // The funnel explicitly reports 0; the homepage and trend cards display "-" for that same metric.
+  const exactCount = value => Number.isSafeInteger(value) && value >= 0 && value <= 10_000_000
+  if (!exactCount(exposure) || !exactCount(browse)) {
+    throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
   }
-  return { ...meituanRealtimeTimestamp(root.data.rtDataUpdateTime, observedAt),
-    period: 'LIVE', exposure: count('曝光人数'), browse: count('浏览人数'), paid: count('支付订单数') }
+  if (!exactCount(paid)) throw new Error('MEITUAN_DATA_FORECAST_PAID_UNAVAILABLE')
+  return { ...meituanRealtimeTimestamp(rtDataUpdateTime, observedAt), period: 'LIVE', exposure, browse, paid }
 }
 
 export const readMeituanRealtime = async ({ frame, page, scope, now = () => new Date() }) => {
   verifyFrame(frame)
-  const home = await requireOne(frame, '首页')
-  await home.click({ timeout: 4000 })
-  const title = text(frame, '基础经营')
+  const traffic = await requireOne(frame, '流量分析')
+  await traffic.click({ timeout: 4000 })
+  const title = text(frame, '流量转化漏斗')
   await title.waitFor({ timeout: 8000 }).catch(() => { throw new Error('MEITUAN_DATA_FORECAST_PAGE_REQUIRED') })
-  const heading = await requireOne(frame, '基础经营')
+  const heading = await requireOne(frame, '流量转化漏斗')
   const controls = await controlGroup(heading, LIVE_GROUP)
   // Start from a different period to get a fresh, visible 今日实时 request.
-  // The UI update clock is shared by both periods and cannot bind the cards.
   await selectPeriod(controls, '昨日')
-  const witness = page.waitForResponse(response => isMeituanLiveBusinessResponse(response, frame, scope),
+  const witness = page.waitForResponse(response => isMeituanLiveFunnelResponse(response, frame, scope),
     { timeout: 15_000 }).catch(() => null)
   await selectPeriod(controls, '今日实时')
   const response = await witness
@@ -130,7 +128,7 @@ export const readMeituanRealtime = async ({ frame, page, scope, now = () => new 
   const observedAt = now().toISOString()
   let root
   try { root = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED') }
-  return projectMeituanLiveBusiness(root, observedAt)
+  return projectMeituanLiveFunnel(root, observedAt)
 }
 
 export const projectMeituanWeeklyBookings = (root, observedAt) => {
