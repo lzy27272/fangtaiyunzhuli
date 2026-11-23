@@ -25,6 +25,7 @@ export interface HourlyForecastNumbers {
 
 export interface HourlyForecastSlot {
   hour: number
+  issuedAt?: string
   inputStatus: string
   current: { exposure: number; browse: number; paid: number; sourceAt: string } | null
   interval: {

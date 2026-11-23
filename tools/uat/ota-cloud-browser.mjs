@@ -111,10 +111,10 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
     missing: ['STAYED_ORDERS', 'COMPLETE_PERIOD_REVIEWS', 'COMPARABLE_COMPETITOR_PRICES'], readyForAlerts: false }
 }
 
-const collectForecastSource = async ({ page, includeBooking, assertScope, now }) => {
+const collectForecastSource = async ({ page, includeBooking, scope, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
   await assertScope(true)
-  const live = await readMeituanRealtime({ frame, now })
+  const live = await readMeituanRealtime({ frame, page, scope, now })
   let booking = null, bookingIssue = null
   if (includeBooking) {
     try { booking = await readMeituanBookingHours({ frame, page, now }) }
@@ -210,7 +210,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             }
           }
           await assertScope(Boolean(temporary))
-          const result = await readForecast({ page, includeBooking: body.includeBooking === true,
+          const result = await readForecast({ page, scope: binding, includeBooking: body.includeBooking === true,
             assertScope, now: () => new Date(now()) })
           await assertScope()
           return result

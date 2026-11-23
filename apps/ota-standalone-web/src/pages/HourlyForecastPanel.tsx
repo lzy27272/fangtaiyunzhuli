@@ -57,6 +57,8 @@ const missingLabels: Record<string, string> = {
   PMS_CURRENT_SLOT_UNAVAILABLE: '待获取可用的 PMS 整点快照',
 }
 const inputLabels: Record<string, string> = {
+  OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED: '美团统计范围校验未通过，该读数已排除出计算',
+  MEITUAN_DATA_FORECAST_LIVE_RESPONSE_MISSING: '美团未返回可核实的今日实时读数',
   OTA_HOURLY_SOURCE_TIME_UNVERIFIED: '美团来源日期或更新时间待核对',
   OTA_HOURLY_PMS_UNAVAILABLE: 'PMS 缺少本整点可用的房量快照',
   OTA_HOURLY_PLATFORM_UNAVAILABLE: '美团整点采集暂不可用',
@@ -160,6 +162,21 @@ function NextCheck({ slot }: { slot?: HourlyForecastSlot }) {
   </div>
 }
 
+function LatestCaptureStatus({ slot, prior }: { slot: HourlyForecastSlot; prior?: HourlyForecastSlot }) {
+  const complete = slot.inputStatus === 'READY' && slot.forecast?.expectedOccupancy != null
+  const hasSnapshot = Boolean(slot.current || slot.pms)
+  const missingAdjacent = slot.hour > 0 && slot.current && !prior?.current && slot.interval?.status === 'FUNNEL_SNAPSHOT_MISSING'
+  return <div className="hourly-card hourly-capture-status" role="status">
+    <div className="hourly-row">
+      <h3>{hours(slot.hour)} 整点 · {complete ? '预测已生成' : hasSnapshot ? '已保存快照，预测待补齐' : '已记录本轮采集状态'}</h3>
+      {slot.issuedAt ? <small>记录时间 {localTime(slot.issuedAt)}</small> : null}
+    </div>
+    <p>美团：{slot.current ? `已保存累计快照，平台更新 ${localTime(slot.current.sourceAt)}` : '本轮暂无可用快照'}
+      {'　·　'}PMS：{slot.pms ? `已保存房量快照，采样于 ${localTime(slot.pms.observedAt)}` : '本轮暂无可用快照'}</p>
+    {missingAdjacent ? <p>缺少 {hours(slot.hour - 1)} 的美团整点快照，{intervalLabel(slot.hour)} 的新增订单与转化率暂无法计算。</p> : null}
+  </div>
+}
+
 function LatestForecast({ view, context, canConfigure, onSaved }: {
   view: HourlyForecastView
   context: HotelContext
@@ -177,6 +194,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
   const hasPriceMix = Boolean(slot?.priceChangesInInterval?.length || forecast?.confidence === 'PRICE_CHANGED_DURING_INTERVAL')
   const weatherLinks = weatherSources(weather?.attributions)
   return <>
+    {slot ? <LatestCaptureStatus slot={slot} prior={prior} /> : null}
     <div className="hourly-grid hourly-hero">
       <section className="hourly-card hourly-primary">
         <div className="hourly-headline">
@@ -205,7 +223,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
     </div>
     <div className="hourly-grid hourly-details">
       <section className="hourly-card">
-        <div className="hourly-row"><h3>美团时段漏斗</h3>{slot?.current?.sourceAt ? <small>来源更新 {localTime(slot.current.sourceAt)}</small> : null}</div>
+        <div className="hourly-row"><h3>美团时段漏斗</h3><small>相邻整点增量</small></div>
         {slot ? <div className="hourly-scroll" tabIndex={0} role="region" aria-label="美团近两个时段漏斗">
           <table>
             <thead><tr><th scope="col">时段</th><th scope="col">曝光</th><th scope="col">浏览</th><th scope="col">支付</th><th scope="col">曝光→浏览</th><th scope="col">浏览→支付</th></tr></thead>
@@ -359,8 +377,14 @@ export function HourlyForecastPanel({ context, canConfigure }: { context: HotelC
         .finally(() => { if (!controller.signal.aborted && sequence === request) setLoading(false) })
     }
     pull(true)
-    const timer = date ? undefined : window.setInterval(() => { if (!document.hidden) pull() }, 60_000)
-    return () => { controller.abort(); window.clearInterval(timer) }
+    const refreshWhenVisible = () => { if (!document.hidden) pull() }
+    const timer = date ? undefined : window.setInterval(refreshWhenVisible, 60_000)
+    if (!date) document.addEventListener('visibilitychange', refreshWhenVisible)
+    return () => {
+      controller.abort()
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshWhenVisible)
+    }
   }, [date, hotelId, revision, tenantId])
 
   const today = todayInShanghai()

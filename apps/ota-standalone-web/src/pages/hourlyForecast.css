@@ -28,6 +28,7 @@
 .hourly-details { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
 .hourly-card { min-width: 0; padding: 16px 18px; border: 1px solid var(--hourly-line); border-radius: 10px; background: #fff; }
 .hourly-card > p:not(:first-child) { margin-top: 8px; font-size: .85rem; }
+.hourly-capture-status { background: #f7fcf9; border-color: #b4d4c7; }
 .hourly-primary { background: #125740; border-color: #125740; color: #fff; }
 .hourly-primary h3, .hourly-primary p { color: #e0f3e9; }
 .hourly-headline { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 15px; }

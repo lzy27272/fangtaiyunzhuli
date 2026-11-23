@@ -8,7 +8,7 @@ import { createHourlyForecastPilot, createHourlyWeatherReader } from '../../../t
 const date = '2026-11-23'
 const at = (d, h, m = 0) => `${d}T${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00+08:00`
 const pms = (observedAt, sold = 32) => ({ sold, capacity: 50, available: 50 - sold, observedAt })
-const live = (d, h, time) => ({ businessDate: d, sourceUpdatedAt: at(d, h), observedAt: time,
+const live = (d, h, time) => ({ businessDate: d, period: 'LIVE', sourceUpdatedAt: at(d, h), observedAt: time,
   exposure: h === 20 ? 2314 : 1954, browse: h === 20 ? 260 : 220, paid: h === 20 ? 18 : 14 })
 
 test('009 samples and forecast survive restart, price notes deduplicate, midnight and final stay distinct', async () => {
@@ -96,4 +96,24 @@ test('weather stores only current observation and as-of remaining-hour fields fr
   assert.equal(result.asOf, new Date(at(date, 20, 5)).toISOString())
   assert.ok(!JSON.stringify(result).includes('IGNORED'))
   assert.equal(createHourlyWeatherReader({ host: 'unverified.example.com', apiKey: 'fixture' }), null)
+})
+
+test('a legacy Meituan row with an unrelated period is excluded and preserved for audit', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-period-')), 'pilot.json')
+  const previous = { hour: 19, sourceAt: at(date, 19), exposure: 3191, browse: 334, paid: 22 }
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: {
+    slots: [{ hour: 19, current: previous, pms: pms(at(date, 19)), forecast: { expectedOccupancy: 72 } }],
+    priceChanges: [], close: { midnight: null, final: null },
+  } } }))
+  const service = createHourlyForecastPilot({
+    path, automaticCapture: true, now: () => new Date(at(date, 20, 5)),
+    readMeituan: () => ({ live: live(date, 20, at(date, 20, 5)) }),
+    readPms: () => pms(at(date, 20)), readFinal: () => null,
+  })
+  assert.equal(service.view(date).slots[0].current, null)
+  assert.equal(service.view(date).slots[0].forecast, null)
+  assert.equal(service.view(date).slots[0].inputStatus, 'OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED')
+  await service.tick()
+  assert.equal(service.view(date).slots[1].interval.status, 'FUNNEL_SNAPSHOT_MISSING')
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).days[date].slots[0].current, previous)
 })

@@ -15,6 +15,11 @@ const validDate = date => typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test
   && Number.isFinite(midnightFor(date)) && calendarDate(midnightFor(date)) === date
 const count = x => Number.isSafeInteger(x) && x >= 0 && x <= 10_000_000
 const reason = (e, fallback) => /^(?:OTA_CLOUD|MEITUAN_DATA|OTA_HOURLY)_[A-Z0-9_]{1,75}$/.test(e?.message ?? '') ? e.message : fallback
+const verifiedCurrent = current => current?.period === 'LIVE' ? current : null
+const publicSlot = ({ unverifiedCurrent, ...slot }) => slot.current && !verifiedCurrent(slot.current)
+  ? { ...slot, current: null, inputStatus: 'OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED', interval: null,
+      forecast: null, variants: null, nextCheck: null }
+  : slot
 const shanghaiTime = iso => new Date(Date.parse(iso) + 8 * HOUR).toISOString().replace('T', ' ').slice(0, 16)
 
 export function createHourlyWeatherReader({ host, apiKey, fetchImpl = globalThis.fetch, now = () => new Date() } = {}) {
@@ -76,11 +81,11 @@ const liveForCutoff = (live, date, hour, at) => {
   const cutoff = midnightFor(date) + hour * HOUR
   const sourceAt = Date.parse(live?.sourceUpdatedAt)
   const seenAt = Date.parse(live?.observedAt)
-  if (!live || live.businessDate !== date || ![live.exposure, live.browse, live.paid].every(count)
+  if (!verifiedCurrent(live) || live.businessDate !== date || ![live.exposure, live.browse, live.paid].every(count)
     || !Number.isFinite(sourceAt) || !Number.isFinite(seenAt)
     || sourceAt > seenAt + MINUTE || seenAt > at + MINUTE
     || sourceAt < cutoff - 15 * MINUTE || sourceAt > cutoff + 10 * MINUTE) return null
-  return { hour, sourceAt: new Date(sourceAt).toISOString(), observedAt: new Date(seenAt).toISOString(),
+  return { hour, period: 'LIVE', sourceAt: new Date(sourceAt).toISOString(), observedAt: new Date(seenAt).toISOString(),
     exposure: live.exposure, browse: live.browse, paid: live.paid }
 }
 
@@ -154,18 +159,19 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
   const historyBefore = date => Object.entries(getState().days)
     .filter(([d, entry]) => d < date && entry.close?.final)
     .sort(([a], [b]) => a.localeCompare(b)).slice(-60)
-    .map(([d, entry]) => ({ date: d, slots: entry.slots, final: entry.close.final, outcome: entry.outcome }))
+    .map(([d, entry]) => ({ date: d, slots: entry.slots.map(publicSlot), final: entry.close.final, outcome: entry.outcome }))
   const view = (date = calendarDate(now())) => {
     if (!validDate(date) || date > calendarDate(now())) throw new Error('OTA_HOURLY_DATE_INVALID')
     const day = getDay(date)
     const history = historyBefore(calendarDate(now()))
     if (day.close.final && !history.some(value => value.date === date)) {
-      history.push({ date, slots: day.slots, final: day.close.final })
+      history.push({ date, slots: day.slots.map(publicSlot), final: day.close.final })
     }
     const full = summarizeForecastAccuracy(history)
     const metrics = full.pairedSamples ? full : summarizeForecastAccuracy(history, { methods: ['historical', 'latest'] })
-    return { businessDate: date, state: path ? (day.slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
-      slots: day.slots, priceChanges: day.priceChanges, close: day.close, metrics,
+    const slots = day.slots.map(publicSlot)
+    return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
+      slots, priceChanges: day.priceChanges, close: day.close, metrics,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled } }
   }
   const recordPrice = input => {
@@ -195,7 +201,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
   }
   const capture = async (date, hour, at) => {
     const initial = getDay(date)
-    const saved = initial.slots.find(slot => slot.hour === hour && slot.current && slot.pms)
+    const saved = initial.slots.find(slot => slot.hour === hour && verifiedCurrent(slot.current) && slot.pms)
     if (saved) {
       if (saved.nextCheck?.actualRooms === null) {
         const actual = await readRoomActivity({ date, hour })
@@ -217,24 +223,30 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     ])
     const day = getDay(date)
     const existingSlot = day.slots.find(slot => slot.hour === hour)
-    const current = existingSlot?.current ?? liveForCutoff(result?.live, date, hour, +now())
+    const current = verifiedCurrent(existingSlot?.current) ?? liveForCutoff(result?.live, date, hour, +now())
+    const unverifiedCurrent = existingSlot?.unverifiedCurrent
+      ?? (existingSlot?.current && !verifiedCurrent(existingSlot.current) ? existingSlot.current : null)
     const pms = existingSlot?.pms ?? nearestPms(pmsSource, cutoff, 10 * MINUTE)
     const booking = readBooking(result?.booking, +now()) ?? readBooking(day.booking, +now())
     const previous = day.slots.find(slot => slot.hour === hour - 1)
+    const previousCurrent = verifiedCurrent(previous?.current)
     const stampedWeather = existingSlot?.weather ?? weather
     const issuedAt = new Date(now()).toISOString()
     const model = calculateHourlyForecast({
-      date, hour, previous: previous?.current, current, pms, history: historyBefore(date),
+      date, hour, previous: previousCurrent, current, pms, history: historyBefore(date),
       bookingShares: booking?.hours.map(row => row.ownPercent) ?? null, weather: stampedWeather, issuedAt,
       priceChanges: day.priceChanges,
     })
-    const priorPrediction = previous?.forecast?.nextHourRooms
+    const priorPrediction = previousCurrent ? previous?.forecast?.nextHourRooms : null
     const intervalRooms = Number.isFinite(priorPrediction) ? await readRoomActivity({ date, hour }) : null
     const verifiedRooms = Number.isSafeInteger(intervalRooms) && Math.abs(intervalRooms) <= 10_000 ? intervalRooms : null
     const nextCheck = Number.isFinite(priorPrediction) ? { hour, predictedRooms: priorPrediction,
       actualRooms: verifiedRooms, errorRooms: verifiedRooms === null ? null : priorPrediction - verifiedRooms } : null
-    const inputStatus = !current ? (result?.issue ?? 'OTA_HOURLY_SOURCE_TIME_UNVERIFIED') : !pms ? 'OTA_HOURLY_PMS_UNAVAILABLE' : model.status
-    const slot = { hour, issuedAt, current, pms, weather: stampedWeather, inputStatus, interval: model.interval,
+    const inputStatus = !current
+      ? (unverifiedCurrent ? 'OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED' : result?.issue ?? 'OTA_HOURLY_SOURCE_TIME_UNVERIFIED')
+      : !pms ? 'OTA_HOURLY_PMS_UNAVAILABLE' : model.status
+    const slot = { hour, issuedAt, current, ...(unverifiedCurrent ? { unverifiedCurrent } : {}), pms,
+      weather: stampedWeather, inputStatus, interval: model.interval,
       forecast: model.forecast, variants: model.variants, priceChangesInInterval: model.priceChangesInInterval, nextCheck }
     const latestDay = getDay(date)
     save(date, { ...latestDay, booking, slots: [...latestDay.slots.filter(row => row.hour !== hour), slot].sort((a, b) => a.hour - b.hour) })

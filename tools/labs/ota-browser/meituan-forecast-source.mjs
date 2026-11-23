@@ -1,4 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
+import { MEITUAN_DATA_RECIPES, meituanDisplayNumber } from './meituan-data-contract.mjs'
 
 const LIVE_GROUP = ['今日实时', '昨日', '近7天', '近30天']
 const BOOKING_GROUP = ['近7天', '近30天', '自定义']
@@ -62,27 +63,6 @@ export const meituanRealtimeTimestamp = (raw, observedAt) => {
   return { businessDate: clockDay(ms), sourceUpdatedAt: new Date(ms).toISOString(), observedAt }
 }
 
-const readCount = async (section, label, suffix) => {
-  const metric = await requireOne(section, label, 'MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
-  const values = await metric.evaluate((node, { label, suffix }) => {
-    const normalize = value => value.replace(/\s+/gu, ' ').trim()
-    let card = node.parentElement
-    for (let depth = 0; card && depth < 6; depth++, card = card.parentElement) {
-      const content = normalize(card.innerText)
-      if (!content.startsWith(label)) continue
-      const amount = content.slice(label.length).trim()
-      const match = /^([0-9]{1,3}(?:,[0-9]{3}){1,3}|[0-9]{1,12})\s*/u.exec(amount)
-      if (!match) continue
-      if (!amount.slice(match[0].length).startsWith(suffix)) continue
-      const number = Number(match[1].replaceAll(',', ''))
-      if (Number.isSafeInteger(number) && number >= 0) return number
-    }
-    return null
-  }, { label, suffix }, { timeout: 4000 })
-  if (!Number.isSafeInteger(values)) throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
-  return values
-}
-
 const verifyFrame = frame => {
   const url = new URL(frame.url())
   if (url.origin !== 'https://eb.meituan.com' || url.username || url.password
@@ -91,40 +71,60 @@ const verifyFrame = frame => {
   }
 }
 
-export const readMeituanRealtime = async ({ frame, now = () => new Date() }) => {
+export const isMeituanLiveBusinessResponse = (response, frame, scope) => {
+  try {
+    const query = new URL(response.url()), request = response.request()
+    const recipe = MEITUAN_DATA_RECIPES.business
+    return Boolean(scope?.poiId && scope?.partnerId)
+      && query.origin === recipe.origin && query.pathname === recipe.path
+      && request.method() === 'GET' && request.frame() === frame
+      && ['poiId', 'partnerId', 'dateRange'].every(key => query.searchParams.getAll(key).length === 1)
+      && query.searchParams.get('poiId') === scope.poiId
+      && query.searchParams.get('partnerId') === scope.partnerId
+      // Observed on 009: 今日实时 emits 0; 昨日 emits 1 even with the same update clock.
+      && query.searchParams.get('dateRange') === '0'
+  } catch { return false }
+}
+
+export const projectMeituanLiveBusiness = (root, observedAt) => {
+  if (root?.status !== 0 || !Array.isArray(root?.data?.cards) || root.data.cards.length > 50) {
+    throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
+  }
+  const count = label => {
+    const cards = root.data.cards.filter(row => row?.title === label)
+    if (cards.length !== 1) throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
+    const { value, approximate } = meituanDisplayNumber(cards[0].value, cards[0].unit)
+    if (approximate || !Number.isSafeInteger(value) || value < 0) throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
+    return value
+  }
+  return { ...meituanRealtimeTimestamp(root.data.rtDataUpdateTime, observedAt),
+    period: 'LIVE', exposure: count('曝光人数'), browse: count('浏览人数'), paid: count('支付订单数') }
+}
+
+export const readMeituanRealtime = async ({ frame, page, scope, now = () => new Date() }) => {
   verifyFrame(frame)
   const home = await requireOne(frame, '首页')
   await home.click({ timeout: 4000 })
   const title = text(frame, '基础经营')
   await title.waitFor({ timeout: 8000 }).catch(() => { throw new Error('MEITUAN_DATA_FORECAST_PAGE_REQUIRED') })
   const heading = await requireOne(frame, '基础经营')
-  await selectPeriod(await controlGroup(heading, LIVE_GROUP), '今日实时')
-  // Date controls render ahead of the metric cards. Wait for the full
-  // snapshot without mixing cumulative values from successive provider updates.
-  const deadline = Date.now() + 12_000
-  for (;;) {
-    verifyFrame(frame)
-    try {
-      const section = await controlGroup(heading, [...LIVE_GROUP, '曝光人数', '浏览人数', '支付订单数'])
-      const before = await section.innerText({ timeout: 4000 })
-      const [exposure, browse, paid] = await Promise.all([
-        readCount(section, '曝光人数', '次'),
-        readCount(section, '浏览人数', '人'),
-        readCount(section, '支付订单数', '单'),
-      ])
-      const observedAt = now().toISOString()
-      const after = await section.innerText({ timeout: 4000 })
-      verifyFrame(frame)
-      const timed = meituanRealtimeTimestamp(after, observedAt)
-      if (before !== after) throw new Error('MEITUAN_DATA_FORECAST_UPDATE_CHANGED')
-      return { ...timed, exposure, browse, paid }
-    } catch (error) {
-      if (Date.now() >= deadline || !['MEITUAN_DATA_FORECAST_CONTROLS_UNVERIFIED',
-        'MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED', 'MEITUAN_DATA_FORECAST_UPDATE_CHANGED',
-        'MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED'].includes(error?.message)) throw error
-      await delay(350)
-    }
-  }
+  const controls = await controlGroup(heading, LIVE_GROUP)
+  // Start from a different period to get a fresh, visible 今日实时 request.
+  // The UI update clock is shared by both periods and cannot bind the cards.
+  await selectPeriod(controls, '昨日')
+  const witness = page.waitForResponse(response => isMeituanLiveBusinessResponse(response, frame, scope),
+    { timeout: 15_000 }).catch(() => null)
+  await selectPeriod(controls, '今日实时')
+  const response = await witness
+  if (!response) throw new Error('MEITUAN_DATA_FORECAST_LIVE_RESPONSE_MISSING')
+  verifyFrame(frame)
+  if (response.status() !== 200) throw new Error(`MEITUAN_DATA_HTTP_${response.status()}`)
+  const bytes = await response.body()
+  if (bytes.length > 1024 * 1024) throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
+  const observedAt = now().toISOString()
+  let root
+  try { root = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED') }
+  return projectMeituanLiveBusiness(root, observedAt)
 }
 
 const findChart = async heading => {
