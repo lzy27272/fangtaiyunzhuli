@@ -1069,13 +1069,12 @@ export function OtaSourceConfigPanel({
           <p className="eyebrow">渠道数据来源</p>
           <h3>OTA后台与数据接口</h3>
           <p>
-            每个门店可配置多个渠道来源。登录凭据和账号密码分别加密保存且不回显；
-            后台登录网址和数据接口均为可选补充项。已保存来源默认收起；
-            补充接口后只进行只读采集，不会自动调价或修改库存。
+            美团使用下方云端浏览器的预设接口，直接登录并核对门店。
+            其他渠道或已有自定义来源可在下方调整。渠道数据用于只读采集。
           </p>
         </div>
         <span className="mode-chip">
-          {enabledCount}/{sources.length} 已启用
+          自定义来源 {enabledCount}/{sources.length} 已启用
         </span>
       </div>
 
@@ -1755,8 +1754,7 @@ export function OtaSourceConfigPanel({
 
       {sources.length === 0 && !loading ? (
         <div className="state-panel">
-          尚未配置OTA来源。新增后先选择OTA平台并填写来源名称；
-          后台登录网址、数据接口及登录凭据均可按需补充。
+          尚未配置自定义来源。使用美团云端采集时，直接在上方完成登录。
         </div>
       ) : null}
 

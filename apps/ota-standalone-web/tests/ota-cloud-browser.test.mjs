@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createCloudBrowserManager, inspectCloudHotel, cloudBrowserEnvironment } from '../../../tools/uat/ota-cloud-browser.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
-  validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
+  cloudScopesForHotel, validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { meituanRealtimeTimestamp } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 
 const actorId = '90000000-0000-4000-8000-000000000001'
@@ -15,6 +15,8 @@ const request = (pilot = CLOUD_PILOTS[0], extras = {}) => ({ tenantId: pilot.ten
   hotelId: pilot.hotelId, platformCode: pilot.platformCode, actorId, action: 'status', ...extras })
 const ready = p => ({ state: 'READY', hotelId: p.platformCode === 'CTRIP' ? '1234567' : undefined,
   propertyName: p.propertyName, ...(p.platformCode === 'MEITUAN' ? { poiId: p.poiId, partnerId: p.partnerId } : {}) })
+const testStore = (number) => cloudScopesForHotel({ tenantId: CLOUD_PILOTS[0].tenantId,
+  hotelId: `20000000-0000-4000-8000-0000000000${number}`, hotelCode: `0${number}`, hotelName: `合成测试门店${number}` })[0]
 const fixture = async (options = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ota-cloud-test-'))
   const opened = [], input = []
@@ -55,6 +57,87 @@ test('cloud protocol refuses arbitrary URLs, scripts, forged fields and invalid 
   assert.throws(() => validateCloudInput({ type: 'text', text: 'bad\ntext' }), /INPUT_INVALID/)
   assert.throws(() => validateCloudInput({ type: 'pointer', points: Array(101).fill({ x: 1, y: 1 }) }), /INPUT_INVALID/)
   assert.doesNotThrow(() => validateCloudInput({ type: 'pointer', points: [{ x: 1, y: 1 }, { x: 200, y: 1 }] }))
+})
+
+test('two additional Meituan hotels use the same template with separate sessions and explicit binding', async () => {
+  const first = testStore(21), second = testStore(22), third = testStore(23)
+  const firstIdentity = { state: 'READY', poiId: '212121', partnerId: '5555', propertyName: '合成美团酒店一' }
+  const secondIdentity = { state: 'READY', poiId: '222222', partnerId: '5555', propertyName: '合成美团酒店二' }
+  const identity = { [first.hotelId]: firstIdentity, [second.hotelId]: firstIdentity }
+  const inspect = async (_page, pilot) => identity[pilot.hotelId]
+  const scoped = (store, action, sessionId) => ({ ...store, actorId, action, ...(sessionId ? { sessionId } : {}) })
+  const f = await fixture({ inspect })
+  try {
+    assert.equal(cloudPilotFor(first).portal, CLOUD_PILOTS[1].portal)
+    const a = await f.manager.execute(scoped(first, 'open'))
+    const b = await f.manager.execute(scoped(second, 'open'))
+    assert.notEqual(a.sessionId, b.sessionId)
+    assert.notEqual(f.opened[0].directory, f.opened[1].directory)
+    await assert.rejects(f.manager.execute(scoped(third, 'open')), /CAPACITY_REACHED/)
+    await assert.rejects(f.manager.execute(scoped(first, 'bind', a.sessionId)), /CONFIRMATION_REQUIRED/)
+    const candidate = await f.manager.execute(scoped(first, 'inspect', a.sessionId))
+    assert.equal(candidate.status, 'STORE_CONFIRMATION_REQUIRED')
+    assert.deepEqual(candidate.candidate, { propertyName: firstIdentity.propertyName })
+    assert.equal(candidate.binding, null)
+    assert.equal((await f.manager.execute({ ...scoped(first, 'status'), actorId: secondActor })).candidate, null)
+    assert.equal((await f.manager.execute(scoped(first, 'bind', a.sessionId))).binding.poiId, firstIdentity.poiId)
+    await assert.rejects(f.manager.execute(scoped(second, 'inspect', b.sessionId)), /STORE_ALREADY_BOUND/)
+    identity[second.hotelId] = ready(CLOUD_PILOTS[1])
+    await assert.rejects(f.manager.execute(scoped(second, 'inspect', b.sessionId)), /STORE_ALREADY_BOUND/)
+    identity[second.hotelId] = secondIdentity
+    await f.manager.execute(scoped(second, 'inspect', b.sessionId))
+    identity[second.hotelId] = { ...secondIdentity, poiId: '333333' }
+    await assert.rejects(f.manager.execute(scoped(second, 'bind', b.sessionId)), /CONFIRMATION_REQUIRED/)
+    identity[second.hotelId] = secondIdentity
+    await f.manager.execute(scoped(second, 'inspect', b.sessionId))
+    await f.manager.execute(scoped(second, 'bind', b.sessionId))
+    identity[second.hotelId] = firstIdentity
+    await assert.rejects(f.manager.execute(scoped(second, 'collect', b.sessionId)), /STORE_CHANGED/)
+    await f.manager.closeAll()
+    const restored = createCloudBrowserManager({ root: f.root })
+    try {
+      assert.deepEqual((await restored.execute(scoped(first, 'status'))).binding, firstIdentity)
+      assert.deepEqual((await restored.execute(scoped(second, 'status'))).binding, secondIdentity)
+    } finally { await restored.closeAll() }
+  } finally { await f.cleanup() }
+})
+
+test('bound Meituan profiles use their own scopes for scheduled template reads', async () => {
+  const stores = [testStore(21), testStore(22)]
+  const clock = Date.parse('2026-11-24T02:26:00.000Z')
+  const reads = []
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    inspect: async (_page, pilot) => ({ state: 'READY', poiId: `777${pilot.store.code}`, partnerId: '5555', propertyName: pilot.store.name }),
+    readForecast: async ({ scope, includeBooking, assertScope }) => {
+      await assertScope()
+      reads.push([scope.poiId, includeBooking])
+      return { live: { period: 'LIVE', businessDate: '2026-11-24',
+        observedAt: new Date(clock).toISOString(), sourceUpdatedAt: new Date(clock - 60_000).toISOString(),
+        exposure: Number(scope.poiId), browse: 12, paid: 0 },
+      booking: { observedAt: new Date(clock).toISOString(), hours: Array.from({ length: 24 }, (_, hour) => ({ hour })) } }
+    },
+    collect: async () => { throw new Error('MEITUAN_DATA_HTTP_403') },
+  })
+  try {
+    for (const scope of stores) {
+      const open = await f.manager.execute({ ...scope, actorId, action: 'open' })
+      const req = { ...scope, actorId, sessionId: open.sessionId }
+      await f.manager.execute({ ...req, action: 'inspect' })
+      await f.manager.execute({ ...req, action: 'bind' })
+      await f.manager.execute({ ...req, action: 'close' })
+    }
+    assert.equal(await f.manager.autoTick(), true)
+    assert.equal(await f.manager.autoTick(), false)
+    assert.deepEqual(reads, [['777021', true], ['777022', true]])
+    for (const scope of stores) {
+      const { latest, automationEnabled } = await f.manager.execute({ ...scope, actorId, action: 'status' })
+      assert.equal(automationEnabled, true)
+      assert.equal(latest.datasets.TODAY.cards[0].value, Number(`777${scope.store.code}`))
+      assert.equal(latest.datasets.TODAY.cards[2].value, 0)
+      assert.equal(latest.datasets.BOOKING_HOURS.data.hours.length, 24)
+      assert.equal(latest.sourceIssues.HISTORICAL, 'MEITUAN_DATA_HTTP_403')
+    }
+  } finally { await f.cleanup() }
 })
 test('cloud network does not admit localhost, arbitrary hosts, unsafe schemes or known mutations', () => {
   for (const url of ['http://eb.meituan.com', 'https://127.0.0.1', 'file:///etc/passwd',

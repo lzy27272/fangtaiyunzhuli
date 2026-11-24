@@ -1398,14 +1398,20 @@ export interface OtaCloudBrowserView {
   progress?: { phase?: string } | null
   frame?: string
   binding?: { propertyName: string } | null
-  latest?: { status: string; completedAt?: string; datasets: Record<string, unknown> } | null
+  candidate?: { propertyName: string } | null
+  latest?: {
+    status: string
+    completedAt?: string
+    datasets: Record<string, unknown>
+    sourceIssues?: Partial<Record<'HISTORICAL' | 'TODAY' | 'BOOKING_HOURS', string>>
+  } | null
   lastAutomaticAttempt?: {
     slotKey: string
     attemptedAt: string
     finishedAt?: string
     status: 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED'
     errorCode?: string
-    sources?: Record<'HISTORICAL' | 'TODAY', { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'FAILED'; errorCode?: string; updatedAt?: string }>
+    sources?: Partial<Record<'HISTORICAL' | 'TODAY' | 'BOOKING_HOURS', { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'FAILED'; errorCode?: string; updatedAt?: string }>>
   } | null
   automationEnabled: boolean
   alertsEnabled: boolean

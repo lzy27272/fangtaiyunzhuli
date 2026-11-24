@@ -1,20 +1,40 @@
 import { createHash } from 'node:crypto'
-import { createMeituanLoginNetwork } from '../labs/ota-browser/meituan-login-network.mjs'
+import { createMeituanLoginNetwork, MEITUAN_LOGIN_PORTAL_URL } from '../labs/ota-browser/meituan-login-network.mjs'
 
 export const CLOUD_VIEWPORT = Object.freeze({ width: 1280, height: 800 })
 export const CLOUD_SOCKET = '/run/sifangguan-ota-cloud/browser.sock'
 export const CLOUD_FORECAST_ACTOR_ID = '90000000-0000-4000-8000-000000000009'
 const tenantId = '10000000-0000-4000-8000-000000000001'
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const CLOUD_PILOTS = Object.freeze([
   Object.freeze({ tenantId, hotelId: '20000000-0000-4000-8000-000000000002', hotelCode: '002',
     platformCode: 'CTRIP', label: '解放路 MOOD · 携程', portal: 'https://ebooking.ctrip.com/login',
     propertyName: 'MOOD SHIFT酒店（甲秀楼青云市集店）' }),
   Object.freeze({ tenantId, hotelId: '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9', hotelCode: '009',
-    platformCode: 'MEITUAN', label: '009 归来 · 美团', portal: 'https://eb.meituan.com/',
+    platformCode: 'MEITUAN', label: '009 归来 · 美团', portal: MEITUAN_LOGIN_PORTAL_URL,
     propertyName: '四方馆白宫See City·爱立斯高空城景酒店（贵阳花果园购物中心店）', poiId: '1492755909', partnerId: '4950672' }),
 ])
-export const cloudPilotFor = (scope) => CLOUD_PILOTS.find(p => p.tenantId === scope?.tenantId
-  && p.hotelId === scope?.hotelId && p.platformCode === scope?.platformCode) ?? null
+export const cloudPilotFor = (scope) => {
+  const existing = CLOUD_PILOTS.filter(p => p.tenantId === scope?.tenantId && p.hotelId === scope?.hotelId)
+  if (existing.length) return existing.find(p => p.platformCode === scope?.platformCode) ?? null
+  const store = scope?.store
+  if (scope?.platformCode !== 'MEITUAN' || typeof scope.tenantId !== 'string' || !uuid.test(scope.tenantId)
+    || typeof scope.hotelId !== 'string' || !uuid.test(scope.hotelId)
+    || !store || typeof store !== 'object' || Object.keys(store).sort().join(',') !== 'code,name'
+    || typeof store.code !== 'string' || !/^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(store.code)
+    || typeof store.name !== 'string' || !store.name.trim() || store.name.length > 80 || /[\u0000-\u001f\u007f]/u.test(store.name)) return null
+  return { tenantId: scope.tenantId, hotelId: scope.hotelId, platformCode: 'MEITUAN', store,
+    label: `${store.code} ${store.name} · 美团`, portal: MEITUAN_LOGIN_PORTAL_URL }
+}
+
+// The public API stamps this scope after authorizing the selected hotel.
+export const cloudScopesForHotel = ({ tenantId, hotelId, hotelCode, hotelName }) => {
+  const existing = CLOUD_PILOTS.filter(p => p.tenantId === tenantId && p.hotelId === hotelId)
+    .map(p => ({ tenantId, hotelId, platformCode: p.platformCode }))
+  if (existing.length) return existing
+  const scope = { tenantId, hotelId, platformCode: 'MEITUAN', store: { code: hotelCode, name: hotelName } }
+  return cloudPilotFor(scope) ? [scope] : []
+}
 export const cloudProfileId = (scope) => {
   if (!cloudPilotFor(scope)) throw new Error('OTA_CLOUD_SCOPE_INVALID')
   return createHash('sha256').update(`${scope.tenantId}\0${scope.hotelId}\0${scope.platformCode}`).digest('hex')
@@ -39,15 +59,16 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
   if (/(?:refund|cancelOrder|confirmOrder|acceptOrder|rejectOrder|replyComment|savePrice|updatePrice|setRoomStatus|modifyInventory|delete)/i.test(url.pathname)) return false
   return true
 }
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'collect', 'close', 'forecast-source'].includes(body.action)) {
+    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source'].includes(body.action)
+    || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
   const forecast = body.action === 'forecast-source'
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
+  if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
   if (forecast) allowed.add('includeBooking')
   if (Object.keys(body).some(k => !allowed.has(k))) throw new Error('OTA_CLOUD_REQUEST_INVALID')

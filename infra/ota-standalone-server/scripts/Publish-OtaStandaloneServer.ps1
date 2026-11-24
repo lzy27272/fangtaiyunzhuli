@@ -113,6 +113,7 @@ $runtimeSourcePaths = @(
     'tools/labs/ota-browser/meituan-data-contract.mjs',
     'tools/labs/ota-browser/meituan-data-engine.mjs',
     'tools/labs/ota-browser/meituan-forecast-source.mjs',
+    'tools/labs/ota-browser/meituan-store-binding.mjs',
     'tools/labs/ota-browser/meituan-login-network.mjs',
     'infra/ota-standalone-server/systemd/sifangguan-ota-cloud.service',
     'infra/ota-standalone-server/systemd/ota-cloud-api-access.conf',

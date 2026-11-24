@@ -42,7 +42,7 @@ import {
 } from './zhuzhe-016-wecom-brief.mjs'
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
-import { CLOUD_PILOTS, CLOUD_FORECAST_ACTOR_ID, cloudPilotFor, cloudError } from './ota-cloud-browser-policy.mjs'
+import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID, HOURLY_FORECAST_TENANT_ID } from './ota-hourly-forecast-pilot.mjs'
 import { collectOtaSource } from './ota-source-collector.mjs'
@@ -14876,17 +14876,17 @@ const server = createServer(async (request, response) => {
         return
       }
       if (request.method === 'GET' && suffix === '/ota-cloud-browser') {
-        const pilots = CLOUD_PILOTS.filter(p => p.tenantId === selected.tenantId && p.hotelId === hotelId)
-        const data = await Promise.all(pilots.map(async pilot => {
+        const scopes = cloudScopesForHotel(selected)
+        const data = await Promise.all(scopes.map(async scope => {
           try {
-            const result = await cloudBrowserRequest({ tenantId: selected.tenantId, hotelId,
-              platformCode: pilot.platformCode, actorId: requestPrincipal.id, action: 'status' }, { timeoutMs: 5000 })
+            const result = await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id, action: 'status' }, { timeoutMs: 5000 })
             if (!canConfigureHotels(requestPrincipal)) {
               result.sessionId = null; result.nextSequence = null; result.blockedOrigins = []
             }
             return result
           } catch {
-            return { platformCode: pilot.platformCode, label: pilot.label, status: 'UNAVAILABLE',
+            return { platformCode: scope.platformCode,
+              label: `${selected.hotelCode} ${selected.hotelName} · ${scope.platformCode === 'MEITUAN' ? '美团' : '携程'}`, status: 'UNAVAILABLE',
               sessionId: null, latest: null, lastErrorCode: 'OTA_CLOUD_UNAVAILABLE',
               automationEnabled: false, alertsEnabled: false }
           }
@@ -14900,12 +14900,13 @@ const server = createServer(async (request, response) => {
         if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
         const body = await readBody(request)
         const allowed = new Set(['platformCode', 'action', 'sessionId', 'sequence', 'input'])
+        const scope = cloudScopesForHotel(selected).find(row => row.platformCode === body?.platformCode)
         if (!body || Object.keys(body).some(key => !allowed.has(key))
-          || !cloudPilotFor({ tenantId: selected.tenantId, hotelId, platformCode: body.platformCode })) {
+          || !scope) {
           json(response, 400, { code: 'OTA_CLOUD_REQUEST_INVALID' }); return
         }
         try {
-          const data = await cloudBrowserRequest({ ...body, tenantId: selected.tenantId, hotelId, actorId: requestPrincipal.id })
+          const data = await cloudBrowserRequest({ ...body, ...scope, actorId: requestPrincipal.id })
           json(response, 200, { data })
         } catch (error) {
           const code = cloudError(error)

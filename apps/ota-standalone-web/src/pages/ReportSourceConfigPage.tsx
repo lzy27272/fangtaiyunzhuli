@@ -450,7 +450,7 @@ export function ReportSourceConfigPage({
         {([
           ['overview', '状态总览', '先看是否正常'],
           ['pms', 'PMS系统配置', '按厂家自动匹配'],
-          ['ota', 'OTA平台配置', '携程、美团等'],
+          ['ota', 'OTA平台配置', '美团云端登录与渠道设置'],
         ] as const).map(([code, label, detail], index) => (
           <button
             className={collectionSection === code ? 'active' : ''}
