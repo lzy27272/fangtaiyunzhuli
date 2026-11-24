@@ -126,8 +126,9 @@ test('verified Meituan room-night snapshots reconcile adjacent totals without re
   const pilot = createHourlyForecastPilot({
     path, automaticCapture: true, captureRoomNights: true, now: () => new Date(clock),
     readPms: ({ cutoff }) => pms(new Date(cutoff).toISOString()), readRoomActivity: () => ({ 20: 1 }),
-    readMeituan: ({ date: d, hour, includeRoomNights }) => {
+    readMeituan: ({ date: d, hour, includeRoomNights, roomNightsOnly }) => {
       assert.equal(includeRoomNights, true)
+      assert.equal(Boolean(roomNightsOnly), hour === 19)
       reads++
       return { live: live(d, hour, clock), roomNights: { period: 'LIVE', businessDate: d,
         sourceUpdatedAt: at(d, hour === 21 ? 20 : hour, 4), observedAt: clock,
@@ -151,6 +152,26 @@ test('verified Meituan room-night snapshots reconcile adjacent totals without re
   clock = at(date, 21, 5)
   await pilot.tick()
   assert.equal(pilot.view(date).slots[2].roomNightInterval, null)
+})
+
+test('a verified recovery supplies a missing Beijing cutoff without replacing forecasts or crossing dates', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-nights-recovery-')), 'pilot.json')
+  const slots = [{ hour: 20, forecast: { nextHourRooms: 1.2 }, roomNights: null }, { hour: 21, roomNights: null }]
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: { slots, priceChanges: [], close: { midnight: null, final: null } } } }))
+  const pilot = createHourlyForecastPilot({ path, now: () => new Date(at(date, 21, 30)),
+    readRoomNightEvidence: () => ({
+      20: { period: 'LIVE', businessDate: date, sold: 21, stayed: 17,
+        sourceUpdatedAt: at(date, 20, 6), observedAt: at(date, 20, 7) },
+      21: { period: 'LIVE', businessDate: date, sold: 24, stayed: 17,
+        sourceUpdatedAt: at(date, 21, 18), observedAt: at(date, 21, 19) },
+    }),
+  })
+  const view = pilot.view(date)
+  assert.deepEqual(view.slots[0].roomNights, { sold: 21, stayed: 17, sourceAt: new Date(at(date, 20, 6)).toISOString() })
+  assert.deepEqual(view.slots[0].forecast, slots[0].forecast)
+  assert.equal(view.slots[1].roomNights, null)
+  assert.equal(view.slots[1].roomNightInterval, null)
+  assert.equal(JSON.parse(readFileSync(path, 'utf8')).days[date].slots[0].roomNights, null)
 })
 
 test('the first ready forecast can use verified daily room outcomes without old stored snapshots', async () => {

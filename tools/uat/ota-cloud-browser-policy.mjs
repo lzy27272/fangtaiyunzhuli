@@ -70,13 +70,15 @@ export const validateCloudEnvelope = (body) => {
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
   if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
-  if (forecast) { allowed.add('includeBooking'); allowed.add('includeRoomNights') }
+  const forecastFlags = ['includeBooking', 'includeRoomNights', 'roomNightsOnly']
+  if (forecast) for (const flag of forecastFlags) allowed.add(flag)
   if (Object.keys(body).some(k => !allowed.has(k))) throw new Error('OTA_CLOUD_REQUEST_INVALID')
+  const backgroundForecast = forecast && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID
   if (forecast && (pilot.hotelCode !== '009' || pilot.platformCode !== 'MEITUAN'
-      || ['includeBooking', 'includeRoomNights'].some(key => Object.hasOwn(body, key) && typeof body[key] !== 'boolean'))) {
+      || forecastFlags.some(key => Object.hasOwn(body, key) && typeof body[key] !== 'boolean')
+      || (Object.hasOwn(body, 'roomNightsOnly') && !backgroundForecast))) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
-  const backgroundForecast = forecast && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID
   if (!backgroundForecast && !['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
     throw new Error('OTA_CLOUD_SESSION_REQUIRED')
   }

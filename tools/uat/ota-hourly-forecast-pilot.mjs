@@ -172,7 +172,7 @@ export function formatHourlyForecastMessage(date, slot) {
 
 export function createHourlyForecastPilot({ path, automaticCapture = false, captureRoomNights = false, weatherConfigured = false, wecomEnabled = false,
   roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
-  readRoomCalibration, readRoomActivity = () => null, send, onError = () => {} }) {
+  readRoomCalibration, readRoomActivity = () => null, readRoomNightEvidence = () => null, send, onError = () => {} }) {
   let state
   let running = false
   let lastAttemptAt = 0
@@ -202,7 +202,10 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
     }
     const full = summarizeForecastAccuracy(history)
     const metrics = full.pairedSamples ? full : summarizeForecastAccuracy(history, { methods: ['historical', 'latest'] })
-    const publicSlots = day.slots.map(publicSlot)
+    const evidence = readRoomNightEvidence({ date })
+    const viewedAt = +new Date(now())
+    const publicSlots = day.slots.map(publicSlot).map(slot => ({ ...slot,
+      roomNights: slot.roomNights ?? roomNightsForCutoff(evidence?.[slot.hour], date, slot.hour, viewedAt) }))
     const byHour = new Map(publicSlots.map(slot => [slot.hour, slot]))
     const roomActivity = readRoomActivity({ date })
     const slots = publicSlots.map(slot => ({ ...slot,
@@ -243,6 +246,12 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
     save(date, { ...day, priceChanges: [...day.priceChanges, value].sort((a, b) => a.effectiveAt.localeCompare(b.effectiveAt)) })
     return value
   }
+  const roomNightSample = (result, date, hour, at) => {
+    const roomNights = roomNightsForCutoff(result?.roomNights, date, hour, at)
+    const issue = result?.roomNightsIssue ?? result?.issue
+    return { roomNights,
+      roomNightsIssue: roomNights ? null : reason(new Error(issue), 'MEITUAN_DATA_ROOM_NIGHTS_CUTOFF_UNVERIFIED') }
+  }
   const capture = async (date, hour, at) => {
     const initial = getDay(date)
     const cutoff = midnightFor(date) + HOUR * hour
@@ -257,10 +266,11 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
         }
       }
       if (captureRoomNights && !saved.roomNights && +at <= cutoff + 10 * MINUTE) {
-        const result = await Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: false, includeRoomNights: true }))
-          .catch(() => null)
-        const snapshot = roomNightsForCutoff(result?.roomNights, date, hour, +new Date(now()))
-        if (snapshot) updated = { ...updated, roomNights: snapshot }
+        const result = await Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: false,
+          includeRoomNights: true, roomNightsOnly: true }))
+          .catch(e => ({ issue: reason(e, 'OTA_HOURLY_PLATFORM_UNAVAILABLE') }))
+        const sample = roomNightSample(result, date, hour, +new Date(now()))
+        if (sample.roomNights || sample.roomNightsIssue !== saved.roomNightsIssue) updated = { ...updated, ...sample }
       }
       if (updated !== saved) {
         const day = getDay(date)
@@ -305,7 +315,10 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
     const slot = { hour, issuedAt, current, ...(unverifiedCurrent ? { unverifiedCurrent } : {}), pms,
       weather: stampedWeather, inputStatus, interval: model.interval,
       forecast: model.forecast, variants: model.variants, priceChangesInInterval: model.priceChangesInInterval, nextCheck }
-    if (captureRoomNights) slot.roomNights = existingSlot?.roomNights ?? roomNightsForCutoff(result?.roomNights, date, hour, +issued)
+    if (captureRoomNights) {
+      Object.assign(slot, existingSlot?.roomNights ? { roomNights: existingSlot.roomNights, roomNightsIssue: null }
+        : roomNightSample(result, date, hour, +issued))
+    }
     const latestDay = getDay(date)
     save(date, { ...latestDay, booking, slots: [...latestDay.slots.filter(row => row.hour !== hour), slot].sort((a, b) => a.hour - b.hour) })
     return { slot, pmsSource }

@@ -277,9 +277,9 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
               <th scope="col">曝光→浏览</th><th scope="col">浏览→支付</th>
               {showFullDay ? <>
                 <th scope="col">预计支付</th><th scope="col">支付偏差</th>
-                <th scope="col">预计净售</th><th scope="col">实际净售</th><th scope="col">净售偏差</th><th scope="col">采集状态</th>
+                <th scope="col">预计净售</th><th scope="col">实际净售</th><th scope="col">净售偏差</th><th scope="col">漏斗采集</th>
               </> : null}
-              <th scope="col">销售间夜增量</th><th scope="col">入住间夜增量</th><th scope="col">间夜差额变化</th>
+              <th scope="col">销售间夜增量</th><th scope="col">入住间夜增量</th><th scope="col">间夜差额变化</th><th scope="col">间夜状态</th>
             </tr></thead>
             <tbody>{shownHours.map((hour) => {
               const item = slotsByHour.get(hour)
@@ -288,13 +288,22 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
               const check = hour === 24 ? closingCheck : item?.nextCheck
               const elapsed = now - cutoffAt(view.businessDate, hour)
               const actualPaid = check?.actualPaid ?? interval?.paid
-              let status = '缺少整点记录'
-              if (interval?.status === 'READY') status = '已采集'
-              else if (interval?.status && intervalStates[interval.status]) status = intervalStates[interval.status]
-              else if (hour === 24 && actualPaid != null) status = '支付已核对'
-              else if (elapsed < 0) status = '未到整点'
-              else if (hour === 24) status = '待核对收盘支付'
-              else if (!item && elapsed < 20 * 60_000) status = '等待本轮采集'
+              let funnelStatus = '缺少整点记录'
+              if (interval?.status === 'READY') funnelStatus = '已采集'
+              else if (interval?.status && intervalStates[interval.status]) funnelStatus = intervalStates[interval.status]
+              else if (hour === 24 && actualPaid != null) funnelStatus = '支付已核对'
+              else if (elapsed < 0) funnelStatus = '未到整点'
+              else if (hour === 24) funnelStatus = '待核对收盘支付'
+              else if (!item && elapsed < 20 * 60_000) funnelStatus = '等待本轮采集'
+              const priorRoomNights = slotsByHour.get(hour - 1)?.roomNights
+              let roomNightStatus = '缺少相邻整点快照'
+              if (roomNightInterval) roomNightStatus = '已计算'
+              else if (elapsed < 0) roomNightStatus = '未到整点'
+              else if (hour === 24) roomNightStatus = '缺少收盘间夜快照'
+              else if (item?.roomNights) roomNightStatus = priorRoomNights ? '快照时间待核对' : '缺上一整点快照'
+              else if (item?.roomNightsIssue) roomNightStatus = '本轮间夜未读到'
+              else if (!item && elapsed < 20 * 60_000) roomNightStatus = '等待本轮间夜采集'
+              else if (priorRoomNights) roomNightStatus = '缺本轮间夜快照'
               return <tr key={hour}>
                 <th scope="row">{intervalLabel(hour)}</th>
                 <td>{valueText(interval?.exposure)}</td><td>{valueText(interval?.browse)}</td><td>{valueText(actualPaid)}</td>
@@ -302,9 +311,10 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
                 {showFullDay ? <>
                   <td>{valueText(check?.predictedPaid, '', 2)}</td><td>{signed(check?.errorPaid, '', 2)}</td>
                   <td>{valueText(check?.predictedRooms, '', 2)}</td><td>{valueText(check?.actualRooms)}</td>
-                  <td>{signed(check?.errorRooms, '', 2)}</td><td className="hourly-funnel-status">{status}</td>
+                  <td>{signed(check?.errorRooms, '', 2)}</td><td className="hourly-funnel-status">{funnelStatus}</td>
                 </> : null}
                 <td>{signed(roomNightInterval?.sold)}</td><td>{signed(roomNightInterval?.stayed)}</td><td>{signed(roomNightInterval?.gapChange)}</td>
+                <td className="hourly-funnel-status">{roomNightStatus}</td>
               </tr>
             })}</tbody>
           </table>

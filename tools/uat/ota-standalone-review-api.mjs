@@ -13580,11 +13580,11 @@ const hourlyForecastPilot = createHourlyForecastPilot({
   weatherConfigured: Boolean(forecastWeather),
   roomCalibrationConfigured: Boolean(forecastProofDays()),
   readWeather: forecastWeather,
-  async readMeituan({ includeBooking, includeRoomNights }) {
+  async readMeituan({ includeBooking, includeRoomNights, roomNightsOnly }) {
     if (!forecastHotel()) throw new Error('OTA_HOURLY_SCOPE_UNAVAILABLE')
     return cloudBrowserRequest({ tenantId: HOURLY_FORECAST_TENANT_ID, hotelId: HOURLY_FORECAST_HOTEL_ID,
       platformCode: 'MEITUAN', actorId: CLOUD_FORECAST_ACTOR_ID, action: 'forecast-source',
-      includeBooking, includeRoomNights }, { timeoutMs: 130_000 })
+      includeBooking, includeRoomNights, ...(roomNightsOnly ? { roomNightsOnly: true } : {}) }, { timeoutMs: 130_000 })
   },
   readRoomCalibration({ date, asOf }) {
     const days = forecastProofDays()
@@ -13597,6 +13597,10 @@ const hourlyForecastPilot = createHourlyForecastPilot({
     })
   },
   readRoomActivity: ({ date }) => forecastPlatformProof(date)?.hourly ?? null,
+  readRoomNightEvidence({ date }) {
+    const row = forecastProofDays()?.[date]
+    return row?.businessDate === date ? row.roomNights ?? null : null
+  },
   async readPms({ date, cutoff, mode }) {
     const hotel = forecastHotel()
     if (!hotel?.collectionEnabled) return null

@@ -166,6 +166,9 @@ test('the 009 forecast reader requires a saved binding and respects interactive 
   try {
     assert.throws(() => validateCloudEnvelope(scheduled({ hotelId: CLOUD_PILOTS[0].hotelId })), /REQUEST_INVALID/)
     assert.throws(() => validateCloudEnvelope(scheduled({ includeBooking: 'true' })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(scheduled({ roomNightsOnly: 'true' })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(scheduled({ roomNightsOnly: true, sessionId: actorId })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(scheduled({ roomNightsOnly: true, actorId, sessionId: actorId })), /REQUEST_INVALID/)
     assert.throws(() => validateCloudEnvelope(interactive({ action: 'forecast-source' })), /SESSION_REQUIRED/)
     await assert.rejects(f.manager.execute(scheduled()), /BINDING_REQUIRED/)
     assert.equal(f.opened.length, 0)
@@ -180,6 +183,50 @@ test('the 009 forecast reader requires a saved binding and respects interactive 
     assert.equal(f.opened[1].directory, f.opened[0].directory)
     assert.equal(f.opened[1].context.closed, true)
     assert.equal(reads, 2)
+  } finally { await f.cleanup() }
+})
+
+test('009 room-night retries skip the funnel and report a sanitized failure', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const clock = Date.parse('2026-11-24T14:06:23Z')
+  const clicks = []
+  let unavailable = false
+  const frame = {
+    url: () => 'https://eb.meituan.com/newhb-sub-app/data-center-pc/index.html',
+    getByText: label => ({
+      filter() { return this }, first() { return this }, locator: () => frame,
+      count: async () => 1, waitFor: async () => {},
+      click: async () => {
+        clicks.push(label)
+        if (unavailable) throw new Error('internal browser error')
+      },
+    }),
+  }
+  const response = {
+    url: () => `https://eb.meituan.com/api/v1/ebooking/home/businessData?poiId=${pilot.poiId}&partnerId=${pilot.partnerId}&dateRange=0&dataScope=vpoi&deviceType=1`,
+    request: () => ({ method: () => 'GET', frame: () => frame }),
+    status: () => 200,
+    body: async () => Buffer.from(JSON.stringify({ status: 0, data: { rtDataUpdateTime: '数据更新时间：2026/11/24 22:06',
+      cards: [
+        { id: 'PAY_ROOMNIGHT', title: '销售间夜', value: 27, suffix: '间夜' },
+        { id: 'CONSUME_ROOMNIGHT_SPLIT_EX_7DAYS_REFUND', title: '入住间夜', value: 19, suffix: '间夜' },
+      ],
+    } })),
+  }
+  const f = await fixture({ now: () => clock, launch: async () => ({ context: { close: async () => {} },
+    page: { frames: () => [frame], waitForResponse: async match => match(response) ? response : null } }) })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    const retry = request(pilot, { action: 'forecast-source', actorId: CLOUD_FORECAST_ACTOR_ID, roomNightsOnly: true })
+    assert.deepEqual(await f.manager.execute(retry), { roomNights: {
+      businessDate: '2026-11-24', sourceUpdatedAt: '2026-11-24T14:06:00.000Z', observedAt: '2026-11-24T14:06:23.000Z',
+      period: 'LIVE', sold: 27, stayed: 19,
+    } })
+    assert.deepEqual(clicks, ['首页', '昨日', '今日实时'])
+    unavailable = true
+    assert.deepEqual(await f.manager.execute(retry), { roomNightsIssue: 'OTA_CLOUD_OPERATION_FAILED' })
   } finally { await f.cleanup() }
 })
 

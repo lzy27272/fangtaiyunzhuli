@@ -166,9 +166,17 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
   return pilotResult(datasets, new Date().toISOString())
 }
 
-const collectForecastSource = async ({ page, includeBooking, includeRoomNights, scope, assertScope, now }) => {
+const collectForecastSource = async ({ page, includeBooking, includeRoomNights, roomNightsOnly, scope, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
   await assertScope(true)
+  const roomNightResult = {}
+  if (includeRoomNights) {
+    try { roomNightResult.roomNights = await readMeituanRoomNights({ frame, page, scope, now }) }
+    catch (error) { roomNightResult.roomNightsIssue = cloudError(error) }
+    await assertScope()
+  }
+  if (roomNightsOnly) return roomNightResult
+
   let live = null, issue = null
   try { live = await readMeituanRealtime({ frame, page, scope, now }) }
   catch (error) {
@@ -181,13 +189,8 @@ const collectForecastSource = async ({ page, includeBooking, includeRoomNights, 
     try { booking = await readMeituanBookingHours({ frame, page, scope, now }) }
     catch (error) { bookingIssue = cloudError(error) }
   }
-  let roomNights
-  if (includeRoomNights) {
-    try { roomNights = await readMeituanRoomNights({ frame, page, scope, now }) }
-    catch { /* The two existing forecasts can proceed when the home report is unavailable. */ }
-  }
   await assertScope()
-  return { live, booking, bookingIssue, ...(roomNights ? { roomNights } : {}), ...(issue ? { issue } : {}) }
+  return { live, booking, bookingIssue, ...roomNightResult, ...(issue ? { issue } : {}) }
 }
 
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
@@ -304,8 +307,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             }
           }
           await assertScope(Boolean(temporary))
+          const roomNightsOnly = body.roomNightsOnly === true
           const result = await readForecast({ page, scope: binding, includeBooking: body.includeBooking === true,
-            includeRoomNights: body.includeRoomNights === true,
+            includeRoomNights: roomNightsOnly || body.includeRoomNights === true, roomNightsOnly,
             assertScope, now: () => new Date(now()) })
           await assertScope()
           return result
