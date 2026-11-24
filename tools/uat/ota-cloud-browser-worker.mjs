@@ -7,7 +7,12 @@ import { createCloudBrowserManager } from './ota-cloud-browser.mjs'
 const require = createRequire(import.meta.url)
 if (process.platform !== 'linux' || process.getuid() === 0 || existsSync(CLOUD_SOCKET)) throw new Error('OTA_CLOUD_RUNTIME_UNSAFE')
 const chromium = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright').chromium
-const manager = createCloudBrowserManager({ root: '/var/lib/sifangguan-ota-cloud', chromium })
+const automaticCollection = process.env.OTA_009_CLOUD_AUTO_COLLECTION_ENABLED === 'true'
+const manager = createCloudBrowserManager({ root: '/var/lib/sifangguan-ota-cloud', chromium,
+  automaticCollection })
+const runAutomaticCollection = (options = {}) => void manager.autoTick(options).catch(error => {
+  process.stderr.write(`${JSON.stringify({ event: 'OTA_009_CLOUD_AUTO_COLLECTION_FAILED', code: cloudError(error) })}\n`)
+})
 const server = createServer(async (req, res) => {
   const send = (code, value) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(value)) }
   try {
@@ -27,8 +32,13 @@ const server = createServer(async (req, res) => {
   } catch (e) { if (!res.headersSent) send(400, { code: cloudError(e) }); else res.end() }
 })
 server.requestTimeout = 55_000; server.headersTimeout = 10_000; server.maxConnections = 16
-server.listen(CLOUD_SOCKET, () => { chmodSync(CLOUD_SOCKET, 0o660); process.stdout.write('OTA_CLOUD_READY\n') })
+server.listen(CLOUD_SOCKET, () => { chmodSync(CLOUD_SOCKET, 0o660); process.stdout.write('OTA_CLOUD_READY\n')
+  if (automaticCollection) runAutomaticCollection({ startup: true })
+})
+const automaticTimer = automaticCollection ? setInterval(runAutomaticCollection, 60_000) : null
+automaticTimer?.unref()
 const stop = async () => {
+  if (automaticTimer) clearInterval(automaticTimer)
   server.close(); await manager.closeAll(); server.closeAllConnections()
   if (existsSync(CLOUD_SOCKET)) unlinkSync(CLOUD_SOCKET)
   process.exit(0)

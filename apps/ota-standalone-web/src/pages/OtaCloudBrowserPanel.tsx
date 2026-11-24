@@ -11,23 +11,45 @@ const ERRORS: Record<string, string> = {
   OTA_CLOUD_UNAVAILABLE: '云端采集服务暂未就绪，现有后台业务不受影响。', OTA_CLOUD_SESSION_EXPIRED: '交互窗口已结束，请重新打开；云端登录资料保留。',
   OTA_CLOUD_LOGIN_OR_STORE_REQUIRED: '请先完成官方登录，并选择页面提示的试点门店。', OTA_CLOUD_STORE_CHANGED: '页面门店与已核对门店不同，已停止采集。',
   MEITUAN_DATA_HTTP_403: '美团拒绝读取，不能按零订单处理。请在官方页面核对登录。',
+  OTA_CLOUD_COLLECTION_TIMEOUT: '云端读取超时，请核对官方登录状态，下一轮会继续尝试。',
+  MEITUAN_DATA_FORECAST_UPDATE_STALE: '平台今日实时数据更新过久，本轮未采用。',
+  MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED: '平台今日实时数据的日期或时间未核实，本轮未采用。',
   OTA_CLOUD_INPUT_SEQUENCE: '操作顺序已变化，请关闭控制画面并重新打开。',
+}
+
+function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
+  const attempt = view.lastAutomaticAttempt
+  if (!view.automationEnabled || !attempt) return null
+  const label = (key: 'HISTORICAL' | 'TODAY') => {
+    const source = attempt.sources?.[key]
+    const name = key === 'HISTORICAL' ? '昨日／近7天／近30天卡片' : '今日实时曝光／浏览／支付'
+    if (!source) return null
+    if (source.status === 'CAPTURED_UNVERIFIED') return `${name}已读取，平台日期口径待核`
+    if (source.status === 'SUCCESS') return `${name}已更新`
+    if (source.status === 'NOT_RUN') return `${name}未读取`
+    return `${name}未更新：${ERRORS[source.errorCode ?? ''] ?? source.errorCode ?? '请检查官方登录'}`
+  }
+  const state = attempt.status === 'RUNNING' ? '正在读取'
+    : attempt.status === 'SUCCESS' ? '已更新经核验的试点数据，完整经营数据仍待验收'
+      : attempt.status === 'PARTIAL' ? '本轮有试点数据读取，完整经营数据仍待验收' : '本轮未更新'
+  return <p role="status">最近自动采集：{new Date(attempt.finishedAt ?? attempt.attemptedAt).toLocaleString('zh-CN')} · {state}
+    {attempt.sources ? `；${[label('HISTORICAL'), label('TODAY')].filter(Boolean).join('；')}` : null}</p>
 }
 type Point = { x: number; y: number }
 function DataSummary({ view }: { view: OtaCloudBrowserView }) {
   if (!view.latest) return <p>尚无云端采集结果。完成登录并核对门店后，可执行首次采集。</p>
   return <div className="ota-cloud-results">
-    <p>最近云端采集：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN') : '未完成'} · {view.latest.status === 'COMPLETE' ? '本次采集完成' : '数据尚不完整'}</p>
+    <p>最近一次成功读取：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN') : '未完成'} · {view.latest.status === 'COMPLETE' ? '本次采集完成' : '数据尚不完整'}；各项采集时间见下方。</p>
     {Object.entries(view.latest.datasets).map(([key, raw]) => {
-      const dataset = raw as { status?: string; data?: Record<string, unknown>; cards?: { id: string; label: string; displayValue: string | null; suffix?: string; scale?: string; rank?: { position: number; peers: number } }[] }
-      const label = ({ YESTERDAY: '昨日', LAST_7_DAYS: '近7天', LAST_30_DAYS: '近30天', inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈', ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as Record<string, string>)[key] ?? key
+      const dataset = raw as { status?: string; observedAt?: string; businessDate?: string; sourceUpdatedAt?: string; publicationStatus?: string; data?: Record<string, unknown>; cards?: { id: string; label: string; displayValue: string | null; suffix?: string; scale?: string; rank?: { position: number; peers: number } }[] }
+      const label = ({ TODAY: '今日实时（曝光、浏览、支付）', YESTERDAY: '昨日', LAST_7_DAYS: '近7天', LAST_30_DAYS: '近30天', inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈', ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as Record<string, string>)[key] ?? key
       const data = dataset.data
       const value = (field: string) => typeof data?.[field] === 'number' ? String(data[field]) : '—'
       const detail = key.startsWith('ordersBy') && data ? `有效订单 ${value('effectiveOrders')} 笔；${String(data.startDate)} 至 ${String(data.endDate)}。含已确认订单，不作为实际入住KPI分母。`
         : key === 'reviews' && data ? `累计点评 ${value('total')} 条，综合评分 ${value('rating')}。累计值不是当月好评数量。`
         : key === 'inventory' && Array.isArray(data?.rooms) ? `${data.rooms.length} 个房型；${String(data.startDate)} 至 ${String(data.endDate)}。`
         : key === 'traffic' && data ? `${String(data.startDate)} 至 ${String(data.endDate)}，本店与竞争圈流量已分别保留。` : null
-      return <section key={key}><h5>{label}</h5>{dataset.cards ? <dl>{dataset.cards.map(card => <div key={card.id}>
+      return <section key={key}><h5>{label}</h5>{dataset.observedAt ? <p>采集于 {new Date(dataset.observedAt).toLocaleString('zh-CN')}</p> : null}{key === 'TODAY' && dataset.sourceUpdatedAt ? <p>平台日期 {dataset.businessDate} · 来源更新 {new Date(dataset.sourceUpdatedAt).toLocaleString('zh-CN')}</p> : null}{dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED' ? <p>平台日期口径待核验，仅供试点对照。</p> : null}{dataset.cards ? <dl>{dataset.cards.map(card => <div key={card.id}>
         <dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale}{card.suffix}{card.rank ? ` · 同行 ${card.rank.position}/${card.rank.peers}` : ''}</dd>
       </div>)}</dl> : <><span>{dataset.status === 'COMPLETE' ? '已完成采集' : '待核对完整性'}</span>{detail ? <p>{detail}</p> : null}</>}</section>
     })}
@@ -102,7 +124,8 @@ function CloudStore({ context, initial, canConfigure, onChange }: { context: Hot
   }
   return <section className="ota-cloud-store">
     <div className="ota-cloud-heading"><h4>{view.label}</h4><span role="status">{LABELS[view.status] ?? '等待核对'}</span></div>
-    <p>采集在云端运行，不依赖您的电脑。试点尚未启用自动调度和企业微信预警。</p>
+    <p>采集在云端运行，不依赖您的电脑。{view.automationEnabled ? '美团试点自动采集已启用；登录失效时需要重新登录。' : '本门店尚未启用自动采集。'}企业微信预警尚未启用。</p>
+    <AutomaticAttempt view={view} />
     {canConfigure ? <div className="ota-cloud-actions">
       <button type="button" disabled={busy || view.controlledByOther} onClick={() => void command('open')}>打开云端官方登录</button>
       {opened ? <>
@@ -145,8 +168,10 @@ export function OtaCloudBrowserPanel({ context, canConfigure }: { context: Hotel
   const { tenantId, hotelId } = context
   useEffect(() => {
     const controller = new AbortController()
-    void loadOtaCloudBrowsers({ tenantId, hotelId }, controller.signal).then(setViews).catch(() => {})
-    return () => controller.abort()
+    const refresh = () => { if (!document.hidden) void loadOtaCloudBrowsers({ tenantId, hotelId }, controller.signal).then(setViews).catch(() => {}) }
+    refresh()
+    const timer = window.setInterval(refresh, 60_000)
+    return () => { controller.abort(); window.clearInterval(timer) }
   }, [tenantId, hotelId, revision])
   if (!views.length) return null
   return <section className="ota-cloud-panel" aria-label="云端浏览器采集试点">

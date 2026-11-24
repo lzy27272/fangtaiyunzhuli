@@ -1399,6 +1399,14 @@ export interface OtaCloudBrowserView {
   frame?: string
   binding?: { propertyName: string } | null
   latest?: { status: string; completedAt?: string; datasets: Record<string, unknown> } | null
+  lastAutomaticAttempt?: {
+    slotKey: string
+    attemptedAt: string
+    finishedAt?: string
+    status: 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED'
+    errorCode?: string
+    sources?: Record<'HISTORICAL' | 'TODAY', { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'FAILED'; errorCode?: string; updatedAt?: string }>
+  } | null
   automationEnabled: boolean
   alertsEnabled: boolean
 }

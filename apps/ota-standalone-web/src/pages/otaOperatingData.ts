@@ -2,6 +2,7 @@ import type { OtaSourceView } from '../api/business'
 
 export type OtaOperatingDataState =
   | 'READY'
+  | 'PARTIAL'
   | 'STRUCTURE_ONLY'
   | 'UNRECOGNIZED'
   | 'FAILED'
@@ -43,12 +44,14 @@ const STATE_PRIORITY: Record<OtaOperatingDataState, number> = {
   UNRECOGNIZED: 5,
   NOT_COLLECTED: 4,
   STRUCTURE_ONLY: 3,
+  PARTIAL: 2.5,
   READY: 2,
   DISABLED: 1,
 }
 
 const STATE_VIEW: Record<OtaOperatingDataState, OtaOperatingStateView> = {
   READY: { state: 'READY', label: '数据已形成', tone: 'ok' },
+  PARTIAL: { state: 'PARTIAL', label: '部分数据已形成', tone: 'warning' },
   STRUCTURE_ONLY: {
     state: 'STRUCTURE_ONLY',
     label: '结构待映射',
@@ -150,15 +153,24 @@ export const groupOtaOperatingSources = (
     group.push(source)
     groups.set(source.platformCode, group)
   }
-  return [...groups].map(([platformCode, groupedSources]) => ({
-    platformCode,
-    sources: groupedSources,
-    state: groupedSources
-      .map(otaOperatingDataState)
-      .sort((left, right) => (
-        STATE_PRIORITY[right.state] - STATE_PRIORITY[left.state]
-      ))[0] ?? STATE_VIEW.NOT_COLLECTED,
-  }))
+  return [...groups].map(([platformCode, groupedSources]) => {
+    const states = groupedSources.map(otaOperatingDataState)
+    const active = states.filter((state) => state.state !== 'DISABLED')
+    const hasReady = active.some((state) => state.state === 'READY')
+    const incomplete = active.some((state) => state.state !== 'READY')
+    const failed = active.some((state) => state.state === 'FAILED')
+    return {
+      platformCode,
+      sources: groupedSources,
+      state: hasReady && incomplete
+        ? failed
+          ? { state: 'PARTIAL' as const, label: '部分数据已形成，部分采集异常', tone: 'error' as const }
+          : STATE_VIEW.PARTIAL
+        : states.sort((left, right) => (
+          STATE_PRIORITY[right.state] - STATE_PRIORITY[left.state]
+        ))[0] ?? STATE_VIEW.NOT_COLLECTED,
+    }
+  })
 }
 
 export const otaReviewDashboardSources = (

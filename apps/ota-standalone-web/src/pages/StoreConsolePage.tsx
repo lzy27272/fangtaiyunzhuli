@@ -56,11 +56,13 @@ import {
 import { HistoryPage } from './HistoryPage'
 import { HotSellingRoomConfigPanel } from './HotSellingRoomConfigPanel'
 import { MappingTargetPage } from './MappingTargetPage'
+import { MeituanCloudPilotSummary } from './MeituanCloudPilotSummary'
 import { OtaOperatingDataPanel } from './OtaOperatingDataPanel'
 import {
   groupOtaOperatingSources,
   latestSuccessfulCollectionAt,
   otaOperatingDataState,
+  type OtaOperatingStateView,
 } from './otaOperatingData'
 import {
   ReportSourceConfigPage,
@@ -121,15 +123,17 @@ const sourceDisplayName = (platform: string) => ({
 const configuredOtaSources = (sources: OtaSourceView[]) =>
   groupOtaOperatingSources(sources).flatMap((group) => {
     const representative = group.sources.find((source) =>
-      otaOperatingDataState(source).state === group.state.state)
-    return representative ? [representative] : []
+      otaOperatingDataState(source).state === (group.state.tone === 'error' ? 'FAILED' : group.state.state))
+      ?? group.sources.find((source) => source.enabled && otaOperatingDataState(source).state !== 'READY')
+      ?? group.sources[0]
+    return representative ? [{ ...representative, platformState: group.state }] : []
   })
 
 const storeMonogram = (hotelName: string) => hotelName.trim().match(/[\u3400-\u9fffA-Za-z0-9]/)?.[0] ?? '店'
 
-function otaState(source: OtaSourceView | undefined): { tone: Tone; label: string } {
+function otaState(source: (OtaSourceView & { platformState?: OtaOperatingStateView }) | undefined): { tone: Tone; label: string } {
   if (!source) return { tone: 'muted', label: '未配置' }
-  const state = otaOperatingDataState(source)
+  const state = source.platformState ?? otaOperatingDataState(source)
   return { tone: state.tone, label: state.label }
 }
 
@@ -877,6 +881,8 @@ export function StoreDetailPage({
             ))}
             {!Object.keys(data.monitor?.metrics ?? {}).length ? <EmptyState title="暂无可预览数据" detail="完成 PMS 登录并执行一次采集后显示。" /> : null}
           </div>}
+
+          {hotel.hotelCode === '009' ? <MeituanCloudPilotSummary key={contextKey} context={context} /> : null}
 
           <OtaOperatingDataPanel
             canConfigure={canConfigure}

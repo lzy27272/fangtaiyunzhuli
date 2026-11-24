@@ -100,6 +100,164 @@ test('the 009 forecast reader requires a saved binding and respects interactive 
   } finally { await f.cleanup() }
 })
 
+test('009 automatic collection uses a saved scoped profile, reports TODAY separately, and preserves good data on failure', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  let clock = Date.parse('2026-11-24T02:26:00.000Z') // Beijing 10:26
+  let failForecast = false, failHistorical = false
+  let historicalReads = 0
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    collect: async ({ binding, assertScope }) => {
+      await assertScope()
+      if (failHistorical) throw new Error('MEITUAN_DATA_HTTP_403')
+      historicalReads++
+      return { status: 'PARTIAL', completedAt: new Date(clock).toISOString(), readyForAlerts: false,
+        missing: ['STAYED_ORDERS', 'COMPLETE_PERIOD_REVIEWS', 'COMPARABLE_COMPETITOR_PRICES'],
+        datasets: { ...Object.fromEntries(['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS'].map(period => [period,
+          { provider: 'MEITUAN', period, observedAt: new Date(clock).toISOString(),
+            publicationStatus: 'SOURCE_DATE_CONFIRMATION_REQUIRED', readyForAlerts: false,
+            scope: { poiId: binding.poiId, partnerId: binding.partnerId },
+            cards: [{ id: 'sample', label: '已读平台卡片', displayValue: String(historicalReads) }] }])),
+          inventory: { provider: 'MEITUAN', observedAt: new Date(clock).toISOString(), status: 'MANUAL_ONLY' } } }
+    },
+    readForecast: async ({ assertScope }) => {
+      await assertScope()
+      if (failForecast) throw new Error('MEITUAN_DATA_HTTP_403')
+      return { live: { period: 'LIVE', businessDate: new Date(clock + 8 * 60 * 60_000).toISOString().slice(0, 10),
+        observedAt: new Date(clock).toISOString(), sourceUpdatedAt: new Date(clock - 60_000).toISOString(),
+        exposure: 3191, browse: 334, paid: 22 } }
+    } })
+  try {
+    assert.equal(await f.manager.autoTick(), false) // no verified store binding
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), false) // the administrator owns this profile
+    await f.manager.execute(request(pilot, { action: 'collect', sessionId: opened.sessionId }))
+    let manual
+    for (let attempt = 0; attempt < 20; attempt++) {
+      manual = await f.manager.execute(request(pilot))
+      if (manual.latest?.datasets?.inventory) break
+      await delay(10)
+    }
+    assert.equal(manual.latest?.datasets?.inventory.status, 'MANUAL_ONLY')
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), true)
+    const result = await f.manager.execute(request(pilot))
+    assert.equal(result.automationEnabled, true)
+    assert.equal(result.latest.status, 'PARTIAL')
+    assert.equal(result.latest.datasets.TODAY.publicationStatus, 'VERIFIED_LIVE')
+    assert.equal(result.latest.datasets.TODAY.businessDate, '2026-11-24')
+    assert.deepEqual(result.latest.datasets.TODAY.cards.map(card => card.value), [3191, 334, 22])
+    assert.equal(result.latest.readyForAlerts, false)
+    assert.deepEqual(result.latest.datasets.inventory, manual.latest.datasets.inventory)
+    assert.equal(result.lastAutomaticAttempt.status, 'PARTIAL')
+    assert.equal(result.lastAutomaticAttempt.sources.HISTORICAL.status, 'CAPTURED_UNVERIFIED')
+    assert.equal(result.lastAutomaticAttempt.sources.TODAY.status, 'SUCCESS')
+    assert.equal(f.opened.length, 2)
+    assert.equal(f.opened[1].directory, f.opened[0].directory)
+    assert.equal(f.opened[1].context.closed, true)
+    assert.equal(await f.manager.autoTick(), false) // same two-hour slot is idempotent
+    clock += 2 * 60 * 60_000
+    failForecast = true
+    assert.equal(await f.manager.autoTick(), true)
+    const failed = await f.manager.execute(request(pilot))
+    assert.equal(failed.lastAutomaticAttempt.status, 'PARTIAL')
+    assert.equal(failed.lastAutomaticAttempt.errorCode, 'MEITUAN_DATA_HTTP_403')
+    assert.equal(failed.lastAutomaticAttempt.sources.HISTORICAL.status, 'CAPTURED_UNVERIFIED')
+    assert.equal(failed.lastAutomaticAttempt.sources.TODAY.status, 'FAILED')
+    assert.equal(failed.latest.datasets.YESTERDAY.cards[0].displayValue, '3')
+    assert.deepEqual(failed.latest.datasets.TODAY, result.latest.datasets.TODAY)
+    clock = Date.parse('2026-11-25T02:26:00.000Z')
+    failHistorical = true; failForecast = false
+    assert.equal(await f.manager.autoTick(), true)
+    const todayOnly = await f.manager.execute(request(pilot))
+    assert.equal(todayOnly.lastAutomaticAttempt.status, 'PARTIAL')
+    assert.equal(todayOnly.lastAutomaticAttempt.sources.HISTORICAL.status, 'FAILED')
+    assert.equal(todayOnly.lastAutomaticAttempt.sources.TODAY.status, 'SUCCESS')
+    assert.deepEqual(Object.keys(todayOnly.latest.datasets), ['inventory', 'TODAY']) // manual data remains, prior-day rolling windows do not
+    clock = Date.parse('2026-11-26T02:26:00.000Z')
+    failForecast = true
+    assert.equal(await f.manager.autoTick(), false)
+    const neither = await f.manager.execute(request(pilot))
+    assert.equal(neither.lastAutomaticAttempt.status, 'FAILED')
+    assert.deepEqual(Object.keys(neither.latest.datasets), ['inventory']) // a prior day's live value is never relabelled as today
+    assert.equal(neither.latest.completedAt, todayOnly.latest.completedAt) // failure is not a fresh collection
+    const stored = await readFile(join(f.root, 'snapshots', `${cloudProfileId(pilot)}.json`), 'utf8')
+    assert.doesNotMatch(stored, /password|cookies|guestName|sessionId|actorId/)
+  } finally { await f.cleanup() }
+})
+
+test('009 startup catch-up runs after 09:15, and a failed slot stays attempted across worker restarts', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  let clock = Date.parse('2026-11-24T00:25:00.000Z') // Beijing 08:25
+  let reads = 0
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    collect: async () => { reads++; throw new Error('MEITUAN_DATA_HTTP_403') } })
+  let restarted
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), false) // yesterday's provider cards are not published yet
+    clock = Date.parse('2026-11-24T01:14:00.000Z') // Beijing 09:14
+    assert.equal(await f.manager.autoTick({ startup: true }), false)
+    assert.equal(reads, 0)
+    clock += 60_000 // Beijing 09:15; catch up the 08:00–09:59 slot
+    assert.equal(await f.manager.autoTick({ startup: true }), false)
+    assert.equal(reads, 1)
+    const attempted = await f.manager.execute(request(pilot))
+    assert.equal(attempted.latest.completedAt, null)
+    assert.deepEqual({ slotKey: attempted.lastAutomaticAttempt.slotKey,
+      status: attempted.lastAutomaticAttempt.status,
+      errorCode: attempted.lastAutomaticAttempt.errorCode },
+    { slotKey: '2026-11-24T08', status: 'FAILED', errorCode: 'MEITUAN_DATA_HTTP_403' })
+    assert.equal(await f.manager.autoTick({ startup: true }), false)
+    clock = Date.parse('2026-11-24T04:20:00.000Z') // Beijing 12:20, before the regular :25 window
+    assert.equal(await f.manager.autoTick(), false)
+    assert.equal(await f.manager.autoTick({ startup: true }), false)
+    assert.equal(reads, 2)
+    clock += 6 * 60_000 // the regular 12:25 slot must not retry the failed catch-up
+    assert.equal(await f.manager.autoTick(), false)
+    assert.equal(reads, 2)
+    restarted = createCloudBrowserManager({ root: f.root, automaticCollection: true, now: () => clock,
+      launch: async () => { throw new Error('REPEATED_SLOT_LAUNCH') } })
+    assert.equal(await restarted.autoTick({ startup: true }), false)
+    assert.equal(reads, 2)
+  } finally {
+    await restarted?.closeAll()
+    await f.cleanup()
+  }
+})
+
+test('009 automatic collection releases its profile after a bounded read timeout', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const clock = Date.parse('2026-11-24T02:26:00.000Z')
+  let todayRead = false
+  const f = await fixture({ automaticCollection: true, automaticTimeoutMs: 40, now: () => clock,
+    readForecast: async ({ assertScope }) => {
+      await assertScope()
+      todayRead = true
+      return { live: { period: 'LIVE', businessDate: '2026-11-24',
+        observedAt: new Date(clock).toISOString(), sourceUpdatedAt: new Date(clock - 60_000).toISOString(),
+        exposure: 12, browse: 8, paid: 2 } }
+    },
+    collect: async () => { assert.equal(todayRead, true); return new Promise(() => {}) } })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), true)
+    const view = await f.manager.execute(request(pilot))
+    assert.equal(view.busy, false)
+    assert.equal(view.lastAutomaticAttempt.status, 'PARTIAL')
+    assert.equal(view.lastAutomaticAttempt.errorCode, 'OTA_CLOUD_COLLECTION_TIMEOUT')
+    assert.equal(view.lastAutomaticAttempt.sources.HISTORICAL.errorCode, 'OTA_CLOUD_COLLECTION_TIMEOUT')
+    assert.equal(view.lastAutomaticAttempt.sources.TODAY.status, 'SUCCESS')
+    assert.deepEqual(Object.keys(view.latest.datasets), ['TODAY'])
+    assert.deepEqual(view.latest.datasets.TODAY.cards.map(card => card.value), [12, 8, 2])
+    assert.equal(f.opened.at(-1).context.closed, true)
+  } finally { await f.cleanup() }
+})
+
 test('the 009 background reader waits for a newly restored workbench and refuses a mismatched store', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
   const interactive = extras => request(pilot, extras)

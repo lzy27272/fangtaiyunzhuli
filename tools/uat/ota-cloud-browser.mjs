@@ -17,6 +17,48 @@ const privateDirectory = path => {
   }
 }
 const compactName = s => String(s ?? '').replace(/\s+/g, '').replace(/[()]/g, c => c === '(' ? '（' : '）')
+const SHANGHAI_OFFSET = 8 * 60 * 60_000
+const shanghaiDay = ms => new Date(ms + SHANGHAI_OFFSET).toISOString().slice(0, 10)
+const automaticSlot = (ms, { startup = false } = {}) => {
+  const local = new Date(ms + SHANGHAI_OFFSET)
+  const hour = local.getUTCHours(), minute = local.getUTCMinutes()
+  if (hour < 9 || (hour === 9 && minute < 15)) return null
+  const slotHour = Math.floor(hour / 2) * 2
+  if (startup && (hour > 9 || (hour === 9 && minute >= 15))) {
+    return `${local.toISOString().slice(0, 10)}T${String(slotHour).padStart(2, '0')}`
+  }
+  // The optional hourly forecast reads at :04–:19; use a separate window.
+  return hour % 2 === 0 && minute >= 25 && minute < 30
+    ? `${local.toISOString().slice(0, 10)}T${String(slotHour).padStart(2, '0')}` : null
+}
+const matchesMeituanPilot = (identity, pilot) => identity?.state === 'READY'
+  && identity.poiId === pilot.poiId && identity.partnerId === pilot.partnerId
+  && identity.propertyName === pilot.propertyName
+const projectAutomaticToday = (live, ms) => {
+  const observed = Date.parse(live?.observedAt), updated = Date.parse(live?.sourceUpdatedAt)
+  if (live?.period !== 'LIVE' || live.businessDate !== shanghaiDay(ms)
+    || !Number.isFinite(observed) || !Number.isFinite(updated)
+    || observed > ms + 60_000 || ms - observed > 70 * 60_000
+    || updated > observed || observed - updated > 70 * 60_000
+    || ![live.exposure, live.browse, live.paid].every(value => Number.isSafeInteger(value) && value >= 0)) {
+    throw new Error('MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED')
+  }
+  return { provider: 'MEITUAN', period: 'TODAY', businessDate: live.businessDate,
+    observedAt: live.observedAt, sourceUpdatedAt: live.sourceUpdatedAt,
+    publicationStatus: 'VERIFIED_LIVE', readyForAlerts: false,
+    cards: [
+      { id: 'EXPOSURE_UV', label: '曝光人数', value: live.exposure, displayValue: String(live.exposure), suffix: '人' },
+      { id: 'BROWSE_UV', label: '浏览人数', value: live.browse, displayValue: String(live.browse), suffix: '人' },
+      { id: 'PAID_ORDER_COUNT', label: '支付订单数', value: live.paid, displayValue: String(live.paid), suffix: '单' },
+    ] }
+}
+const AUTOMATIC_PERIODS = new Set(['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS', 'TODAY'])
+const automaticDatasetsForDay = (latest, day) => Object.fromEntries(
+  Object.entries(latest?.datasets ?? {}).filter(([period, dataset]) =>
+    !AUTOMATIC_PERIODS.has(period) || (Number.isFinite(Date.parse(dataset?.observedAt))
+      && shanghaiDay(Date.parse(dataset.observedAt)) === day
+      && (period !== 'TODAY' || dataset.businessDate === day))),
+)
 export const cloudBrowserEnvironment = (environment = process.env) => Object.fromEntries(
   ['PATH', 'HOME', 'DISPLAY', 'XAUTHORITY', 'TMPDIR', 'LANG', 'XDG_CONFIG_HOME', 'XDG_CACHE_HOME']
     .filter(key => environment[key]).map(key => [key, environment[key]]),
@@ -132,7 +174,8 @@ const collectForecastSource = async ({ page, includeBooking, scope, assertScope,
 
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
   launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData, readForecast = collectForecastSource,
-  leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000 } = {}) => {
+  leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
+  automaticCollection = false, automaticTimeoutMs = 5 * 60_000 } = {}) => {
   privateDirectory(root)
   const profiles = join(root, 'profiles'); privateDirectory(profiles)
   const states = join(root, 'snapshots'); privateDirectory(states)
@@ -173,8 +216,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       viewport: CLOUD_VIEWPORT, busy: Boolean(session?.collecting || (!session && locks.has(key))),
       lastErrorCode: session?.error ?? null, progress: session?.progress ?? null,
       binding: saved?.binding ?? null, latest: saved?.latest ?? null,
+      lastAutomaticAttempt: saved?.lastAutomaticAttempt ?? null,
       blockedOrigins: owned ? [...session.blocked].slice(0, 24) : [],
-      automationEnabled: false, alertsEnabled: false, acceptance: 'CLOUD_PILOT_NOT_PRODUCTION_ACCEPTED' }
+      automationEnabled: automaticCollection && pilot.hotelCode === '009' && pilot.platformCode === 'MEITUAN',
+      alertsEnabled: false, acceptance: 'CLOUD_PILOT_NOT_PRODUCTION_ACCEPTED' }
   }
   const execute = async raw => {
     const body = validateCloudEnvelope(raw), pilot = cloudPilotFor(body), key = cloudProfileId(pilot)
@@ -186,8 +231,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       let session = sessions.get(key)
       if (body.action === 'forecast-source') {
         const binding = snapshots.get(key)?.binding
-        const matches = candidate => candidate?.state === 'READY' && candidate.poiId === pilot.poiId
-          && candidate.partnerId === pilot.partnerId && candidate.propertyName === pilot.propertyName
+        const matches = candidate => matchesMeituanPilot(candidate, pilot)
         if (!matches(binding)) throw new Error('OTA_CLOUD_FORECAST_BINDING_REQUIRED')
         let temporary
         try {
@@ -280,7 +324,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       if (identity.state !== 'READY') { session.error = 'OTA_CLOUD_LOGIN_OR_STORE_REQUIRED'; return view(pilot, body.actorId) }
       const previous = snapshots.get(key)
       if (previous?.binding?.hotelId && identity.hotelId !== previous.binding.hotelId) throw new Error('OTA_CLOUD_STORE_CHANGED')
-      save(key, { binding: identity, latest: previous?.latest ?? null })
+      save(key, { ...previous, binding: identity, latest: previous?.latest ?? null })
       session.error = null
       if (body.action === 'inspect') return view(pilot, body.actorId)
       if (body.action === 'collect') {
@@ -295,7 +339,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           profileId: key, assertScope, progress: value => { session.progress = value } }))
           .then(async latest => {
             await assertScope()
-            save(key, { binding: identity, latest })
+            save(key, { ...snapshots.get(key), binding: identity, latest })
             session.status = latest.status === 'COMPLETE' ? 'READY' : 'PARTIAL'
           }).catch(e => { session.error = cloudError(e); session.status = 'COLLECTION_FAILED' })
           .finally(() => { clearTimeout(timeout); session.collecting = false })
@@ -307,7 +351,131 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       throw new Error(cloudError(e))
     } finally { locks.delete(key) }
   }
-  return { execute, async closeAll() {
+  const autoTick = async ({ startup = false } = {}) => {
+    if (!automaticCollection || closing) return false
+    const slotKey = automaticSlot(now(), { startup })
+    if (!slotKey) return false
+    const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '009' && row.platformCode === 'MEITUAN')
+    if (!pilot) return false
+    const key = cloudProfileId(pilot), saved = snapshots.get(key)
+    if (!matchesMeituanPilot(saved?.binding, pilot) || sessions.has(key) || locks.has(key)
+      || (saved.lastAutomaticAttempt?.slotKey === slotKey
+        && saved.lastAutomaticAttempt.status !== 'RUNNING')) return false
+    locks.add(key)
+    const attemptedAt = new Date(now()).toISOString()
+    const sources = { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' } }
+    const day = shanghaiDay(now())
+    let temporary, timeout, expired = false, activeSource = null
+    const assertActive = () => { if (closing || expired) throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
+    const saveLatest = updates => {
+      assertActive()
+      const current = snapshots.get(key)
+      const datasets = { ...automaticDatasetsForDay(current?.latest, day), ...updates }
+      save(key, { ...current, binding: saved.binding,
+        latest: { status: 'PARTIAL', completedAt: Object.keys(updates).length
+          ? new Date(now()).toISOString() : current?.latest?.completedAt ?? null, datasets,
+          missing: ['STAYED_ORDERS', 'COMPLETE_PERIOD_REVIEWS', 'COMPARABLE_COMPETITOR_PRICES'], readyForAlerts: false },
+        lastAutomaticAttempt: { slotKey, attemptedAt, status: 'RUNNING', sources } })
+    }
+    const closeTemporary = async () => {
+      if (!temporary) return
+      const controller = new AbortController()
+      try {
+        await Promise.race([temporary.context.close().catch(() => {}),
+          delay(3000, undefined, { signal: controller.signal }).catch(() => {})])
+      } finally { controller.abort(); background.delete(temporary.context) }
+    }
+    try {
+      saveLatest({}) // remove prior-day rolling windows before reporting this attempt
+      const work = async () => {
+        temporary = await launch({ chromium, directory: join(profiles, key), pilot, onBlocked: () => {} })
+        if (expired) { void temporary.context.close().catch(() => {}); throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
+        background.add(temporary.context)
+        const assertScope = async () => {
+          assertActive()
+          const current = await inspect(temporary.page, pilot)
+          assertActive()
+          if (!matchesMeituanPilot(current, pilot)) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+        }
+        // The merchant iframe can appear shortly after the initial HTML loads.
+        let verified = false
+        for (let attempt = 0; attempt < 40; attempt++) {
+          assertActive()
+          if (matchesMeituanPilot(await inspect(temporary.page, pilot), pilot)) { verified = true; break }
+          await delay(500)
+        }
+        if (!verified) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+        activeSource = 'TODAY'
+        try {
+          const forecast = await readForecast({ page: temporary.page, scope: saved.binding, includeBooking: false,
+            assertScope, now: () => new Date(now()) })
+          await assertScope()
+          const today = projectAutomaticToday(forecast?.live, now())
+          sources.TODAY = { status: 'SUCCESS', updatedAt: new Date(now()).toISOString() }
+          saveLatest({ TODAY: today })
+        } catch (error) {
+          if (expired) throw error
+          sources.TODAY = { status: 'FAILED', errorCode: cloudError(error) }
+        }
+        assertActive()
+        activeSource = 'HISTORICAL'
+        try {
+          const historical = await collect({ page: temporary.page, pilot, binding: saved.binding,
+            profileId: key, assertScope, progress: () => {} })
+          await assertScope()
+          assertActive()
+          if (historical?.status !== 'PARTIAL' || !['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS'].every(period => {
+            const dataset = historical.datasets?.[period]
+            return dataset?.provider === 'MEITUAN' && dataset.period === period
+              && dataset.scope?.poiId === pilot.poiId && dataset.scope?.partnerId === pilot.partnerId
+              && dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED'
+              && dataset.readyForAlerts === false
+              && Array.isArray(dataset.cards) && dataset.cards.length > 0
+              && Number.isFinite(Date.parse(dataset.observedAt))
+              && shanghaiDay(Date.parse(dataset.observedAt)) === day
+          })) throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
+          sources.HISTORICAL = { status: 'CAPTURED_UNVERIFIED', updatedAt: new Date(now()).toISOString() }
+          saveLatest(Object.fromEntries(['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']
+            .map(period => [period, historical.datasets[period]])))
+        } catch (error) {
+          if (expired) throw error
+          sources.HISTORICAL = { status: 'FAILED', errorCode: cloudError(error) }
+        }
+        activeSource = null
+      }
+      const deadline = new Promise((_, reject) => {
+        timeout = setTimeout(() => {
+          expired = true
+          void temporary?.context.close().catch(() => {})
+          reject(new Error('OTA_CLOUD_COLLECTION_TIMEOUT'))
+        }, automaticTimeoutMs)
+      })
+      await Promise.race([work(), deadline])
+      const updates = Object.values(sources).filter(source =>
+        source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED').length
+      const status = updates ? 'PARTIAL' : 'FAILED'
+      const errorCode = Object.values(sources).find(source => source.errorCode)?.errorCode
+      save(key, { ...snapshots.get(key), lastAutomaticAttempt: { slotKey, attemptedAt,
+        finishedAt: new Date(now()).toISOString(), status, ...(errorCode ? { errorCode } : {}), sources } })
+      return updates > 0
+    } catch (error) {
+      if (activeSource && sources[activeSource].status === 'NOT_RUN') {
+        sources[activeSource] = { status: 'FAILED', errorCode: cloudError(error) }
+      }
+      const errorCode = cloudError(error)
+      const updates = Object.values(sources).filter(source =>
+        source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED').length
+      const current = snapshots.get(key)
+      save(key, { ...current, lastAutomaticAttempt: { slotKey, attemptedAt,
+        finishedAt: new Date(now()).toISOString(), status: updates ? 'PARTIAL' : 'FAILED', errorCode, sources } })
+      return updates > 0
+    } finally {
+      clearTimeout(timeout)
+      await closeTemporary()
+      locks.delete(key)
+    }
+  }
+  return { execute, autoTick, async closeAll() {
     closing = true
     await Promise.all([...sessions.keys()].map(close).concat([...background].map(context => context.close().catch(() => {}))))
   } }

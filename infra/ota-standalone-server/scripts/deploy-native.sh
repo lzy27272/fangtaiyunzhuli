@@ -34,6 +34,7 @@ zhuzhe_path_was_enabled=false
 zhuzhe_path_was_active=false
 zhuzhe_timer_quiesced=false
 zhuzhe_installer_touched=false
+cloud_worker_configured=false
 
 protected_paths=(
   /etc/sifangguan-ota/runtime.env
@@ -185,6 +186,9 @@ fi
 if [[ ${previous_commit} == "${commit}" ]] \
   && systemctl is-active --quiet sifangguan-ota-api.service \
   && systemctl is-active --quiet sifangguan-ota-web.service \
+  && { [[ ! -f /etc/systemd/system/sifangguan-ota-cloud.service ]] \
+    || { systemctl is-active --quiet sifangguan-ota-cloud.service \
+      && [[ -S /run/sifangguan-ota-cloud/browser.sock ]]; }; } \
   && curl --fail --silent --connect-timeout 1 --max-time 2 \
     http://127.0.0.1:8091/health >/dev/null \
   && curl --fail --silent --connect-timeout 1 --max-time 2 \
@@ -233,6 +237,10 @@ else
     configure_public=true
     requires_web_restart=true
   fi
+fi
+if [[ ${requires_api_quiesce} == true \
+  && -f /etc/systemd/system/sifangguan-ota-cloud.service ]]; then
+  cloud_worker_configured=true
 fi
 
 ensure_pseudonym_secret_key() {
@@ -397,12 +405,24 @@ wait_for_health() {
         http://127.0.0.1:8091/health >/dev/null \
       && curl --fail --silent \
         --connect-timeout 1 --max-time 2 \
-        http://127.0.0.1:5180/ >/dev/null; then
+        http://127.0.0.1:5180/ >/dev/null \
+      && { [[ ${cloud_worker_configured} != true ]] \
+        || { systemctl is-active --quiet sifangguan-ota-cloud.service \
+          && [[ -S /run/sifangguan-ota-cloud/browser.sock ]]; }; }; then
       return 0
     fi
     sleep 0.25
   done
   return 1
+}
+
+restart_cloud_worker() {
+  local target_release=$1
+  install -m 0644 \
+    "${target_release}/infra/ota-standalone-server/systemd/sifangguan-ota-cloud.service" \
+    /etc/systemd/system/sifangguan-ota-cloud.service
+  systemctl daemon-reload
+  systemctl restart sifangguan-ota-cloud.service
 }
 
 release_owned_scheduler_pause() {
@@ -519,6 +539,12 @@ rollback_release() {
   fi
   if [[ ${requires_web_restart} == true ]]; then
     if ! systemctl restart sifangguan-ota-web.service; then
+      rollback_failed=1
+    fi
+  fi
+  if [[ ${cloud_worker_configured} == true \
+    && -n ${previous_release} && -d ${previous_release} ]]; then
+    if ! restart_cloud_worker "${previous_release}"; then
       rollback_failed=1
     fi
   fi
@@ -706,6 +732,9 @@ fi
 if [[ ${requires_web_restart} == true ]]; then
   systemctl restart sifangguan-ota-web.service
 fi
+if [[ ${cloud_worker_configured} == true ]]; then
+  restart_cloud_worker "${release_dir}"
+fi
 
 if ! wait_for_health; then
   echo "DEPLOYMENT_HEALTH_CHECK_FAILED" >&2
@@ -785,6 +814,9 @@ fi
 
 systemctl is-active sifangguan-ota-api.service
 systemctl is-active sifangguan-ota-web.service
+if [[ ${cloud_worker_configured} == true ]]; then
+  systemctl is-active sifangguan-ota-cloud.service
+fi
 if ! wait_for_health; then
   echo "POST_CONFIGURATION_HEALTH_CHECK_FAILED" >&2
   false

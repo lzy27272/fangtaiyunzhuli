@@ -10,6 +10,7 @@ Group=sifangguan-ota-cloud
 WorkingDirectory=/opt/sifangguan-ota/current
 Environment=LANG=zh_CN.UTF-8
 Environment=OTA_CLOUD_CHROME_PATH=/usr/bin/google-chrome
+Environment=OTA_009_CLOUD_AUTO_COLLECTION_ENABLED=true
 ExecStart=/usr/bin/xvfb-run -a -s "-screen 0 1280x800x24 -nolisten tcp" /opt/sifangguan-ota/runtime/node/bin/node /opt/sifangguan-ota/current/tools/uat/ota-cloud-browser-worker.mjs
 Restart=on-failure
 RestartSec=10

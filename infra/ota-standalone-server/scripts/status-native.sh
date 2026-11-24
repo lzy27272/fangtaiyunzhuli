@@ -12,6 +12,10 @@ release_tag="$(basename "${release_dir}")"
 
 systemctl is-active sifangguan-ota-api.service
 systemctl is-active sifangguan-ota-web.service
+if [[ -f /etc/systemd/system/sifangguan-ota-cloud.service ]]; then
+  systemctl is-active sifangguan-ota-cloud.service
+  test -S /run/sifangguan-ota-cloud/browser.sock
+fi
 curl --fail --silent --show-error http://127.0.0.1:8091/health
 printf '\n'
 curl --fail --silent --show-error \

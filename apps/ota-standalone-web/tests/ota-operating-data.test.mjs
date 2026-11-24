@@ -127,6 +127,28 @@ test('same-platform sources remain present and platform state reflects the worst
   assert.equal(groups[0].state.state, 'FAILED')
 })
 
+test('mixed Meituan sources show partial data without hiding source failures', () => {
+  const ranking = source({ sourceId: 'ranking', platformCode: 'MEITUAN', displayName: '美团实时排名' })
+  const reviews = source({
+    sourceId: 'reviews', platformCode: 'MEITUAN', displayName: '美团评价数据',
+    lastSummary: { ...source().lastSummary, reviewMetrics: { provider: 'MEITUAN' } },
+  })
+  const group = groupOtaOperatingSources([ranking, reviews])[0]
+  assert.deepEqual(group.state, { state: 'PARTIAL', label: '部分数据已形成', tone: 'warning' })
+  assert.equal(otaOperatingDataState(ranking).state, 'UNRECOGNIZED')
+  assert.equal(otaOperatingDataState(reviews).state, 'READY')
+
+  const failed = source({
+    sourceId: 'orders', platformCode: 'MEITUAN', displayName: '美团订单数据',
+    lastRefreshStatus: 'FAILED', lastErrorCode: 'OTA_HTTP_403', lastSummary: null,
+  })
+  const withFailure = groupOtaOperatingSources([ranking, reviews, failed])[0]
+  assert.deepEqual(withFailure.state, {
+    state: 'PARTIAL', label: '部分数据已形成，部分采集异常', tone: 'error',
+  })
+  assert.equal(otaOperatingDataState(failed).state, 'FAILED')
+})
+
 test('review dashboard excludes disabled, failed, and unrecognized sources', () => {
   const readyReview = source({
     sourceId: 'ready-review',

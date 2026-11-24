@@ -177,6 +177,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .metric-table > div { display: grid; gap: .35rem; min-height: 110px; align-content: center; padding: 1rem 1.15rem; border-right: 1px solid var(--console-line); border-bottom: 1px solid var(--console-line); }
 .metric-table > div:nth-child(4n) { border-right: 0; }.metric-table > div:nth-last-child(-n+4) { border-bottom: 0; }
 .metric-table span { color: var(--console-muted); font-size: .68rem; text-transform: capitalize; }.metric-table strong { font-size: 1.2rem; }.metric-table small { color: #8b9691; font-size: .63rem; }
+.meituan-cloud-pilot { margin-top: 16px; border-color: #e6ce91; background: #fffdf7; }
+.meituan-cloud-pilot .section-heading { margin-bottom: 8px; }
+.meituan-cloud-pilot-section { padding: 12px 0; border-top: 1px solid #e9e0c9; }
+.meituan-cloud-pilot-section h3 { margin: 0 0 6px; font-size: .88rem; }
+.meituan-cloud-pilot-section p { margin: 5px 0; color: var(--console-muted); font-size: .73rem; line-height: 1.5; }
+.meituan-cloud-pilot-section p[role="status"] { color: #966a12; font-weight: 700; }
+.meituan-cloud-pilot-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 8px; margin: 10px 0 0; }
+.meituan-cloud-pilot-metrics > div { padding: 10px 12px; border: 1px solid #eee4cd; border-radius: 6px; background: #fff; }
+.meituan-cloud-pilot-metrics dt { color: var(--console-muted); font-size: .69rem; }
+.meituan-cloud-pilot-metrics dd { margin: 5px 0 0; font-size: .95rem; font-weight: 700; }
 .zhuzhe-overview-data { display: grid; gap: 16px; margin-bottom: 16px; }
 .zhuzhe-overview-data > p { margin: 0; color: var(--console-muted); font-size: .75rem; }
 .zhuzhe-overview-data summary { cursor: pointer; font-weight: 700; margin-bottom: .5rem; }
