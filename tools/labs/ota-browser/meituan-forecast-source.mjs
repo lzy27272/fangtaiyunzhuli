@@ -116,6 +116,8 @@ export const projectMeituanLiveFunnel = (root, observedAt) => {
 
 export const readMeituanRealtime = async ({ frame, page, scope, now = () => new Date() }) => {
   verifyFrame(frame)
+  await text(frame, '流量分析').first().waitFor({ timeout: 8000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_FORECAST_PAGE_REQUIRED') })
   const traffic = await requireOne(frame, '流量分析')
   await traffic.click({ timeout: 4000 })
   const title = text(frame, '流量转化漏斗')
@@ -172,15 +174,21 @@ export const projectMeituanLiveRoomNights = (root, observedAt) => {
 
 export const readMeituanRoomNights = async ({ frame, page, scope, now = () => new Date() }) => {
   verifyFrame(frame)
+  await text(frame, '首页').first().waitFor({ timeout: 8000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED') })
   const home = await requireOne(frame, '首页', 'MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED')
   await home.click({ timeout: 4000 })
   await text(frame, '基础经营').waitFor({ timeout: 5000 })
     .catch(() => { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED') })
   const controls = await controlGroup(await requireOne(frame, '基础经营'), LIVE_GROUP)
-  await selectPeriod(controls, '昨日')
+  const clickPeriod = async label => {
+    const control = await requireOne(controls, label, 'MEITUAN_DATA_FORECAST_PERIOD_UNVERIFIED')
+    await control.click({ timeout: 4000 })
+  }
+  await clickPeriod('昨日')
   const witness = page.waitForResponse(response => isMeituanLiveRoomNightsResponse(response, frame, scope),
     { timeout: 7000 }).catch(() => null)
-  await selectPeriod(controls, '今日实时')
+  await clickPeriod('今日实时')
   const response = await witness
   if (!response) throw new Error('MEITUAN_DATA_ROOM_NIGHTS_RESPONSE_MISSING')
   verifyFrame(frame)
