@@ -393,10 +393,17 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         if (expired) { void temporary.context.close().catch(() => {}); throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
         background.add(temporary.context)
         const assertScope = async () => {
-          assertActive()
-          const current = await inspect(temporary.page, pilot)
-          assertActive()
-          if (!matchesMeituanPilot(current, pilot)) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+          const deadline = Date.now() + 30_000
+          for (;;) {
+            assertActive()
+            const current = await inspect(temporary.page, pilot)
+            assertActive()
+            if (matchesMeituanPilot(current, pilot)) return
+            if (current?.state !== 'LOGIN_REQUIRED' || Date.now() >= deadline) {
+              throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+            }
+            await delay(500)
+          }
         }
         // The merchant iframe can appear shortly after the initial HTML loads.
         let verified = false

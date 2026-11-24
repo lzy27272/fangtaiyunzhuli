@@ -258,6 +258,36 @@ test('009 automatic collection releases its profile after a bounded read timeout
   } finally { await f.cleanup() }
 })
 
+test('009 automatic collection tolerates a briefly empty merchant frame during data-center navigation', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const clock = Date.parse('2026-11-24T02:26:00.000Z')
+  let transientReads = 2, inDataCenter = false
+  const f = await fixture({ automaticCollection: true, automaticTimeoutMs: 5_000, now: () => clock,
+    inspect: async (_page, scope) => {
+      if (inDataCenter && transientReads-- > 0) return { state: 'LOGIN_REQUIRED' }
+      return ready(scope)
+    },
+    readForecast: async ({ assertScope }) => {
+      inDataCenter = true
+      await assertScope()
+      return { live: { period: 'LIVE', businessDate: '2026-11-24',
+        observedAt: new Date(clock).toISOString(), sourceUpdatedAt: new Date(clock - 60_000).toISOString(),
+        exposure: 12, browse: 8, paid: 2 } }
+    },
+    collect: async () => { throw new Error('MEITUAN_DATA_HTTP_403') } })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), true)
+    const view = await f.manager.execute(request(pilot))
+    assert.ok(transientReads < 0)
+    assert.equal(view.lastAutomaticAttempt.sources.TODAY.status, 'SUCCESS')
+    assert.equal(view.lastAutomaticAttempt.sources.HISTORICAL.status, 'FAILED')
+    assert.deepEqual(view.latest.datasets.TODAY.cards.map(card => card.value), [12, 8, 2])
+  } finally { await f.cleanup() }
+})
+
 test('the 009 background reader waits for a newly restored workbench and refuses a mismatched store', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
   const interactive = extras => request(pilot, extras)
