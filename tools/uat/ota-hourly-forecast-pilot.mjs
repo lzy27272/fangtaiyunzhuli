@@ -245,6 +245,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
   }
   const capture = async (date, hour, at) => {
     const initial = getDay(date)
+    const cutoff = midnightFor(date) + HOUR * hour
     const saved = initial.slots.find(slot => slot.hour === hour && verifiedCurrent(slot.current) && slot.pms)
     if (saved) {
       let updated = saved
@@ -255,10 +256,11 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
             errorRooms: difference(saved.nextCheck.predictedRooms, actual) } }
         }
       }
-      if (captureRoomNights && !saved.roomNights && !Object.hasOwn(saved, 'roomNights')) {
+      if (captureRoomNights && !saved.roomNights && +at <= cutoff + 10 * MINUTE) {
         const result = await Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: false, includeRoomNights: true }))
           .catch(() => null)
-        updated = { ...updated, roomNights: roomNightsForCutoff(result?.roomNights, date, hour, +new Date(now())) }
+        const snapshot = roomNightsForCutoff(result?.roomNights, date, hour, +new Date(now()))
+        if (snapshot) updated = { ...updated, roomNights: snapshot }
       }
       if (updated !== saved) {
         const day = getDay(date)
@@ -266,7 +268,6 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       }
       return null
     }
-    const cutoff = midnightFor(date) + HOUR * hour
     const [result, pmsSource, weather] = await Promise.all([
       Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: !readBooking(initial.booking, +at),
         includeRoomNights: captureRoomNights && !initial.slots.find(slot => slot.hour === hour)?.roomNights }))
