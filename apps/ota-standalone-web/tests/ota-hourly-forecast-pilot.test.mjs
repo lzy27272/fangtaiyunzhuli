@@ -114,6 +114,45 @@ test('period comparisons use issued payment predictions, measured zeroes and ver
     predictedPaid: 2.15, actualPaid: 2, errorPaid: 0.15 })
 })
 
+test('verified Meituan room-night snapshots reconcile adjacent totals without replacing room outcomes', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-nights-')), 'pilot.json')
+  const old = { hour: 19, issuedAt: at(date, 19, 4), current: { ...live(date, 19, at(date, 19)), hour: 19,
+    sourceAt: at(date, 19) }, pms: pms(at(date, 19)), forecast: { nextHourRooms: 0.75 } }
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: {
+    slots: [old], priceChanges: [], close: { midnight: null, final: null },
+  } } }))
+  let clock = at(date, 19, 5)
+  let reads = 0
+  const pilot = createHourlyForecastPilot({
+    path, automaticCapture: true, captureRoomNights: true, now: () => new Date(clock),
+    readPms: ({ cutoff }) => pms(new Date(cutoff).toISOString()), readRoomActivity: () => ({ 20: 1 }),
+    readMeituan: ({ date: d, hour, includeRoomNights }) => {
+      assert.equal(includeRoomNights, true)
+      reads++
+      return { live: live(d, hour, clock), roomNights: { period: 'LIVE', businessDate: d,
+        sourceUpdatedAt: at(d, hour === 21 ? 20 : hour, 4), observedAt: clock,
+        sold: hour === 19 ? 22 : 23, stayed: hour === 19 ? 18 : 20 } }
+    },
+  })
+  await pilot.tick()
+  clock = at(date, 19, 8)
+  await pilot.tick()
+  assert.equal(reads, 1)
+  const first = pilot.view(date).slots[0]
+  assert.equal(first.issuedAt, old.issuedAt)
+  assert.deepEqual(first.forecast, old.forecast)
+  assert.equal(first.roomNightInterval, null)
+  clock = at(date, 20, 5)
+  await pilot.tick()
+  const twenty = pilot.view(date).slots[1]
+  assert.deepEqual(twenty.roomNightInterval, { sold: 1, stayed: 2, gapChange: -1,
+    fromAt: new Date(at(date, 19, 4)).toISOString(), toAt: new Date(at(date, 20, 4)).toISOString() })
+  assert.equal(twenty.nextCheck.errorRooms, -0.25)
+  clock = at(date, 21, 5)
+  await pilot.tick()
+  assert.equal(pilot.view(date).slots[2].roomNightInterval, null)
+})
+
 test('the first ready forecast can use verified daily room outcomes without old stored snapshots', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-calibration-')), 'pilot.json')
   const hours = Array.from({ length: 24 }, (_, hour) => ({

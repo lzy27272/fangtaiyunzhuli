@@ -4,7 +4,7 @@ import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
 import { collectMeituanBusiness } from '../labs/ota-browser/meituan-data-engine.mjs'
-import { readMeituanRealtime, readMeituanBookingHours } from '../labs/ota-browser/meituan-forecast-source.mjs'
+import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { inspectMeituanBinding, observeMeituanBinding } from '../labs/ota-browser/meituan-store-binding.mjs'
 import { CLOUD_PILOTS, CLOUD_VIEWPORT, cloudPilotFor, cloudProfileId, cloudNetworkAllowed,
   cloudError, validateCloudEnvelope } from './ota-cloud-browser-policy.mjs'
@@ -166,13 +166,13 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
   return pilotResult(datasets, new Date().toISOString())
 }
 
-const collectForecastSource = async ({ page, includeBooking, scope, assertScope, now }) => {
+const collectForecastSource = async ({ page, includeBooking, includeRoomNights, scope, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
   await assertScope(true)
   let live = null, issue = null
   try { live = await readMeituanRealtime({ frame, page, scope, now }) }
   catch (error) {
-    if (!includeBooking) throw error
+    if (!includeBooking && !includeRoomNights) throw error
     issue = cloudError(error)
     await assertScope()
   }
@@ -181,8 +181,13 @@ const collectForecastSource = async ({ page, includeBooking, scope, assertScope,
     try { booking = await readMeituanBookingHours({ frame, page, scope, now }) }
     catch (error) { bookingIssue = cloudError(error) }
   }
+  let roomNights
+  if (includeRoomNights) {
+    try { roomNights = await readMeituanRoomNights({ frame, page, scope, now }) }
+    catch { /* The two existing forecasts can proceed when the home report is unavailable. */ }
+  }
   await assertScope()
-  return { live, booking, bookingIssue, ...(issue ? { issue } : {}) }
+  return { live, booking, bookingIssue, ...(roomNights ? { roomNights } : {}), ...(issue ? { issue } : {}) }
 }
 
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
@@ -300,6 +305,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
           await assertScope(Boolean(temporary))
           const result = await readForecast({ page, scope: binding, includeBooking: body.includeBooking === true,
+            includeRoomNights: body.includeRoomNights === true,
             assertScope, now: () => new Date(now()) })
           await assertScope()
           return result

@@ -39,6 +39,8 @@ export interface HourlyForecastSlot {
   issuedAt?: string
   inputStatus: string
   current: { exposure: number; browse: number; paid: number; sourceAt: string } | null
+  roomNights?: { sold: number; stayed: number; sourceAt: string } | null
+  roomNightInterval?: { sold: number; stayed: number; gapChange: number; fromAt: string; toAt: string } | null
   interval: {
     exposure: number | null
     browse: number | null

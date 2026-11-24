@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  isMeituanLiveFunnelResponse, isMeituanWeeklyBookingResponse, projectMeituanLiveFunnel, projectMeituanWeeklyBookings,
+  isMeituanLiveFunnelResponse, isMeituanLiveRoomNightsResponse, isMeituanWeeklyBookingResponse,
+  projectMeituanLiveFunnel, projectMeituanLiveRoomNights, projectMeituanWeeklyBookings,
 } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 
 const frame = {}
@@ -37,6 +38,37 @@ test('the early-morning funnel keeps numeric zero payments and rejects unknown v
       myHotel: { ...root.data.myHotel, payOrderCnt } } }, observed), /PAID_UNAVAILABLE/)
   }
   assert.throws(() => projectMeituanLiveFunnel({ status: 403 }, observed), /RESPONSE_UNVERIFIED/)
+})
+
+test('room nights must come from the exact selected merchant’s live business homepage', () => {
+  const home = 'https://eb.meituan.com/api/v1/ebooking/home/businessData?poiId=123456&partnerId=654321&dataScope=vpoi&deviceType=1&dateRange=0'
+  assert.equal(isMeituanLiveRoomNightsResponse(response(home), frame, scope), true)
+  for (const wrong of [home + '&deviceType=1', home.replace('deviceType=1', 'deviceType=2'),
+    home.replace('dateRange=0', 'dateRange=1'), home + '&endDate=2026-11-24',
+    home.replace('poiId=123456', 'poiId=111111'), url + '&dateRange=0']) {
+    assert.equal(isMeituanLiveRoomNightsResponse(response(wrong), frame, scope), false)
+  }
+  assert.equal(isMeituanLiveRoomNightsResponse(response(home, {}), frame, scope), false)
+})
+
+test('live room nights keep exact zeroes and require the current Beijing source date', () => {
+  const sold = { id: 'PAY_ROOMNIGHT', title: '销售间夜', value: '23', unit: null, suffix: '间夜' }
+  const stayed = { id: 'CONSUME_ROOMNIGHT_SPLIT_EX_7DAYS_REFUND', title: '入住间夜', value: 0, unit: null, suffix: '间夜' }
+  const root = { status: 0, data: { cards: [sold, stayed], rtDataUpdateTime: '数据更新时间：2026/11/24 21:48' } }
+  const observedAt = '2026-11-24T13:48:22.000Z'
+  assert.deepEqual(projectMeituanLiveRoomNights(root, observedAt), {
+    businessDate: '2026-11-24', sourceUpdatedAt: '2026-11-24T13:48:00.000Z', observedAt,
+    period: 'LIVE', sold: 23, stayed: 0,
+  })
+  for (const cards of [[sold], [sold, sold, stayed], [sold, { ...stayed, title: '满房率' }],
+    [sold, { ...stayed, value: '-' }], [sold, { ...stayed, unit: '万' }]]) {
+    assert.throws(() => projectMeituanLiveRoomNights({ ...root, data: { ...root.data, cards } }, observedAt),
+      /ROOM_NIGHTS_UNVERIFIED/)
+  }
+  assert.throws(() => projectMeituanLiveRoomNights(root, '2026-11-24T15:00:01.000Z'), /UPDATE_STALE/)
+  assert.throws(() => projectMeituanLiveRoomNights(root, '2026-11-24T16:02:00.000Z'), /DATE_MISMATCH/)
+  assert.throws(() => projectMeituanLiveRoomNights({ ...root, data: { ...root.data,
+    rtDataUpdateTime: '数据更新时间：2026/02/30 21:48' } }, observedAt), /TIME_UNVERIFIED/)
 })
 
 test('the booking curve requires a scoped 7-day report and exactly 24 valid hours', () => {

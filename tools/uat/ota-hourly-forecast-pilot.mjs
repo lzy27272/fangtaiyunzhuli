@@ -103,6 +103,24 @@ const liveForCutoff = (live, date, hour, at) => {
     exposure: live.exposure, browse: live.browse, paid: live.paid }
 }
 
+const roomNightsForCutoff = (report, date, hour, at) => {
+  const cutoff = midnightFor(date) + hour * HOUR
+  const sourceAt = Date.parse(report?.sourceUpdatedAt)
+  const observedAt = Date.parse(report?.observedAt)
+  if (!verifiedCurrent(report) || report.businessDate !== date || !count(report.sold) || !count(report.stayed)
+    || !Number.isFinite(observedAt) || !Number.isFinite(sourceAt) || sourceAt > observedAt
+    || observedAt > at + MINUTE || calendarDate(sourceAt) !== date
+    || sourceAt < cutoff - 15 * MINUTE || sourceAt > cutoff + 10 * MINUTE) return null
+  return { sold: report.sold, stayed: report.stayed, sourceAt: new Date(sourceAt).toISOString() }
+}
+
+const roomNightInterval = (previous, current) => {
+  if (!previous || !current || Date.parse(previous.sourceAt) >= Date.parse(current.sourceAt)) return null
+  const sold = current.sold - previous.sold
+  const stayed = current.stayed - previous.stayed
+  return { sold, stayed, gapChange: sold - stayed, fromAt: previous.sourceAt, toAt: current.sourceAt }
+}
+
 const readBooking = (booking, at) => {
   const sourceAt = Date.parse(booking?.observedAt)
   if (booking?.period !== 'LAST_7_DAYS' || !Number.isFinite(sourceAt)
@@ -152,7 +170,7 @@ export function formatHourlyForecastMessage(date, slot) {
   ].filter(Boolean).join('\n')
 }
 
-export function createHourlyForecastPilot({ path, automaticCapture = false, weatherConfigured = false, wecomEnabled = false,
+export function createHourlyForecastPilot({ path, automaticCapture = false, captureRoomNights = false, weatherConfigured = false, wecomEnabled = false,
   roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
   readRoomCalibration, readRoomActivity = () => null, send, onError = () => {} }) {
   let state
@@ -188,6 +206,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     const byHour = new Map(publicSlots.map(slot => [slot.hour, slot]))
     const roomActivity = readRoomActivity({ date })
     const slots = publicSlots.map(slot => ({ ...slot,
+      roomNightInterval: roomNightInterval(byHour.get(slot.hour - 1)?.roomNights, slot.roomNights),
       nextCheck: slot.hour === 0 ? null : periodCheck(slot.hour, byHour.get(slot.hour - 1),
         slot.interval?.paid ?? null, slot.nextCheck, roomActivity?.[slot.hour]) }))
     const last = byHour.get(23)
@@ -228,20 +247,29 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     const initial = getDay(date)
     const saved = initial.slots.find(slot => slot.hour === hour && verifiedCurrent(slot.current) && slot.pms)
     if (saved) {
+      let updated = saved
       if (saved.nextCheck?.actualRooms === null) {
         const actual = roomCount(readRoomActivity({ date })?.[hour])
         if (actual !== null) {
-          const day = getDay(date)
-          const updated = { ...saved, nextCheck: { ...saved.nextCheck, actualRooms: actual,
+          updated = { ...updated, nextCheck: { ...saved.nextCheck, actualRooms: actual,
             errorRooms: difference(saved.nextCheck.predictedRooms, actual) } }
-          save(date, { ...day, slots: day.slots.map(row => row.hour === hour ? updated : row) })
         }
+      }
+      if (captureRoomNights && !saved.roomNights && !Object.hasOwn(saved, 'roomNights')) {
+        const result = await Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: false, includeRoomNights: true }))
+          .catch(() => null)
+        updated = { ...updated, roomNights: roomNightsForCutoff(result?.roomNights, date, hour, +new Date(now())) }
+      }
+      if (updated !== saved) {
+        const day = getDay(date)
+        save(date, { ...day, slots: day.slots.map(row => row.hour === hour ? updated : row) })
       }
       return null
     }
     const cutoff = midnightFor(date) + HOUR * hour
     const [result, pmsSource, weather] = await Promise.all([
-      Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: !readBooking(initial.booking, +at) }))
+      Promise.resolve().then(() => readMeituan({ date, hour, includeBooking: !readBooking(initial.booking, +at),
+        includeRoomNights: captureRoomNights && !initial.slots.find(slot => slot.hour === hour)?.roomNights }))
         .catch(e => ({ issue: reason(e, 'OTA_HOURLY_PLATFORM_UNAVAILABLE') })),
       Promise.resolve().then(() => readPms({ date, cutoff, mode: 'hourly' })).catch(() => null),
       weatherConfigured ? Promise.resolve().then(() => readWeather({ date, cutoff })).catch(() => null) : null,
@@ -276,6 +304,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     const slot = { hour, issuedAt, current, ...(unverifiedCurrent ? { unverifiedCurrent } : {}), pms,
       weather: stampedWeather, inputStatus, interval: model.interval,
       forecast: model.forecast, variants: model.variants, priceChangesInInterval: model.priceChangesInInterval, nextCheck }
+    if (captureRoomNights) slot.roomNights = existingSlot?.roomNights ?? roomNightsForCutoff(result?.roomNights, date, hour, +issued)
     const latestDay = getDay(date)
     save(date, { ...latestDay, booking, slots: [...latestDay.slots.filter(row => row.hour !== hour), slot].sort((a, b) => a.hour - b.hour) })
     return { slot, pmsSource }

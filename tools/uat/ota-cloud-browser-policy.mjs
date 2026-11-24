@@ -70,10 +70,10 @@ export const validateCloudEnvelope = (body) => {
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
   if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
-  if (forecast) allowed.add('includeBooking')
+  if (forecast) { allowed.add('includeBooking'); allowed.add('includeRoomNights') }
   if (Object.keys(body).some(k => !allowed.has(k))) throw new Error('OTA_CLOUD_REQUEST_INVALID')
   if (forecast && (pilot.hotelCode !== '009' || pilot.platformCode !== 'MEITUAN'
-      || (Object.hasOwn(body, 'includeBooking') && typeof body.includeBooking !== 'boolean'))) {
+      || ['includeBooking', 'includeRoomNights'].some(key => Object.hasOwn(body, key) && typeof body[key] !== 'boolean'))) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
   const backgroundForecast = forecast && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID

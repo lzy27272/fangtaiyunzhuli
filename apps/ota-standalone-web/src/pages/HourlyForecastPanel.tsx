@@ -167,12 +167,13 @@ function NextCheck({ slot, closingCheck }: { slot?: HourlyForecastSlot; closingC
   </section>
 }
 
-function LatestCaptureStatus({ slot, latestMeituan }: {
+function LatestCaptureStatus({ slot, latestMeituan, latestRoomNights }: {
   slot: HourlyForecastSlot
   latestMeituan: HourlyForecastSlot['current']
+  latestRoomNights: HourlyForecastSlot['roomNights']
 }) {
   const complete = slot.inputStatus === 'READY' && slot.forecast?.expectedOccupancy != null
-  const hasSnapshot = Boolean(slot.current || slot.pms)
+  const hasSnapshot = Boolean(slot.current || slot.pms || slot.roomNights)
   return <div className="hourly-card hourly-capture-status" role="status">
     <div className="hourly-row">
       <h3>{hours(slot.hour)} 整点 · {complete ? '预测已生成' : hasSnapshot ? '已保存快照，预测待补齐' : '已记录本轮采集状态'}</h3>
@@ -182,6 +183,8 @@ function LatestCaptureStatus({ slot, latestMeituan }: {
       {'　·　'}PMS：{slot.pms ? `已保存房量快照，采样于 ${localTime(slot.pms.observedAt)}` : '本轮暂无可用快照'}</p>
     {latestMeituan ? <p>最近美团累计（平台更新 {localTime(latestMeituan.sourceAt)}） · 曝光 {valueText(latestMeituan.exposure)}
       {' · '}浏览 {valueText(latestMeituan.browse)} · 支付 {valueText(latestMeituan.paid, ' 单')}</p> : null}
+    {latestRoomNights ? <p>美团基础经营累计（平台更新 {localTime(latestRoomNights.sourceAt)}） · 销售 {valueText(latestRoomNights.sold, ' 间夜')}
+      {' · '}入住 {valueText(latestRoomNights.stayed, ' 间夜')} · 差额 {signed(latestRoomNights.sold - latestRoomNights.stayed, ' 间夜')}</p> : null}
   </div>
 }
 
@@ -195,6 +198,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
   const slots = [...view.slots].filter((item) => item.hour < 24).sort((a, b) => b.hour - a.hour)
   const slot = slots[0]
   const latestMeituan = slots.find((item) => item.current)?.current ?? null
+  const latestRoomNights = slots.find((item) => item.roomNights)?.roomNights ?? null
   const prior = slot ? slots.find((item) => item.hour === slot.hour - 1) : undefined
   const now = Date.now()
   const closingCheck = now >= cutoffAt(view.businessDate, 24) ? view.closingCheck : null
@@ -226,7 +230,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
   const hasPriceMix = Boolean(slot?.priceChangesInInterval?.length || forecast?.confidence === 'PRICE_CHANGED_DURING_INTERVAL')
   const weatherLinks = weatherSources(weather?.attributions)
   return <>
-    {slot ? <LatestCaptureStatus slot={slot} latestMeituan={latestMeituan} /> : null}
+    {slot ? <LatestCaptureStatus slot={slot} latestMeituan={latestMeituan} latestRoomNights={latestRoomNights} /> : null}
     <div className="hourly-grid hourly-hero">
       <section className="hourly-card hourly-primary">
         <div className="hourly-headline">
@@ -275,10 +279,12 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
                 <th scope="col">预计支付</th><th scope="col">支付偏差</th>
                 <th scope="col">预计净售</th><th scope="col">实际净售</th><th scope="col">净售偏差</th><th scope="col">采集状态</th>
               </> : null}
+              <th scope="col">销售间夜增量</th><th scope="col">入住间夜增量</th><th scope="col">间夜差额变化</th>
             </tr></thead>
             <tbody>{shownHours.map((hour) => {
               const item = slotsByHour.get(hour)
               const interval = item?.interval
+              const roomNightInterval = item?.roomNightInterval
               const check = hour === 24 ? closingCheck : item?.nextCheck
               const elapsed = now - cutoffAt(view.businessDate, hour)
               const actualPaid = check?.actualPaid ?? interval?.paid
@@ -298,10 +304,12 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
                   <td>{valueText(check?.predictedRooms, '', 2)}</td><td>{valueText(check?.actualRooms)}</td>
                   <td>{signed(check?.errorRooms, '', 2)}</td><td className="hourly-funnel-status">{status}</td>
                 </> : null}
+                <td>{signed(roomNightInterval?.sold)}</td><td>{signed(roomNightInterval?.stayed)}</td><td>{signed(roomNightInterval?.gapChange)}</td>
               </tr>
             })}</tbody>
           </table>
         </div> : <p id="hourly-funnel-table">等待首个小时结束后的整点采集。</p>}
+        {shownHours.length ? <p>间夜来源于美团数据中心「基础经营」。间夜差额变化＝销售间夜增量减去入住间夜增量，缺少相邻快照时显示「—」。实际净售按当晚有效房间数核验。</p> : null}
         {showFullDay ? <p>支付以单计，净售以间计。偏差为该时段的预测减去实绩。缺少核验数据时显示「—」。</p> : null}
         {!closingCheck && (gapExposure != null || gapPaid != null) ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
       </section>

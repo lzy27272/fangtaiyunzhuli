@@ -13575,14 +13575,16 @@ const forecastWeCom = forecastAutomatic && process.env.OTA_009_FORECAST_WECOM_EN
 const hourlyForecastPilot = createHourlyForecastPilot({
   path: dataPath ? join(dirname(dataPath), 'ota-009-hourly-forecast.json') : null,
   automaticCapture: forecastAutomatic,
+  captureRoomNights: true,
   wecomEnabled: forecastWeCom,
   weatherConfigured: Boolean(forecastWeather),
   roomCalibrationConfigured: Boolean(forecastProofDays()),
   readWeather: forecastWeather,
-  async readMeituan({ includeBooking }) {
+  async readMeituan({ includeBooking, includeRoomNights }) {
     if (!forecastHotel()) throw new Error('OTA_HOURLY_SCOPE_UNAVAILABLE')
     return cloudBrowserRequest({ tenantId: HOURLY_FORECAST_TENANT_ID, hotelId: HOURLY_FORECAST_HOTEL_ID,
-      platformCode: 'MEITUAN', actorId: CLOUD_FORECAST_ACTOR_ID, action: 'forecast-source', includeBooking }, { timeoutMs: 110_000 })
+      platformCode: 'MEITUAN', actorId: CLOUD_FORECAST_ACTOR_ID, action: 'forecast-source',
+      includeBooking, includeRoomNights }, { timeoutMs: 130_000 })
   },
   readRoomCalibration({ date, asOf }) {
     const days = forecastProofDays()
