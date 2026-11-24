@@ -18,6 +18,7 @@ const privateDirectory = path => {
 }
 const compactName = s => String(s ?? '').replace(/\s+/g, '').replace(/[()]/g, c => c === '(' ? '（' : '）')
 const SHANGHAI_OFFSET = 8 * 60 * 60_000
+const CLOUD_LOGIN_READY_WAIT_MS = 60_000
 const shanghaiDay = ms => new Date(ms + SHANGHAI_OFFSET).toISOString().slice(0, 10)
 const automaticSlot = (ms, { startup = false } = {}) => {
   const local = new Date(ms + SHANGHAI_OFFSET)
@@ -247,7 +248,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
           const page = (temporary ?? session).page
           const assertScope = async (allowLoading = false) => {
-            const deadline = Date.now() + (allowLoading ? 20_000 : 0)
+            const deadline = Date.now() + (allowLoading ? CLOUD_LOGIN_READY_WAIT_MS : 0)
             for (;;) {
               if (closing || (!temporary && (session.closed || session.expiresAt <= now()))) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
               const observed = await inspect(page, pilot)
@@ -399,7 +400,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         }
         // The merchant iframe can appear shortly after the initial HTML loads.
         let verified = false
-        for (let attempt = 0; attempt < 40; attempt++) {
+        const loginDeadline = Date.now() + CLOUD_LOGIN_READY_WAIT_MS
+        while (Date.now() < loginDeadline) {
           assertActive()
           if (matchesMeituanPilot(await inspect(temporary.page, pilot), pilot)) { verified = true; break }
           await delay(500)
