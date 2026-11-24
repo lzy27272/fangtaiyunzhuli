@@ -335,7 +335,10 @@ function Get-ReleaseChangePlan {
             }
             continue
         }
-        if ($path -match '^tools/uat/' -or $path -match '^tools/trusted-device/') {
+        if (
+            $path -match '^tools/uat/' -or $path -match '^tools/trusted-device/' -or
+            ($path -match '^tools/labs/ota-browser/' -and $runtimeSourcePaths -contains $path)
+        ) {
             if ($path -notmatch '/tests?/' -and $path -notmatch '\.test\.mjs$') {
                 $null = $components.Add('api')
                 $runtimeChanged = $true
