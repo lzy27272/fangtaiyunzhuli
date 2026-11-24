@@ -52,6 +52,8 @@ test('009 samples and forecast survive restart, price notes deduplicate, midnigh
   await service.tick()
   const twenty = service.view(date).slots[1]
   assert.equal(twenty.interval.paidRate, 10)
+  assert.deepEqual(twenty.nextCheck, { hour: 20, predictedRooms: null, actualRooms: null, errorRooms: null,
+    predictedPaid: null, actualPaid: 4, errorPaid: null })
   assert.equal(twenty.forecast.remainingRooms, 3)
   assert.equal(twenty.forecast.expectedOccupancy, 70)
   assert.equal(sent.length, 1)
@@ -71,6 +73,45 @@ test('009 samples and forecast survive restart, price notes deduplicate, midnigh
   assert.equal(service.view(date).close.final.occupancy, 72)
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).days[date].outcome.sameNightNetRooms, 12)
   assert.deepEqual(errors, [])
+})
+
+test('period comparisons use issued payment predictions, measured zeroes and verified day-end totals', async () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-check-')), 'pilot.json')
+  const current = (hour, paid) => ({ hour, period: 'LIVE', sourceAt: at(date, hour), paid })
+  const slots = [
+    { hour: 22, current: current(22, 5), forecast: { nextHourPaid: 1.3, nextHourRooms: 0.75 } },
+    { hour: 23, current: current(23, 5), interval: { paid: 0 },
+      nextCheck: { hour: 23, predictedRooms: 0.75, actualRooms: null, errorRooms: null },
+      forecast: { nextHourPaid: 2.15, nextHourRooms: 1.23 } },
+  ]
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: {
+    slots, priceChanges: [], close: { midnight: null, final: null },
+  } } }))
+  let clock = at(date, 23, 50)
+  let roomActivity = null
+  const service = createHourlyForecastPilot({
+    path, automaticCapture: true, now: () => new Date(clock),
+    readMeituan: () => null,
+    readPms: () => null,
+    readRoomActivity: () => roomActivity,
+    readFinal: ({ cutoff }) => ({ verified: true, pms: pms(new Date(cutoff + 4 * 60_000).toISOString()),
+      paidOrders: 7, hourlyNetRooms: roomActivity }),
+  })
+  const before = service.view(date)
+  assert.deepEqual(before.slots[1].nextCheck, { hour: 23, predictedRooms: 0.75, actualRooms: null, errorRooms: null,
+    predictedPaid: 1.3, actualPaid: 0, errorPaid: 1.3 })
+  assert.equal(before.closingCheck.actualPaid, null)
+  assert.equal(before.closingCheck.errorPaid, null)
+  roomActivity = { 23: 0 }
+  assert.equal(service.view(date).slots[1].nextCheck.actualRooms, 0)
+  assert.equal(service.view(date).slots[1].nextCheck.errorRooms, 0.75)
+  clock = at('2026-11-24', 8, 5)
+  roomActivity[24] = 1
+  await service.tick()
+  const after = service.view(date)
+  assert.equal(after.slots[1].nextCheck.actualRooms, 0)
+  assert.deepEqual(after.closingCheck, { hour: 24, predictedRooms: 1.23, actualRooms: 1, errorRooms: 0.23,
+    predictedPaid: 2.15, actualPaid: 2, errorPaid: 0.15 })
 })
 
 test('the first ready forecast can use verified daily room outcomes without old stored snapshots', async () => {

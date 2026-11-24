@@ -21,6 +21,20 @@ const publicSlot = ({ unverifiedCurrent, ...slot }) => slot.current && !verified
       forecast: null, variants: null, nextCheck: null }
   : slot
 const shanghaiTime = iso => new Date(Date.parse(iso) + 8 * HOUR).toISOString().replace('T', ' ').slice(0, 16)
+const difference = (prediction, actual) => Number.isFinite(prediction) && Number.isFinite(actual)
+  ? Math.round((prediction - actual) * 100) / 100 : null
+const roomCount = value => Number.isSafeInteger(value) && Math.abs(value) <= 10_000 ? value : null
+
+function periodCheck(hour, previous, actualPaid, saved, roomActivity) {
+  const predictedPaid = previous?.forecast?.nextHourPaid ?? null
+  const predictedRooms = saved?.predictedRooms ?? previous?.forecast?.nextHourRooms ?? null
+  const actualRooms = saved?.actualRooms ?? roomCount(roomActivity)
+  if ([predictedPaid, actualPaid, predictedRooms, actualRooms].every(value => value === null)) return null
+  return {
+    hour, predictedRooms, actualRooms, errorRooms: difference(predictedRooms, actualRooms),
+    predictedPaid, actualPaid, errorPaid: difference(predictedPaid, actualPaid),
+  }
+}
 
 export function createHourlyWeatherReader({ host, apiKey, fetchImpl = globalThis.fetch, now = () => new Date() } = {}) {
   if (!/^[a-z0-9-]{1,55}\.qweatherapi\.com$/i.test(host ?? '') || !apiKey) return null
@@ -170,9 +184,19 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     }
     const full = summarizeForecastAccuracy(history)
     const metrics = full.pairedSamples ? full : summarizeForecastAccuracy(history, { methods: ['historical', 'latest'] })
-    const slots = day.slots.map(publicSlot)
+    const publicSlots = day.slots.map(publicSlot)
+    const byHour = new Map(publicSlots.map(slot => [slot.hour, slot]))
+    const roomActivity = readRoomActivity({ date })
+    const slots = publicSlots.map(slot => ({ ...slot,
+      nextCheck: slot.hour === 0 ? null : periodCheck(slot.hour, byHour.get(slot.hour - 1),
+        slot.interval?.paid ?? null, slot.nextCheck, roomActivity?.[slot.hour]) }))
+    const last = byHour.get(23)
+    const finalPaid = day.close.final?.paid
+    const closingPaid = count(finalPaid) && count(last?.current?.paid) && finalPaid >= last.current.paid
+      ? finalPaid - last.current.paid : null
+    const closingCheck = periodCheck(24, last, closingPaid, null, roomActivity?.[24])
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
-      slots, priceChanges: day.priceChanges, close: day.close, metrics,
+      slots, closingCheck, priceChanges: day.priceChanges, close: day.close, metrics,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }
   const recordPrice = input => {
@@ -205,11 +229,11 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     const saved = initial.slots.find(slot => slot.hour === hour && verifiedCurrent(slot.current) && slot.pms)
     if (saved) {
       if (saved.nextCheck?.actualRooms === null) {
-        const actual = await readRoomActivity({ date, hour })
-        if (Number.isSafeInteger(actual) && Math.abs(actual) <= 10_000) {
+        const actual = roomCount(readRoomActivity({ date })?.[hour])
+        if (actual !== null) {
           const day = getDay(date)
           const updated = { ...saved, nextCheck: { ...saved.nextCheck, actualRooms: actual,
-            errorRooms: saved.nextCheck.predictedRooms - actual } }
+            errorRooms: difference(saved.nextCheck.predictedRooms, actual) } }
           save(date, { ...day, slots: day.slots.map(row => row.hour === hour ? updated : row) })
         }
       }
@@ -243,10 +267,9 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
       priceChanges: day.priceChanges,
     })
     const priorPrediction = previousCurrent ? previous?.forecast?.nextHourRooms : null
-    const intervalRooms = Number.isFinite(priorPrediction) ? await readRoomActivity({ date, hour }) : null
-    const verifiedRooms = Number.isSafeInteger(intervalRooms) && Math.abs(intervalRooms) <= 10_000 ? intervalRooms : null
+    const verifiedRooms = Number.isFinite(priorPrediction) ? roomCount(readRoomActivity({ date })?.[hour]) : null
     const nextCheck = Number.isFinite(priorPrediction) ? { hour, predictedRooms: priorPrediction,
-      actualRooms: verifiedRooms, errorRooms: verifiedRooms === null ? null : priorPrediction - verifiedRooms } : null
+      actualRooms: verifiedRooms, errorRooms: difference(priorPrediction, verifiedRooms) } : null
     const inputStatus = !current
       ? (unverifiedCurrent ? 'OTA_HOURLY_MEITUAN_PERIOD_UNVERIFIED' : result?.issue ?? 'OTA_HOURLY_SOURCE_TIME_UNVERIFIED')
       : !pms ? 'OTA_HOURLY_PMS_UNAVAILABLE' : model.status
@@ -282,7 +305,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, weat
     const slots = getDay(date).slots.map(slot => {
       const actual = verified.hourlyNetRooms?.[slot.hour]
       if (!slot.nextCheck || slot.nextCheck.actualRooms !== null || !Number.isSafeInteger(actual) || Math.abs(actual) > 10_000) return slot
-      return { ...slot, nextCheck: { ...slot.nextCheck, actualRooms: actual, errorRooms: slot.nextCheck.predictedRooms - actual } }
+      return { ...slot, nextCheck: { ...slot.nextCheck, actualRooms: actual, errorRooms: difference(slot.nextCheck.predictedRooms, actual) } }
     })
     if (!day.close.final || JSON.stringify(final) !== JSON.stringify(day.close.final)
       || JSON.stringify(outcome) !== JSON.stringify(day.outcome)

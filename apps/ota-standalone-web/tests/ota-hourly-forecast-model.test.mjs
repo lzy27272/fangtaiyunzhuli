@@ -41,6 +41,7 @@ test('the confirmed 20:00 scenario uses latest interval rates for same-night roo
   assert.equal(forecast.forecast.roomsPerPaid, 0.5)
   assert.equal(forecast.forecast.remainingRooms, 3)
   assert.equal(forecast.forecast.nextHourRooms, 1)
+  assert.equal(forecast.forecast.nextHourPaid, 2)
   assert.equal(forecast.forecast.expectedSold, 35)
   assert.equal(forecast.forecast.expectedOccupancy, 70)
   assert.equal(forecast.forecast.confidence, 'LOW_SAMPLE')

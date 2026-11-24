@@ -18,9 +18,20 @@ export interface HourlyForecastNumbers {
   expectedSold: number | null
   expectedOccupancy: number | null
   nextHourRooms?: number | null
+  nextHourPaid?: number | null
   browseBasis?: string | null
   confidence?: string
   missing?: string[]
+}
+
+export interface HourlyForecastCheck {
+  hour: number
+  predictedRooms: number | null
+  actualRooms: number | null
+  errorRooms: number | null
+  predictedPaid?: number | null
+  actualPaid?: number | null
+  errorPaid?: number | null
 }
 
 export interface HourlyForecastSlot {
@@ -51,7 +62,7 @@ export interface HourlyForecastSlot {
   forecast: HourlyForecastNumbers | null
   variants: Record<string, HourlyForecastNumbers | null>
   priceChangesInInterval?: unknown[]
-  nextCheck?: { hour: number; predictedRooms: number | null; actualRooms: number | null; errorRooms: number | null } | null
+  nextCheck?: HourlyForecastCheck | null
 }
 
 interface PriceChangeInput {
@@ -67,6 +78,7 @@ export interface HourlyForecastView {
   slots: HourlyForecastSlot[]
   priceChanges: (PriceChangeInput & { id: string; recordedAt: string })[]
   close: { midnight: HourlyPmsSnapshot | null; final: HourlyPmsSnapshot | null }
+  closingCheck?: HourlyForecastCheck | null
   metrics: {
     pairedDays: number
     pairedSamples: number

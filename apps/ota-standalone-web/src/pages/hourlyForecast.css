@@ -19,13 +19,14 @@
 .hourly-header, .hourly-row { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; }
 .hourly-header p { margin-top: 2px; }
 .hourly-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.hourly-controls button, .hourly-context button, .hourly-price-dialog button { min-height: 44px; }
+.hourly-controls button, .hourly-context button, .hourly-price-dialog button, .hourly-funnel-toggle { min-height: 44px; }
 .hourly-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .82rem; }
 .hourly-forecast input { color: var(--hourly-ink); background: #fff; border: 1px solid #b9cdc2; border-radius: 6px; min-height: 44px; padding: 7px 10px; font: inherit; }
 .hourly-view-nav button[aria-pressed="true"] { color: #084c39; border-color: #8fbbaa; background: var(--hourly-mint); }
 .hourly-grid { display: grid; gap: 14px; }
 .hourly-hero { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
 .hourly-details { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+.hourly-details-expanded { grid-template-columns: minmax(0, 1fr); }
 .hourly-card { min-width: 0; padding: 16px 18px; border: 1px solid var(--hourly-line); border-radius: 10px; background: #fff; }
 .hourly-card > p:not(:first-child) { margin-top: 8px; font-size: .85rem; }
 .hourly-capture-status { background: #f7fcf9; border-color: #b4d4c7; }
@@ -49,14 +50,13 @@
 .hourly-forecast thead { color: var(--hourly-muted); }
 .hourly-forecast tbody tr:first-child { background: #f1f8f4; }
 .hourly-forecast tbody tr:last-child > * { border-bottom: 0; }
+.hourly-forecast .hourly-funnel-status { color: var(--hourly-muted); text-align: left; }
 .hourly-context > div + div { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hourly-line); }
 .hourly-context p, .hourly-context details { font-size: .85rem; }
 .hourly-attributions { color: var(--hourly-muted); font-size: .8rem; overflow-wrap: anywhere; }
 .hourly-attributions a { color: #0a674c; text-decoration: underline; text-underline-offset: 2px; margin-inline-end: 8px; }
 .hourly-context details { margin-top: 7px; }
 .hourly-context summary { color: #0a674c; cursor: pointer; }
-.hourly-next { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; gap: 15px; }
-.hourly-next p { font-size: .85rem; }
 .hourly-disclaimer { font-size: .85rem; padding: 0 2px; }
 .hourly-close-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
 .hourly-close-cards section:first-child { background: #f0f8f4; border-color: #b4d4c7; }
@@ -77,7 +77,7 @@
 .hourly-price-dialog .hourly-controls { justify-content: flex-end; }
 @media (max-width: 950px) { .hourly-details { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 680px) {
-  .hourly-hero, .hourly-close-cards, .hourly-next { grid-template-columns: minmax(0, 1fr); }
+  .hourly-hero, .hourly-close-cards { grid-template-columns: minmax(0, 1fr); }
   .hourly-card { padding: 13px; }
   .hourly-forecast th, .hourly-forecast td { padding-inline: 5px; }
 }

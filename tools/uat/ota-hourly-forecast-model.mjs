@@ -162,6 +162,7 @@ function project(plan, rate, factor, pms, hour, confidence, intervalStatus) {
   const net = paid !== null && factor !== null && pms
     ? Math.min(actualCapacity, Math.max(-pms.sold, paid * factor)) : null
   const nextFraction = hour === 23 ? 1 : plan?.nextFraction
+  const nextPaid = paid !== null && finite(nextFraction) ? paid * nextFraction : null
   const next = net !== null && finite(nextFraction)
     ? Math.min(actualCapacity, Math.max(-pms.sold, paid * factor * nextFraction)) : null
   const sold = net === null ? null : pms.sold + net
@@ -171,6 +172,7 @@ function project(plan, rate, factor, pms, hour, confidence, intervalStatus) {
     remainingRooms: net === null ? null : round(net),
     expectedSold: sold === null ? null : round(sold),
     expectedOccupancy: sold === null ? null : round(sold / pms.capacity * 100),
+    nextHourPaid: nextPaid === null ? null : round(nextPaid),
     nextHourRooms: next === null ? null : round(next),
     browseBasis: plan?.basis ?? null,
     browseHistoryScope: plan?.scope ?? null,

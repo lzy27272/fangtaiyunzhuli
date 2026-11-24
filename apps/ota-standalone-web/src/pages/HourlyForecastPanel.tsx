@@ -3,6 +3,7 @@ import type { HotelContext } from '../api/business'
 import {
   loadHourlyForecast,
   saveForecastPriceChange,
+  type HourlyForecastCheck,
   type HourlyForecastSlot,
   type HourlyForecastView,
   type HourlyPmsSnapshot,
@@ -27,11 +28,12 @@ const valueText = (value?: number | null, unit = '', decimals = 1) =>
     : '—'
 const rateText = (value?: number | null) =>
   typeof value === 'number' && Number.isFinite(value) ? `${value.toFixed(2)}%` : '—'
-const signed = (value?: number | null, unit = '') =>
-  value != null && value > 0 ? `+${valueText(value, unit)}` : valueText(value, unit)
+const signed = (value?: number | null, unit = '', decimals = 1) =>
+  value != null && value > 0 ? `+${valueText(value, unit, decimals)}` : valueText(value, unit, decimals)
 const pmsRate = (pms?: HourlyPmsSnapshot | null) => pms && pms.capacity > 0 ? pms.occupancy ?? 100 * pms.sold / pms.capacity : null
 const subtract = (first?: number | null, second?: number | null) =>
   typeof first === 'number' && typeof second === 'number' ? first - second : null
+const cutoffAt = (date: string, hour: number) => Date.parse(`${date}T00:00:00+08:00`) + hour * 3_600_000
 
 const intervalStates: Record<string, string> = {
   CUTOFF_UNAVAILABLE: '00:00 是本营业日起点，首个可比较时段为 00:00–01:00',
@@ -140,22 +142,29 @@ function ForecastPriceDialog({ context, businessDate, onSaved }: {
   </>
 }
 
-function NextCheck({ slot }: { slot?: HourlyForecastSlot }) {
-  const check = slot?.nextCheck
-  if (!check) return <div className="hourly-card hourly-next">
-    <div><h3>上一轮对账</h3><p>等待同一时段的美团当晚净售实绩。</p></div>
-    {slot?.forecast?.nextHourRooms != null && slot.hour < 24
-      ? <p>下一轮 {hours(slot.hour + 1)} · 预计净售 <strong>{valueText(slot.forecast.nextHourRooms, ' 间')}</strong></p>
-      : null}
-  </div>
-  return <div className="hourly-card hourly-next">
-    <div><h3>上一轮对账</h3><p>{intervalLabel(check.hour)} · 美团当晚净售</p></div>
-    <dl className="hourly-kpi-triplet">
-      <div><dt>上一轮预测</dt><dd>{valueText(check.predictedRooms, ' 间')}</dd></div>
-      <div><dt>实际新增</dt><dd>{valueText(check.actualRooms, ' 间')}</dd></div>
-      <div><dt>偏差（预测−实际）</dt><dd>{signed(check.errorRooms, ' 间')}</dd></div>
-    </dl>
-  </div>
+function NextCheck({ slot, closingCheck }: { slot?: HourlyForecastSlot; closingCheck?: HourlyForecastCheck | null }) {
+  const check = closingCheck ?? slot?.nextCheck
+  const hour = check?.hour ?? slot?.hour
+  const actualPaid = check?.actualPaid ?? (hour === slot?.hour ? slot?.interval?.paid : null)
+  return <section className="hourly-card">
+    <div className="hourly-row"><h3>上一轮对账</h3>{hour ? <small>{intervalLabel(hour)}</small> : null}</div>
+    {hour ? <>
+      <div className="hourly-scroll" tabIndex={0} role="region" aria-label="美团上一时段预测与实绩">
+        <table>
+          <thead><tr><th scope="col">指标</th><th scope="col">上一轮预测</th><th scope="col">实际新增</th><th scope="col">偏差（预测−实际）</th></tr></thead>
+          <tbody>
+            <tr><th scope="row">美团支付订单</th><td>{valueText(check?.predictedPaid, ' 单', 2)}</td>
+              <td>{valueText(actualPaid, ' 单')}</td><td>{signed(check?.errorPaid, ' 单', 2)}</td></tr>
+            <tr><th scope="row">美团当晚净售</th><td>{valueText(check?.predictedRooms, ' 间', 2)}</td>
+              <td>{valueText(check?.actualRooms, ' 间')}</td><td>{signed(check?.errorRooms, ' 间', 2)}</td></tr>
+          </tbody>
+        </table>
+      </div>
+      {check?.predictedPaid == null && actualPaid != null ? <p>该时段未保存支付预测，暂无支付偏差。</p> : null}
+      {check?.predictedPaid != null && actualPaid == null ? <p>该时段缺少可核验的支付增量，暂无支付偏差。</p> : null}
+      {check?.actualRooms == null ? <p>该时段缺少可核验的美团当晚净售实绩，实际新增房量和净售偏差暂为空。</p> : null}
+    </> : <p>等待首个时段结束后核对实际新增。</p>}
+  </section>
 }
 
 function LatestCaptureStatus({ slot, latestMeituan }: {
@@ -182,10 +191,17 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
   canConfigure: boolean
   onSaved: () => void
 }) {
+  const [showFullDay, setShowFullDay] = useState(false)
   const slots = [...view.slots].filter((item) => item.hour < 24).sort((a, b) => b.hour - a.hour)
   const slot = slots[0]
   const latestMeituan = slots.find((item) => item.current)?.current ?? null
   const prior = slot ? slots.find((item) => item.hour === slot.hour - 1) : undefined
+  const now = Date.now()
+  const closingCheck = now >= cutoffAt(view.businessDate, 24) ? view.closingCheck : null
+  const lastHour = closingCheck ? 24 : slot?.hour ?? 0
+  const shownHours = showFullDay ? Array.from({ length: 24 }, (_, index) => index + 1)
+    : [lastHour, lastHour - 1].filter((hour) => hour > 0)
+  const slotsByHour = new Map(slots.map((item) => [item.hour, item]))
   const { forecast, interval, pms, weather } = slot ?? {}
   const availability = pms?.available != null && pms.sold + pms.available > pms.capacity
     ? `PMS 报表可售 ${valueText(pms.available, ' 间')}（待核对），预测增量上限 ${valueText(pms.capacity - pms.sold, ' 间')}`
@@ -241,20 +257,53 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
         {slot && inputLabels[slot.inputStatus] ? <p role="status">{inputLabels[slot.inputStatus]}。</p> : null}
       </section>
     </div>
-    <div className="hourly-grid hourly-details">
+    <div className={`hourly-grid hourly-details${showFullDay ? ' hourly-details-expanded' : ''}`}>
       <section className="hourly-card">
-        <div className="hourly-row"><h3>美团时段漏斗</h3><small>相邻整点增量</small></div>
-        {slot ? <div className="hourly-scroll" tabIndex={0} role="region" aria-label="美团近两个时段漏斗">
+        <div className="hourly-row">
+          <h3>美团时段漏斗 <small>相邻整点增量</small></h3>
+          <button className="quiet-button hourly-funnel-toggle" type="button" aria-expanded={showFullDay}
+            aria-controls="hourly-funnel-table" onClick={() => setShowFullDay(!showFullDay)}>
+            {showFullDay ? '收起全天时段' : '查看全天时段'}
+          </button>
+        </div>
+        {shownHours.length ? <div id="hourly-funnel-table" className={`hourly-scroll${showFullDay ? ' hourly-close-table' : ''}`}
+          tabIndex={0} role="region" aria-label={showFullDay ? '美团全天时段漏斗' : '美团最近时段漏斗'}>
           <table>
-            <thead><tr><th scope="col">时段</th><th scope="col">曝光</th><th scope="col">浏览</th><th scope="col">支付</th><th scope="col">曝光→浏览</th><th scope="col">浏览→支付</th></tr></thead>
-            <tbody>{(prior ? [slot, prior] : [slot]).map((item) => <tr key={item.hour}>
-              <th scope="row">{intervalLabel(item.hour)}</th>
-              <td>{valueText(item.interval?.exposure)}</td><td>{valueText(item.interval?.browse)}</td><td>{valueText(item.interval?.paid)}</td>
-              <td>{rateText(item.interval?.exposureRate)}</td><td><strong>{rateText(item.interval?.paidRate)}</strong></td>
-            </tr>)}</tbody>
+            <thead><tr><th scope="col">时段</th><th scope="col">曝光</th><th scope="col">浏览</th><th scope="col">实际支付</th>
+              <th scope="col">曝光→浏览</th><th scope="col">浏览→支付</th>
+              {showFullDay ? <>
+                <th scope="col">预计支付</th><th scope="col">支付偏差</th>
+                <th scope="col">预计净售</th><th scope="col">实际净售</th><th scope="col">净售偏差</th><th scope="col">采集状态</th>
+              </> : null}
+            </tr></thead>
+            <tbody>{shownHours.map((hour) => {
+              const item = slotsByHour.get(hour)
+              const interval = item?.interval
+              const check = hour === 24 ? closingCheck : item?.nextCheck
+              const elapsed = now - cutoffAt(view.businessDate, hour)
+              const actualPaid = check?.actualPaid ?? interval?.paid
+              let status = '缺少整点记录'
+              if (interval?.status === 'READY') status = '已采集'
+              else if (interval?.status && intervalStates[interval.status]) status = intervalStates[interval.status]
+              else if (hour === 24 && actualPaid != null) status = '支付已核对'
+              else if (elapsed < 0) status = '未到整点'
+              else if (hour === 24) status = '待核对收盘支付'
+              else if (!item && elapsed < 20 * 60_000) status = '等待本轮采集'
+              return <tr key={hour}>
+                <th scope="row">{intervalLabel(hour)}</th>
+                <td>{valueText(interval?.exposure)}</td><td>{valueText(interval?.browse)}</td><td>{valueText(actualPaid)}</td>
+                <td>{rateText(interval?.exposureRate)}</td><td><strong>{rateText(interval?.paidRate)}</strong></td>
+                {showFullDay ? <>
+                  <td>{valueText(check?.predictedPaid, '', 2)}</td><td>{signed(check?.errorPaid, '', 2)}</td>
+                  <td>{valueText(check?.predictedRooms, '', 2)}</td><td>{valueText(check?.actualRooms)}</td>
+                  <td>{signed(check?.errorRooms, '', 2)}</td><td className="hourly-funnel-status">{status}</td>
+                </> : null}
+              </tr>
+            })}</tbody>
           </table>
-        </div> : <p>等待本营业日的首轮整点采集。</p>}
-        {gapExposure != null || gapPaid != null ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
+        </div> : <p id="hourly-funnel-table">等待首个小时结束后的整点采集。</p>}
+        {showFullDay ? <p>支付以单计，净售以间计。偏差为该时段的预测减去实绩。缺少核验数据时显示「—」。</p> : null}
+        {!closingCheck && (gapExposure != null || gapPaid != null) ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
       </section>
       <section className="hourly-card hourly-context">
         <div className="hourly-row"><h3>调价与天气</h3>
@@ -281,7 +330,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
         </div>
       </section>
     </div>
-    <NextCheck slot={slot} />
+    <NextCheck slot={slot} closingCheck={closingCheck} />
     <p className="hourly-disclaimer">预计出租率以 PMS 全渠道当前已售为基数，加上剩余时段的美团预计净售。</p>
   </>
 }
@@ -321,7 +370,7 @@ function CloseReview({ view }: { view: HourlyForecastView }) {
   const { midnight, final } = view.close
   const slots = [...view.slots].sort((a, b) => a.hour - b.hour).filter((slot) => slot.hour > 0 && slot.hour < 24)
   const last = [...slots].reverse().find((slot) => slot.forecast?.expectedSold != null)
-  const lastCheck = [...slots].reverse().find((slot) => slot.nextCheck)
+  const lastCheck = slots[slots.length - 1]
   return <>
     <div className="hourly-close-cards">
       <section className="hourly-card"><h3>24:00 收盘快照</h3><strong>{valueText(midnight?.sold, ' 间')}</strong><p>{midnight ? `出租率 ${valueText(pmsRate(midnight), '%')} · 数据 ${localTime(midnight.observedAt)}` : '等待当天收盘快照'}</p></section>
@@ -365,7 +414,7 @@ function CloseReview({ view }: { view: HourlyForecastView }) {
         </> : <p>等待足够的同日同整点预测和最终核定数据。</p>}
       </section>
     </div>
-    <NextCheck slot={lastCheck} />
+    <NextCheck slot={lastCheck} closingCheck={view.closingCheck} />
   </>
 }
 

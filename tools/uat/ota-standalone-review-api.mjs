@@ -13561,7 +13561,7 @@ const forecastPlatformProof = (date) => {
   const beginning = Date.parse(`${date}T00:00:00+08:00`)
   const now = Date.now()
   const final = finalizedForecastProof(row, date, now)
-  const hourly = Object.fromEntries(Array.from({ length: 23 }, (_, index) => index + 1).flatMap(hour => {
+  const hourly = Object.fromEntries(Array.from({ length: 24 }, (_, index) => index + 1).flatMap(hour => {
     const value = row.hourly?.[hour]
     const verifiedAt = Date.parse(value?.verifiedAt)
     return value?.verified === true && value.hour === hour && Number.isSafeInteger(value.netRooms)
@@ -13594,7 +13594,7 @@ const hourlyForecastPilot = createHourlyForecastPilot({
         verifiedAt: final.verifiedAt }] : []
     })
   },
-  readRoomActivity: ({ date, hour }) => forecastPlatformProof(date)?.hourly?.[hour] ?? null,
+  readRoomActivity: ({ date }) => forecastPlatformProof(date)?.hourly ?? null,
   async readPms({ date, cutoff, mode }) {
     const hotel = forecastHotel()
     if (!hotel?.collectionEnabled) return null
