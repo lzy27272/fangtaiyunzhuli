@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { calculateHourlyForecast, summarizeForecastAccuracy } from './ota-hourly-forecast-model.mjs'
+import { calculateHourlyForecast, summarizeForecastAccuracy, summarizeHourlyOperatingCheck } from './ota-hourly-forecast-model.mjs'
 
 export const HOURLY_FORECAST_HOTEL_ID = '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
 export const HOURLY_FORECAST_TENANT_ID = '10000000-0000-4000-8000-000000000001'
@@ -315,8 +315,9 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
     const closingPaid = count(finalPaid) && count(last?.current?.paid) && finalPaid >= last.current.paid
       ? finalPaid - last.current.paid : null
     const closingCheck = periodCheck(24, last, closingPaid, null, roomActivity?.[24])
+    const operatingCheck = summarizeHourlyOperatingCheck({ date, slot: slots.at(-1), history })
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
-      slots, closingCheck, closingInterval, closingRoomNightInterval, roomNightGapTotals, roomActivity,
+      slots, closingCheck, closingInterval, closingRoomNightInterval, roomNightGapTotals, roomActivity, operatingCheck,
       priceChanges: day.priceChanges, close: checked.close, metrics,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }

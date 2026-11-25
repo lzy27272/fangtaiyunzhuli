@@ -350,12 +350,19 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
     && (view.capabilities.roomCalibrationConfigured === false || missing.includes('ROOM_ORDER_CALIBRATION_INSUFFICIENT'))
   const hasPriceMix = Boolean(slot?.priceChangesInInterval?.length || forecast?.confidence === 'PRICE_CHANGED_DURING_INTERVAL')
   const weatherLinks = weatherSources(weather?.attributions)
+  const check = view.operatingCheck
+  const operatingCheck = slot && check?.hour === slot.hour && Number.isFinite(Date.parse(check.cutoffAt))
+    && dateInShanghai(new Date(check.cutoffAt)) === view.businessDate ? check : null
+  const reference = operatingCheck?.reference && operatingCheck.reference.date < view.businessDate
+    ? operatingCheck.reference : null
+  const exposureChange = operatingCheck && reference && reference.exposure > 0
+    ? (operatingCheck.funnel.exposure - reference.exposure) / reference.exposure * 100 : null
   return <>
     {slot ? <LatestCaptureStatus slot={slot} latestMeituan={latestMeituan} latestRoomNights={latestRoomNights} /> : null}
     <div className="hourly-grid hourly-hero">
       <section className="hourly-card hourly-primary">
         <div className="hourly-headline">
-          <div><h3>预计 24:00 出租率</h3><strong>{valueText(forecast?.expectedOccupancy, '%')}</strong>
+          <div><h3>24:00 出租率（美团情景）</h3><strong>{valueText(forecast?.expectedOccupancy, '%')}</strong>
             <p>{forecast?.expectedSold != null && pms ? `预计已售 ${valueText(forecast.expectedSold)} / ${valueText(pms.capacity)} 间`
               : slot?.pmsBasisCorrected ? correctedForecastStatus : slot?.pmsRecoveredForStayDate ? '当时未生成预测' : '本轮暂无预测'}</p>
           </div>
@@ -375,6 +382,35 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
         {slot && forecast?.nextHourRooms != null ? <p>{hours(slot.hour)}–{hours(slot.hour + 1)} 预计净售 {valueText(forecast.nextHourRooms, ' 间', 2)}。</p> : null}
         <p>{conversionStatus}。</p>
         {forecast?.browseBasis && browseBasis[forecast.browseBasis] ? <p>{browseBasis[forecast.browseBasis]}。</p> : null}
+        {operatingCheck ? <>
+          <p><strong>PMS 当前距满房 {valueText(operatingCheck.roomsToFull, ' 间')}</strong>
+            {operatingCheck.sellableToFull != null ? `，按 PMS 报表最多可补 ${valueText(operatingCheck.sellableToFull, ' 间')}` : ''}。
+            {operatingCheck.remainingRoomGap != null
+              ? `叠加美团预计新增后仍差 ${valueText(operatingCheck.remainingRoomGap, ' 间')}。情景未计入其他渠道后续订单。`
+              : '美团情景缺少可核验的房量预测。'}</p>
+          {operatingCheck.paidOrdersNeeded != null && operatingCheck.paidOrdersNeeded > 0 ? <p>若仅靠美团补足当前差额，估算还需新增支付
+            {' '}{valueText(operatingCheck.paidOrdersNeeded, ' 单')}
+            {operatingCheck.requiredPaidRate != null ? `。按预计剩余浏览，所需支付转化率为 ${rateText(operatingCheck.requiredPaidRate)}` : ''}。
+            {operatingCheck.requiredPaidRate != null && operatingCheck.requiredPaidRate > 100
+              ? '所需转化率超过 100%，当前预计浏览无法单独补足该差额。' : ''}</p> : null}
+          {operatingCheck.lowSample || operatingCheck.browseProxy ? <p>
+            {operatingCheck.lowSample ? '本时段样本较少，情景试算仅供观察。' : ''}
+            {operatingCheck.browseProxy ? '剩余浏览采用历史预订时段分布代理估算。' : ''}
+          </p> : null}
+          <p><strong>{view.businessDate} 截至 {hours(operatingCheck.hour)} 累计漏斗</strong>
+            {' '}（平台更新 {localTime(operatingCheck.cutoffAt)}）：曝光 {valueText(operatingCheck.funnel.exposure)}、
+            浏览 {valueText(operatingCheck.funnel.browse)}（曝光→浏览 {rateText(operatingCheck.funnel.exposureRate)}）、
+            支付 {valueText(operatingCheck.funnel.paid)} 单（浏览→支付 {rateText(operatingCheck.funnel.paidRate)}）。</p>
+          {reference ? <p><strong>最近参考日 {reference.date} 同一截止小时</strong> · 曝光 {valueText(reference.exposure)}、
+            浏览 {valueText(reference.browse)}（曝光→浏览 {rateText(reference.exposureRate)}）、
+            支付 {valueText(reference.paid)} 单（浏览→支付 {rateText(reference.paidRate)}）。
+            已有 {valueText(operatingCheck.comparableDays)} 个同一截止小时的历史日。</p>
+            : <p>暂无同截止小时的历史可比日。</p>}
+          {reference ? <p>较参考日，曝光 {signed(exposureChange, '%')}，曝光到浏览 {signed(subtract(operatingCheck.funnel.exposureRate, reference.exposureRate), ' 个百分点', 2)}，
+            浏览到支付 {signed(subtract(operatingCheck.funnel.paidRate, reference.paidRate), ' 个百分点', 2)}。</p> : null}
+          <p>{operatingCheck.lowSample || operatingCheck.comparableDays < 3 ? '参考样本少，差异仅供排查。' : ''}
+            曝光下降先查渠道可售、搜索曝光和活动状态。浏览转化下降查首图、标题和展示价。支付转化下降查房型库存、含税总价和预订条件。</p>
+        </> : null}
         {slot?.current && slot.hour > 0 && missing.includes('BROWSE_HISTORY_INSUFFICIENT')
           ? <p>待取得有效的 24 小时预订占比或积累可比的历史浏览记录。</p> : null}
         {calibrationPending ? <p>{view.capabilities.roomCalibrationConfigured === false

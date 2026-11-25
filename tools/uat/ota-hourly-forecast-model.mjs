@@ -254,6 +254,48 @@ export function calculateHourlyForecast({
   }
 }
 
+export function summarizeHourlyOperatingCheck({ date, slot, history = [] } = {}) {
+  const { hour, current, pms, forecast } = slot ?? {}
+  if (!validDate(date) || !Number.isInteger(hour) || hour < 1 || hour > 23
+    || current?.period !== 'LIVE' || snapshotProblem(current, date, hour)) return null
+
+  const funnel = (snapshot) => {
+    const { exposure, browse, paid } = snapshot
+    const exposureRate = amount(browse, exposure)
+    const paidRate = amount(paid, browse)
+    return { exposure, browse, paid,
+      exposureRate: exposureRate === null ? null : round(exposureRate),
+      paidRate: paidRate === null ? null : round(paidRate) }
+  }
+  const offset = time(current.sourceAt) - slotTime(date, hour)
+  const comparable = history.flatMap(day => {
+    if (!validDate(day?.date) || day.date >= date) return []
+    const snapshot = day.slots?.find(item => item.hour === hour)?.current
+    if (snapshot?.period !== 'LIVE' || snapshotProblem(snapshot, day.date, hour)) return []
+    const sourceOffset = time(snapshot.sourceAt) - slotTime(day.date, hour)
+    if (Math.abs(sourceOffset - offset) > 10 * 60_000) return []
+    return [{ date: day.date, ...funnel(snapshot) }]
+  })
+  const cohort = chooseHistory(comparable, date).rows
+  const reference = [...cohort].sort((a, b) => b.date.localeCompare(a.date))[0] ?? null
+
+  const validInventory = validPms(pms, date, hour) && pms.available <= pms.capacity
+  const roomsToFull = validInventory ? pms.capacity - pms.sold : null
+  const sellableToFull = roomsToFull === null ? null : Math.min(roomsToFull, pms.available)
+  const remainingRoomGap = roomsToFull !== null && finite(forecast?.remainingRooms)
+    ? round(Math.max(0, roomsToFull - forecast.remainingRooms)) : null
+  const factor = forecast?.roomsPerPaid
+  const paidOrdersNeeded = roomsToFull === 0 ? 0
+    : roomsToFull !== null && sellableToFull === roomsToFull && finite(factor) && factor > 0
+      ? Math.ceil(roomsToFull / factor) : null
+  const browse = forecast?.remainingBrowse
+  const requiredPaidRate = paidOrdersNeeded !== null && finite(browse) && browse > 0
+    ? round(paidOrdersNeeded / browse * 100) : null
+  return { hour, cutoffAt: current.sourceAt, funnel: funnel(current), reference, comparableDays: cohort.length,
+    roomsToFull, sellableToFull, remainingRoomGap, paidOrdersNeeded, requiredPaidRate,
+    lowSample: forecast?.confidence === 'LOW_SAMPLE', browseProxy: forecast?.browseBasis === 'BOOKING_SHARE_PROXY' }
+}
+
 export function summarizeForecastAccuracy(days, { methods = ['historical', 'latest', 'weather'] } = {}) {
   const keys = [...new Set(methods)]
   const samples = keys.length ? days.flatMap(day => {

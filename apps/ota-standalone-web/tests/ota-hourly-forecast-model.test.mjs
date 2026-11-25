@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { calculateHourlyForecast, summarizeForecastAccuracy } from '../../../tools/uat/ota-hourly-forecast-model.mjs'
+import { calculateHourlyForecast, summarizeForecastAccuracy, summarizeHourlyOperatingCheck } from '../../../tools/uat/ota-hourly-forecast-model.mjs'
 
 const date = '2026-11-23'
 const at = (day, hour, minute = '00') => `${day}T${String(hour).padStart(2, '0')}:${minute}:00+08:00`
@@ -157,4 +157,35 @@ test('accuracy pairs the same cutoff and finalized outcome for all competing var
     { key: 'weather', maeRooms: 1, maeOccupancy: 2, biasRooms: 1, biasOccupancy: 2 },
   ])
   assert.equal(summarizeForecastAccuracy([samples], { methods: ['latest','historical'] }).pairedSamples, 2)
+})
+
+test('operating check uses same-cutoff merchant readings and treats the full-house target as a separate scenario', () => {
+  const dayData = (day, exposure, browse, paid, minute = '04') => ({
+    date: day, slots: [{ hour: 14, current: { hour: 14, period: 'LIVE', exposure, browse, paid, sourceAt: at(day, 14, minute) } }],
+  })
+  const today = '2026-11-25'
+  const slot = { ...dayData(today, 902, 119, 9).slots[0],
+    pms: { capacity: 71, sold: 17, available: 56, observedAt: at(today, 14, '02') },
+    forecast: { remainingRooms: 4.66, remainingBrowse: 124.18, roomsPerPaid: 0.68,
+      confidence: 'LOW_SAMPLE', browseBasis: 'BOOKING_SHARE_PROXY' },
+  }
+  const result = summarizeHourlyOperatingCheck({ date: today, slot,
+    history: [dayData('2026-11-23', 1000, 100, 9, '18'), dayData('2026-11-24', 1184, 160, 9), dayData(today, 900, 900, 900)] })
+  assert.equal(result.comparableDays, 1)
+  assert.deepEqual(result.funnel, { exposure: 902, browse: 119, paid: 9, exposureRate: 13.19, paidRate: 7.56 })
+  assert.deepEqual(result.reference, { date: '2026-11-24', exposure: 1184, browse: 160, paid: 9, exposureRate: 13.51, paidRate: 5.63 })
+  assert.equal(result.roomsToFull, 54)
+  assert.equal(result.sellableToFull, 54)
+  assert.equal(result.remainingRoomGap, 49.34)
+  assert.equal(result.paidOrdersNeeded, 80)
+  assert.equal(result.requiredPaidRate, 64.42)
+  assert.equal(result.lowSample, true)
+  assert.equal(result.browseProxy, true)
+
+  const constrained = summarizeHourlyOperatingCheck({ date: today, slot: { ...slot, pms: { ...slot.pms, available: 12 } } })
+  assert.equal(constrained.sellableToFull, 12)
+  assert.equal(constrained.paidOrdersNeeded, null)
+  assert.equal(constrained.requiredPaidRate, null)
+  const unverified = summarizeHourlyOperatingCheck({ date: today, slot: { ...slot, current: { ...slot.current, period: 'YESTERDAY' } } })
+  assert.equal(unverified, null)
 })

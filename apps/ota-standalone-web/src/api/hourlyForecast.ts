@@ -82,6 +82,20 @@ export interface HourlyForecastView {
   businessDate: string
   state: 'READY' | 'WARMING_UP' | 'DISABLED'
   slots: HourlyForecastSlot[]
+  operatingCheck?: {
+    hour: number
+    cutoffAt: string
+    funnel: { exposure: number; browse: number; paid: number; exposureRate: number | null; paidRate: number | null }
+    reference: { date: string; exposure: number; browse: number; paid: number; exposureRate: number | null; paidRate: number | null } | null
+    comparableDays: number
+    roomsToFull: number | null
+    sellableToFull: number | null
+    remainingRoomGap: number | null
+    paidOrdersNeeded: number | null
+    requiredPaidRate: number | null
+    lowSample: boolean
+    browseProxy: boolean
+  } | null
   priceChanges: (PriceChangeInput & { id: string; recordedAt: string })[]
   close: { midnight: HourlyPmsSnapshot | null; final: HourlyPmsSnapshot | null }
   closingCheck?: HourlyForecastCheck | null
