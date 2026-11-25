@@ -42,7 +42,7 @@ const pmsSampleLabel = (slot: HourlyForecastSlot) => {
   if (slot.pmsBasisCorrected) return 'PMS 房量已按入住日校正'
   return 'PMS 已保存房量快照'
 }
-const correctedForecastStatus = '旧预测口径待复核'
+const correctedForecastStatus = '原预测房量口径失效'
 
 const intervalStates: Record<string, string> = {
   CUTOFF_UNAVAILABLE: '00:00 是本营业日起点，首个可比较时段为 00:00–01:00',
@@ -70,6 +70,15 @@ const inputLabels: Record<string, string> = {
   OTA_HOURLY_SOURCE_TIME_UNVERIFIED: '美团来源日期或更新时间待核对',
   OTA_HOURLY_PLATFORM_UNAVAILABLE: '美团整点采集暂不可用',
   OTA_CLOUD_IN_USE: '当前美团工作台正用于登录或核对，等待下一次采集',
+}
+
+const roomNightIssues: Record<string, string> = {
+  MEITUAN_DATA_ROOM_NIGHTS_CARD_MISSING: '平台间夜指标缺项',
+  MEITUAN_DATA_ROOM_NIGHTS_CARD_EMPTY: '平台间夜指标未给数值',
+  MEITUAN_DATA_ROOM_NIGHTS_CARD_DUPLICATE: '平台间夜指标重复',
+  MEITUAN_DATA_ROOM_NIGHTS_CARD_SCHEMA_UNVERIFIED: '间夜指标口径待核对',
+  MEITUAN_DATA_ROOM_NIGHTS_CARD_VALUE_UNVERIFIED: '间夜数值待核对',
+  MEITUAN_DATA_ROOM_NIGHTS_CUTOFF_UNVERIFIED: '平台更新时间不在整点范围',
 }
 
 function weatherSources(attributions?: string[]) {
@@ -211,6 +220,8 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
   const gapExposure = subtract(latest?.interval?.exposureRate, prior?.interval?.exposureRate)
   const gapPaid = subtract(latest?.interval?.paidRate, prior?.interval?.paidRate)
   const hasClosingComparison = Boolean(view.closingInterval || view.closingRoomNightInterval)
+  const roomNightGapTotals = view.roomNightGapTotals?.filter((total) =>
+    total.toHour >= shownHours[0] && total.fromHour < elapsedHours) ?? []
   return <section className="hourly-card">
     <div className="hourly-row">
       <div><h3>各时段采集与预测</h3>
@@ -253,7 +264,7 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
             if (roomNightInterval) roomNightStatus = closing ? '日终汇总对照' : '已计算'
             else if (closing) roomNightStatus = '待核对日终间夜'
             else if (item?.roomNights) roomNightStatus = priorRoomNights ? '快照时间待核对' : '缺上一整点快照'
-            else if (item?.roomNightsIssue) roomNightStatus = '本轮间夜未读到'
+            else if (item?.roomNightsIssue) roomNightStatus = roomNightIssues[item.roomNightsIssue] ?? '本轮间夜未读到'
             else if (!item && waiting) roomNightStatus = '等待本轮间夜采集'
             else if (priorRoomNights) roomNightStatus = '缺本轮间夜快照'
             let forecastStatus = valueText(item?.forecast?.expectedOccupancy, '%', 2)
@@ -279,7 +290,10 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
                 : closing ? '缺午夜 PMS 快照' : !item && waiting ? '等待采集' : pmsUnavailable(item)}</td>
               <td className={item?.forecast?.expectedOccupancy == null ? 'hourly-funnel-status' : undefined}>{forecastStatus}</td>
               <td>{valueText(check?.predictedPaid, '', 2)}</td><td>{signed(check?.errorPaid, '', 2)}</td>
-              <td>{valueText(check?.predictedRooms, '', 2)}</td><td>{valueText(check?.actualRooms)}</td>
+              <td>{valueText(check?.predictedRooms ?? slotsByHour.get(hour - 1)?.forecast?.nextHourRooms, '', 2)}</td>
+              <td className={check?.actualRooms == null ? 'hourly-funnel-status' : undefined}>
+                {check?.actualRooms == null ? !item && waiting && !closing ? '待采集' : '待订单核验' : valueText(check.actualRooms)}
+              </td>
               <td>{signed(check?.errorRooms, '', 2)}</td>
               <td>{signed(roomNightInterval?.sold)}</td><td>{signed(roomNightInterval?.stayed)}</td><td>{signed(roomNightInterval?.gapChange)}</td>
               <td className="hourly-funnel-status">{roomNightStatus}</td>
@@ -287,6 +301,11 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
           })}</tbody>
         </table>
       </div>
+      {roomNightGapTotals.map((total) => <p key={total.toHour}>
+        {hours(total.fromHour)}–{hours(total.toHour)} 间夜合计（平台快照 {localTime(total.fromAt)} → {localTime(total.toAt)}）：
+        销售 {signed(total.sold, ' 间夜')}、入住 {signed(total.stayed, ' 间夜')}、差额变化 {signed(total.gapChange, ' 间夜')}。
+        该区间缺少中间整点快照，无法细分到每小时。
+      </p>)}
       {hasClosingComparison ? <p>23:00–24:00 为美团日终汇总与 23:00 整点采集的对照。</p> : null}
       <p>支付以单计，净售以间计。间夜差额变化为销售间夜增量减入住间夜增量。缺少核验数据时显示「—」。</p>
       {elapsedHours < 24 && (gapExposure != null || gapPaid != null) ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
@@ -350,6 +369,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
           <div><dt>预计支付</dt><dd>{valueText(forecast?.remainingPaid, ' 单')}</dd></div>
           <div><dt>当晚净售</dt><dd>{valueText(forecast?.remainingRooms, ' 间')}</dd></div>
         </dl>
+        {slot && forecast?.nextHourRooms != null ? <p>{hours(slot.hour)}–{hours(slot.hour + 1)} 预计净售 {valueText(forecast.nextHourRooms, ' 间', 2)}。</p> : null}
         <p>{conversionStatus}。</p>
         {forecast?.browseBasis && browseBasis[forecast.browseBasis] ? <p>{browseBasis[forecast.browseBasis]}。</p> : null}
         {slot?.current && slot.hour > 0 && missing.includes('BROWSE_HISTORY_INSUFFICIENT')
@@ -357,7 +377,7 @@ function LatestForecast({ view, context, canConfigure, onSaved }: {
         {calibrationPending ? <p>{view.capabilities.roomCalibrationConfigured === false
           ? '美团当晚净售数据源尚未接入，暂无法将预计支付单数换算为净售间数。'
           : '待积累可核对的支付订单和当晚净售配对记录。'}</p> : null}
-        {slot?.pmsBasisCorrected ? <p>PMS 房量已按入住日校正，本轮的净售和出租率预测待复核。</p> : null}
+        {slot?.pmsBasisCorrected ? <p>原预测使用了校正前的 PMS 房量，已从预测对账中排除。</p> : null}
         {slot && inputLabels[slot.inputStatus] ? <p role="status">{inputLabels[slot.inputStatus]}。</p> : null}
       </section>
     </div>

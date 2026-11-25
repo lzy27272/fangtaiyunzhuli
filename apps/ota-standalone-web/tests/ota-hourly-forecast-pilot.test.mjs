@@ -174,6 +174,30 @@ test('a verified recovery supplies a missing Beijing cutoff without replacing fo
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).days[date].slots[0].roomNights, null)
 })
 
+test('missing room-night cutoffs show only the verified range total until the middle snapshot arrives', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-nights-gap-')), 'pilot.json')
+  const slots = [
+    { hour: 10, roomNights: { sold: 7, stayed: 7, sourceAt: at(date, 10, 4) } },
+    { hour: 11, roomNights: null },
+    { hour: 12, roomNights: { sold: 8, stayed: 8, sourceAt: at(date, 12, 8) } },
+  ]
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: { slots, priceChanges: [], close: { midnight: null, final: null } } } }))
+  let evidence
+  const pilot = createHourlyForecastPilot({ path, now: () => new Date(at(date, 12, 20)), readRoomNightEvidence: () => evidence })
+  const incomplete = pilot.view(date)
+  assert.deepEqual(incomplete.roomNightGapTotals, [
+    { fromHour: 10, toHour: 12, sold: 1, stayed: 1, gapChange: 0, fromAt: at(date, 10, 4), toAt: at(date, 12, 8) },
+  ])
+  assert.equal(incomplete.slots[1].roomNightInterval, null)
+  assert.equal(incomplete.slots[2].roomNightInterval, null)
+  evidence = { 11: { period: 'LIVE', businessDate: date, sold: 7, stayed: 8,
+    sourceUpdatedAt: at(date, 11, 4), observedAt: at(date, 11, 5) } }
+  const reconciled = pilot.view(date)
+  assert.deepEqual(reconciled.roomNightGapTotals, [])
+  assert.equal(reconciled.slots[1].roomNightInterval.sold, 0)
+  assert.equal(reconciled.slots[2].roomNightInterval.sold, 1)
+})
+
 test('a dated Meituan daily report supplies the 23:00 closing comparison without inventing room net sales', () => {
   const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-closing-report-')), 'pilot.json')
   const current = { hour: 23, period: 'LIVE', sourceAt: at(date, 23, 4), exposure: 2697, browse: 345, paid: 17 }

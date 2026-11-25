@@ -260,8 +260,17 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       roomNights: slot.roomNights ?? roomNightsForCutoff(evidence?.[slot.hour], date, slot.hour, viewedAt) }))
     const byHour = new Map(publicSlots.map(slot => [slot.hour, slot]))
     const roomActivity = readRoomActivity({ date })
+    const roomNightGapTotals = []
+    let previousRoomNightSlot = null
     const slots = publicSlots.map(slot => {
       const previous = byHour.get(slot.hour - 1)
+      if (slot.roomNights) {
+        if (previousRoomNightSlot && slot.hour > previousRoomNightSlot.hour + 1) {
+          const total = roomNightInterval(previousRoomNightSlot.roomNights, slot.roomNights)
+          if (total) roomNightGapTotals.push({ fromHour: previousRoomNightSlot.hour, toHour: slot.hour, ...total })
+        }
+        previousRoomNightSlot = slot
+      }
       const savedCheck = previous?.pmsBasisCorrected && slot.nextCheck
         ? { ...slot.nextCheck, predictedRooms: null } : slot.nextCheck
       return { ...slot, roomNightInterval: roomNightInterval(previous?.roomNights, slot.roomNights),
@@ -278,7 +287,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       ? finalPaid - last.current.paid : null
     const closingCheck = periodCheck(24, last, closingPaid, null, roomActivity?.[24])
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
-      slots, closingCheck, closingInterval, closingRoomNightInterval,
+      slots, closingCheck, closingInterval, closingRoomNightInterval, roomNightGapTotals,
       priceChanges: day.priceChanges, close: checked.close, metrics,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }

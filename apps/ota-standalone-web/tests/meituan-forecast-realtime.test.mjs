@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   isMeituanLiveFunnelResponse, isMeituanLiveRoomNightsResponse, isMeituanWeeklyBookingResponse,
-  projectMeituanLiveFunnel, projectMeituanLiveRoomNights, projectMeituanWeeklyBookings,
+  projectMeituanLiveFunnel, projectMeituanLiveRoomNights, projectMeituanWeeklyBookings, readMeituanRoomNights,
 } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 
 const frame = {}
@@ -60,15 +60,65 @@ test('live room nights keep exact zeroes and require the current Beijing source 
     businessDate: '2026-11-24', sourceUpdatedAt: '2026-11-24T13:48:00.000Z', observedAt,
     period: 'LIVE', sold: 23, stayed: 0,
   })
-  for (const cards of [[sold], [sold, sold, stayed], [sold, { ...stayed, title: '满房率' }],
-    [sold, { ...stayed, value: '-' }], [sold, { ...stayed, unit: '万' }]]) {
+  for (const [cards, error] of [
+    [[sold], /CARD_MISSING/],
+    [[sold, sold, stayed], /CARD_DUPLICATE/],
+    [[sold, { ...stayed, title: '满房率' }], /CARD_SCHEMA_UNVERIFIED/],
+    [[sold, { ...stayed, value: '-' }], /CARD_EMPTY/],
+    [[sold, { ...stayed, value: 'unknown' }], /CARD_VALUE_UNVERIFIED/],
+    [[sold, { ...stayed, unit: '万' }], /CARD_SCHEMA_UNVERIFIED/],
+  ]) {
     assert.throws(() => projectMeituanLiveRoomNights({ ...root, data: { ...root.data, cards } }, observedAt),
-      /ROOM_NIGHTS_UNVERIFIED/)
+      error)
   }
   assert.throws(() => projectMeituanLiveRoomNights(root, '2026-11-24T15:00:01.000Z'), /UPDATE_STALE/)
   assert.throws(() => projectMeituanLiveRoomNights(root, '2026-11-24T16:02:00.000Z'), /DATE_MISMATCH/)
   assert.throws(() => projectMeituanLiveRoomNights({ ...root, data: { ...root.data,
     rtDataUpdateTime: '数据更新时间：2026/02/30 21:48' } }, observedAt), /TIME_UNVERIFIED/)
+})
+
+test('transient missing or empty room-night card is reconfirmed once in the same scoped session', async () => {
+  const sold = { id: 'PAY_ROOMNIGHT', title: '销售间夜', value: '23', unit: null, suffix: '间夜' }
+  const stayed = { id: 'CONSUME_ROOMNIGHT_SPLIT_EX_7DAYS_REFUND', title: '入住间夜', value: 0, unit: null, suffix: '间夜' }
+  const root = cards => ({ status: 0, data: { cards, rtDataUpdateTime: '数据更新时间：2026/11/24 21:48' } })
+  const home = 'https://eb.meituan.com/api/v1/ebooking/home/businessData?poiId=123456&partnerId=654321&dataScope=vpoi&deviceType=1&dateRange=0'
+  const observedAt = '2026-11-24T13:48:22.000Z'
+  const makeBrowser = payloads => {
+    const clicks = []
+    const frame = { url: () => 'https://eb.meituan.com/newhb-sub-app/data-center-pc/index.html' }
+    frame.getByText = label => {
+      const node = { filter: () => node, first: () => node, count: async () => 1,
+        waitFor: async () => {}, click: async () => { clicks.push(label) }, locator: () => frame }
+      return node
+    }
+    let reads = 0
+    const page = { waitForResponse: async predicate => {
+      const payload = payloads[reads++]
+      const result = { ...response(home, frame), status: () => payload.status ?? 200,
+        body: async () => Buffer.from(JSON.stringify(payload.root ?? root([sold, stayed]))) }
+      assert.equal(predicate(result), true)
+      return result
+    } }
+    return { frame, page, clicks, reads: () => reads }
+  }
+  for (const cards of [[sold], [sold, { ...stayed, value: '-' }]]) {
+    const browser = makeBrowser([{ root: root(cards) }, { root: root([sold, stayed]) }])
+    const result = await readMeituanRoomNights({ ...browser, scope, now: () => new Date(observedAt) })
+    assert.equal(result.sold, 23)
+    assert.equal(result.stayed, 0)
+    assert.equal(browser.reads(), 2)
+    assert.deepEqual(browser.clicks.filter(label => label === '昨日' || label === '今日实时'),
+      ['昨日', '今日实时', '昨日', '今日实时'])
+  }
+  for (const [payload, error] of [
+    [{ status: 403 }, /MEITUAN_DATA_HTTP_403/],
+    [{ root: root([sold, sold, stayed]) }, /CARD_DUPLICATE/],
+    [{ root: root([sold, { ...stayed, value: 'unknown' }]) }, /CARD_VALUE_UNVERIFIED/],
+  ]) {
+    const browser = makeBrowser([payload])
+    await assert.rejects(readMeituanRoomNights({ ...browser, scope, now: () => new Date(observedAt) }), error)
+    assert.equal(browser.reads(), 1)
+  }
 })
 
 test('the booking curve requires a scoped 7-day report and exactly 24 valid hours', () => {
