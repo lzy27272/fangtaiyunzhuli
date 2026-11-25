@@ -22,11 +22,10 @@
 .hourly-controls button, .hourly-context button, .hourly-price-dialog button, .hourly-funnel-toggle { min-height: 44px; }
 .hourly-controls label { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: .82rem; }
 .hourly-forecast input { color: var(--hourly-ink); background: #fff; border: 1px solid #b9cdc2; border-radius: 6px; min-height: 44px; padding: 7px 10px; font: inherit; }
-.hourly-view-nav button[aria-pressed="true"] { color: #084c39; border-color: #8fbbaa; background: var(--hourly-mint); }
+.hourly-controls button[aria-pressed="true"] { color: #084c39; border-color: #8fbbaa; background: var(--hourly-mint); }
 .hourly-grid { display: grid; gap: 14px; }
 .hourly-hero { grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr); }
 .hourly-details { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
-.hourly-details-expanded { grid-template-columns: minmax(0, 1fr); }
 .hourly-card { min-width: 0; padding: 16px 18px; border: 1px solid var(--hourly-line); border-radius: 10px; background: #fff; }
 .hourly-card > p:not(:first-child) { margin-top: 8px; font-size: .85rem; }
 .hourly-capture-status { background: #f7fcf9; border-color: #b4d4c7; }
@@ -67,7 +66,10 @@
 .hourly-chart svg { display: block; width: 100%; }
 .hourly-chart text { font-size: 13px; fill: var(--hourly-muted); }
 .hourly-close-table { max-height: 368px; }
-.hourly-close-table thead { position: sticky; top: 0; z-index: 1; background: #fff; }
+.hourly-funnel-table { max-height: 466px; }
+.hourly-close-table thead, .hourly-funnel-table thead { position: sticky; top: 0; z-index: 1; background: #fff; }
+.hourly-funnel-table tbody th { position: sticky; left: 0; background: #fff; }
+.hourly-funnel-table thead th:first-child { position: sticky; left: 0; background: #fff; }
 .hourly-price-dialog { width: min(454px, calc(100vw - 24px)); max-height: calc(100vh - 24px); color: var(--hourly-ink); background: #fff; border: 1px solid var(--hourly-line); border-radius: 10px; padding: 20px; }
 .hourly-price-dialog::backdrop { background: rgb(18 45 35 / .55); }
 .hourly-price-dialog form { display: grid; gap: 11px; }

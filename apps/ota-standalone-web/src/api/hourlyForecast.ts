@@ -53,6 +53,9 @@ export interface HourlyForecastSlot {
     toAt?: string
   } | null
   pms: HourlyPmsSnapshot | null
+  pmsPreviousBusinessDate?: string | null
+  pmsRecoveredForStayDate?: boolean
+  pmsBasisCorrected?: boolean
   weather: {
     asOf: string | null
     observedAt: string | null
@@ -82,6 +85,8 @@ export interface HourlyForecastView {
   priceChanges: (PriceChangeInput & { id: string; recordedAt: string })[]
   close: { midnight: HourlyPmsSnapshot | null; final: HourlyPmsSnapshot | null }
   closingCheck?: HourlyForecastCheck | null
+  closingInterval?: HourlyForecastSlot['interval']
+  closingRoomNightInterval?: HourlyForecastSlot['roomNightInterval']
   metrics: {
     pairedDays: number
     pairedSamples: number

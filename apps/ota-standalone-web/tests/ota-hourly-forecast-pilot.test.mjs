@@ -174,6 +174,59 @@ test('a verified recovery supplies a missing Beijing cutoff without replacing fo
   assert.equal(JSON.parse(readFileSync(path, 'utf8')).days[date].slots[0].roomNights, null)
 })
 
+test('a dated Meituan daily report supplies the 23:00 closing comparison without inventing room net sales', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-closing-report-')), 'pilot.json')
+  const current = { hour: 23, period: 'LIVE', sourceAt: at(date, 23, 4), exposure: 2697, browse: 345, paid: 17 }
+  const slots = [{ hour: 23, current, roomNights: { sold: 27, stayed: 19, sourceAt: at(date, 23, 4) } }]
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: { slots, priceChanges: [], close: { midnight: null, final: null } } } }))
+  const report = { source: 'MEITUAN_OFFICIAL_DAY_REPORT', businessDate: date, verified: true,
+    observedAt: at('2026-11-24', 10), verifiedAt: at('2026-11-24', 10, 5),
+    exposure: 2957, browse: 360, paid: 17, sold: 27, stayed: 21 }
+  let now = at('2026-11-24', 10, 4)
+  const pilot = createHourlyForecastPilot({ path, now: () => new Date(now), readMeituanDayClose: () => report })
+  assert.equal(pilot.view(date).closingInterval, null)
+  now = at('2026-11-24', 10, 5)
+  const view = pilot.view(date)
+  assert.deepEqual(view.closingInterval, { exposure: 260, browse: 15, paid: 0,
+    exposureRate: 5.77, paidRate: 0, status: 'READY', fromAt: current.sourceAt, toAt: report.observedAt })
+  assert.deepEqual(view.closingRoomNightInterval, { sold: 0, stayed: 2, gapChange: -2,
+    fromAt: slots[0].roomNights.sourceAt, toAt: report.observedAt })
+  assert.equal(view.closingCheck.actualPaid, 0)
+  assert.equal(view.closingCheck.actualRooms, null)
+})
+
+test('verified stay-date evidence restores missing PMS and removes legacy invalid room forecasts from view', () => {
+  const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-pms-recovery-')), 'pilot.json')
+  const closeAt = at('2026-11-24', 0, 2)
+  const historical = {
+    slots: [
+      { hour: 6, current: null, pms: null, forecast: null },
+      { hour: 7, pms: pms(at(date, 7), 40), forecast: { expectedSold: 45, expectedOccupancy: 90, nextHourPaid: 2, nextHourRooms: 1 } },
+      { hour: 8, interval: { paid: 2 }, nextCheck: { predictedRooms: 1, actualRooms: 0 } },
+    ],
+    priceChanges: [], close: { midnight: pms(closeAt, 37), final: null },
+  }
+  writeFileSync(path, JSON.stringify({ version: 1, days: { [date]: historical } }))
+  const pilot = createHourlyForecastPilot({ path, now: () => new Date(at('2026-11-24', 11)),
+    readPmsEvidence: () => ({ hours: {
+      6: { ...pms(at(date, 6), 12), sourceBusinessDate: '2026-11-22' },
+      7: pms(at(date, 7), 10),
+    }, midnight: pms(closeAt, 19) }),
+  })
+  const view = pilot.view(date)
+  assert.equal(view.slots[0].pms.sold, 12)
+  assert.equal(view.slots[0].pmsRecoveredForStayDate, true)
+  assert.equal(view.slots[0].pmsPreviousBusinessDate, '2026-11-22')
+  assert.equal(view.slots[1].pms.sold, 10)
+  assert.equal(view.slots[1].pmsBasisCorrected, true)
+  assert.equal(view.slots[1].forecast.expectedOccupancy, null)
+  assert.equal(view.slots[2].nextCheck.errorPaid, 0)
+  assert.equal(view.slots[2].nextCheck.predictedRooms, null)
+  assert.equal(view.slots[2].nextCheck.actualRooms, 0)
+  assert.equal(view.close.midnight.sold, 19)
+  assert.deepEqual(JSON.parse(readFileSync(path, 'utf8')).days[date], historical)
+})
+
 test('the first ready forecast can use verified daily room outcomes without old stored snapshots', async () => {
   const path = join(mkdtempSync(join(tmpdir(), 'sfg-forecast-calibration-')), 'pilot.json')
   const hours = Array.from({ length: 24 }, (_, hour) => ({

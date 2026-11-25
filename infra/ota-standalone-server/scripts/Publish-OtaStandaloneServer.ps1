@@ -107,6 +107,7 @@ $runtimeSourcePaths = @(
     'tools/uat/ota-cloud-browser-worker.mjs',
     'tools/uat/ota-hourly-forecast-model.mjs',
     'tools/uat/ota-hourly-forecast-pilot.mjs',
+    'tools/uat/ota-hourly-pms-evidence.mjs',
     'tools/labs/ota-browser/ctrip-data-contract.mjs',
     'tools/labs/ota-browser/ctrip-data-engine.mjs',
     'tools/labs/ota-browser/ctrip-monthly-data.mjs',

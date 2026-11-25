@@ -121,6 +121,45 @@ const roomNightInterval = (previous, current) => {
   return { sold, stayed, gapChange: sold - stayed, fromAt: previous.sourceAt, toAt: current.sourceAt }
 }
 
+export function verifiedMeituanDayClose(report, date, at) {
+  if (!validDate(date) || report?.businessDate !== date || report?.verified !== true
+    || report.source !== 'MEITUAN_OFFICIAL_DAY_REPORT'
+    || ![report.exposure, report.browse, report.paid, report.sold, report.stayed].every(count)) return null
+  const observed = Date.parse(report.observedAt)
+  const verified = Date.parse(report.verifiedAt)
+  return observed >= midnightFor(date) + DAY && verified >= observed && verified <= at ? report : null
+}
+
+const closingFunnelInterval = (final, previous) => {
+  if (!final || !verifiedCurrent(previous) || Date.parse(final.observedAt) <= Date.parse(previous.sourceAt)) return null
+  const exposure = final.exposure - previous.exposure
+  const browse = final.browse - previous.browse
+  const paid = final.paid - previous.paid
+  if ([exposure, browse, paid].some(value => !count(value))) return null
+  const rate = (part, total) => total > 0 && part <= total ? Math.round(part * 10_000 / total) / 100 : null
+  const paidRate = rate(paid, browse)
+  return { exposure, browse, paid, exposureRate: rate(browse, exposure), paidRate,
+    status: paidRate !== null ? 'READY' : browse === 0 ? 'NO_BROWSE_BASE' : 'FUNNEL_CONVERSION_UNVERIFIED',
+    fromAt: previous.sourceAt, toAt: final.observedAt }
+}
+
+const withoutRoomForecast = forecast => forecast ? { ...forecast, remainingRooms: null, expectedSold: null,
+  expectedOccupancy: null, nextHourRooms: null, confidence: 'UNAVAILABLE' } : forecast
+
+const withPmsEvidence = (slot, candidate, date) => {
+  const pms = nearestPms(candidate, midnightFor(date) + slot.hour * HOUR, 10 * MINUTE)
+  if (!pms || (slot.pms && Date.parse(slot.pms.observedAt) !== Date.parse(pms.observedAt))) return slot
+  if (!slot.pms) return { ...slot, pms, pmsRecoveredForStayDate: true,
+    pmsPreviousBusinessDate: candidate.sourceBusinessDate !== date ? candidate.sourceBusinessDate : null }
+  if (['sold', 'capacity', 'available'].every(key => pms[key] === slot.pms[key])) return slot
+  return { ...slot, pms, pmsBasisCorrected: true, inputStatus: 'OTA_HOURLY_PMS_BASIS_CORRECTED',
+    forecast: withoutRoomForecast(slot.forecast),
+    variants: slot.variants ? Object.fromEntries(Object.entries(slot.variants).map(([key, item]) => [key, withoutRoomForecast(item)])) : slot.variants }
+}
+
+const verifiedPmsClose = (record, evidence) => record && evidence && Date.parse(record.observedAt) === Date.parse(evidence.observedAt)
+  ? { ...record, ...nearestPms(evidence, null) } : record
+
 const readBooking = (booking, at) => {
   const sourceAt = Date.parse(booking?.observedAt)
   if (booking?.period !== 'LAST_7_DAYS' || !Number.isFinite(sourceAt)
@@ -172,7 +211,8 @@ export function formatHourlyForecastMessage(date, slot) {
 
 export function createHourlyForecastPilot({ path, automaticCapture = false, captureRoomNights = false, weatherConfigured = false, wecomEnabled = false,
   roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
-  readRoomCalibration, readRoomActivity = () => null, readRoomNightEvidence = () => null, send, onError = () => {} }) {
+  readRoomCalibration, readRoomActivity = () => null, readRoomNightEvidence = () => null,
+  readMeituanDayClose = () => null, readPmsEvidence = () => null, send, onError = () => {} }) {
   let state
   let running = false
   let lastAttemptAt = 0
@@ -189,36 +229,57 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
     persist(path, next)
     state = next
   }
+  const verifiedPmsForDay = (date, day) => {
+    const evidence = readPmsEvidence({ date, slots: day.slots, close: day.close })
+    return {
+      slots: day.slots.map(publicSlot).map(slot => withPmsEvidence(slot, evidence?.hours?.[slot.hour], date)),
+      close: { midnight: verifiedPmsClose(day.close.midnight, evidence?.midnight),
+        final: verifiedPmsClose(day.close.final, evidence?.final) },
+    }
+  }
   const historyBefore = date => Object.entries(getState().days)
     .filter(([d, entry]) => d < date && entry.close?.final)
     .sort(([a], [b]) => a.localeCompare(b)).slice(-60)
-    .map(([d, entry]) => ({ date: d, slots: entry.slots.map(publicSlot), final: entry.close.final, outcome: entry.outcome }))
+    .map(([d, entry]) => {
+      const { slots, close } = verifiedPmsForDay(d, entry)
+      return { date: d, slots, final: close.final, outcome: entry.outcome }
+    })
   const view = (date = calendarDate(now())) => {
     if (!validDate(date) || date > calendarDate(now())) throw new Error('OTA_HOURLY_DATE_INVALID')
     const day = getDay(date)
+    const checked = verifiedPmsForDay(date, day)
     const history = historyBefore(calendarDate(now()))
-    if (day.close.final && !history.some(value => value.date === date)) {
-      history.push({ date, slots: day.slots.map(publicSlot), final: day.close.final })
+    if (checked.close.final && !history.some(value => value.date === date)) {
+      history.push({ date, slots: checked.slots, final: checked.close.final })
     }
     const full = summarizeForecastAccuracy(history)
     const metrics = full.pairedSamples ? full : summarizeForecastAccuracy(history, { methods: ['historical', 'latest'] })
     const evidence = readRoomNightEvidence({ date })
     const viewedAt = +new Date(now())
-    const publicSlots = day.slots.map(publicSlot).map(slot => ({ ...slot,
+    const publicSlots = checked.slots.map(slot => ({ ...slot,
       roomNights: slot.roomNights ?? roomNightsForCutoff(evidence?.[slot.hour], date, slot.hour, viewedAt) }))
     const byHour = new Map(publicSlots.map(slot => [slot.hour, slot]))
     const roomActivity = readRoomActivity({ date })
-    const slots = publicSlots.map(slot => ({ ...slot,
-      roomNightInterval: roomNightInterval(byHour.get(slot.hour - 1)?.roomNights, slot.roomNights),
-      nextCheck: slot.hour === 0 ? null : periodCheck(slot.hour, byHour.get(slot.hour - 1),
-        slot.interval?.paid ?? null, slot.nextCheck, roomActivity?.[slot.hour]) }))
+    const slots = publicSlots.map(slot => {
+      const previous = byHour.get(slot.hour - 1)
+      const savedCheck = previous?.pmsBasisCorrected && slot.nextCheck
+        ? { ...slot.nextCheck, predictedRooms: null } : slot.nextCheck
+      return { ...slot, roomNightInterval: roomNightInterval(previous?.roomNights, slot.roomNights),
+        nextCheck: slot.hour === 0 ? null : periodCheck(slot.hour, previous,
+          slot.interval?.paid ?? null, savedCheck, roomActivity?.[slot.hour]) }
+    })
     const last = byHour.get(23)
-    const finalPaid = day.close.final?.paid
+    const finalMeituan = verifiedMeituanDayClose(readMeituanDayClose({ date }), date, viewedAt)
+    const closingInterval = closingFunnelInterval(finalMeituan, last?.current)
+    const closingRoomNightInterval = roomNightInterval(last?.roomNights, finalMeituan
+      ? { sold: finalMeituan.sold, stayed: finalMeituan.stayed, sourceAt: finalMeituan.observedAt } : null)
+    const finalPaid = finalMeituan?.paid ?? day.close.final?.paid
     const closingPaid = count(finalPaid) && count(last?.current?.paid) && finalPaid >= last.current.paid
       ? finalPaid - last.current.paid : null
     const closingCheck = periodCheck(24, last, closingPaid, null, roomActivity?.[24])
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
-      slots, closingCheck, priceChanges: day.priceChanges, close: day.close, metrics,
+      slots, closingCheck, closingInterval, closingRoomNightInterval,
+      priceChanges: day.priceChanges, close: checked.close, metrics,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }
   const recordPrice = input => {

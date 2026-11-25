@@ -44,7 +44,9 @@ import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mj
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
-import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID, HOURLY_FORECAST_TENANT_ID } from './ota-hourly-forecast-pilot.mjs'
+import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
+  HOURLY_FORECAST_TENANT_ID, verifiedMeituanDayClose } from './ota-hourly-forecast-pilot.mjs'
+import { projectHourlyPmsByStayDate } from './ota-hourly-pms-evidence.mjs'
 import { collectOtaSource } from './ota-source-collector.mjs'
 import {
   mergeRoomTypeCatalogs,
@@ -13524,18 +13526,21 @@ const forecastWeather = createHourlyWeatherReader({
 })
 const forecastHotel = () => hotels.find(hotel => hotel.hotelId === HOURLY_FORECAST_HOTEL_ID
   && hotel.tenantId === HOURLY_FORECAST_TENANT_ID && hotel.hotelCode === '009')
-const forecastPms = (snapshot, hotel) => {
+const forecastPms = (snapshot, hotel, date = snapshot?.businessDate) => {
   if (!snapshot || snapshot.hotelId !== hotel?.hotelId || snapshot.tenantId !== hotel.tenantId
     || snapshot.sourceSystem !== hotel.pmsSystemCode || snapshot.businessDateBasis !== 'PMS_CONFIRMED'
     || snapshot.completeness === 'UNAVAILABLE') return null
   try { assertCurrentPmsSnapshot(hotel.hotelId, snapshot) } catch { return null }
-  const { roomCount, soldRooms, availableRooms } = snapshot.overview ?? {}
-  if (![roomCount, soldRooms, availableRooms].every(Number.isSafeInteger)) return null
-  return { capacity: roomCount, sold: soldRooms, available: Math.max(0, availableRooms), observedAt: snapshot.observedAt, snapshot }
+  const evidence = projectHourlyPmsByStayDate(snapshot, date)
+  return evidence ? { ...evidence, snapshot, sourceBusinessDate: snapshot.businessDate } : null
 }
-const forecastPmsRows = (hotel, date) => (liveSnapshotStore[hotel?.hotelId] ?? [])
-  .filter(snapshot => snapshot.businessDate === date)
-  .map(snapshot => forecastPms(snapshot, hotel)).filter(Boolean)
+const forecastPmsRows = (hotel, date, includeFutureDaily = false) => (liveSnapshotStore[hotel?.hotelId] ?? [])
+  .filter(snapshot => snapshot.businessDate === date || (includeFutureDaily && snapshot.businessDate < date))
+  .map(snapshot => forecastPms(snapshot, hotel, date)).filter(Boolean)
+const nearestForecastPmsRow = (rows, cutoff) => {
+  const distance = row => Math.abs(Date.parse(row.observedAt) - cutoff)
+  return rows.filter(row => distance(row) <= 10 * 60_000).sort((a, b) => distance(a) - distance(b))[0] ?? null
+}
 const forecastProofPath = process.env.OTA_009_FORECAST_RECONCILIATION_PATH?.trim()
   || (dataPath ? join(dirname(dataPath), 'ota-009-meituan-reconciliation.json') : null)
 const forecastProofDays = () => {
@@ -13601,11 +13606,26 @@ const hourlyForecastPilot = createHourlyForecastPilot({
     const row = forecastProofDays()?.[date]
     return row?.businessDate === date ? row.roomNights ?? null : null
   },
+  readMeituanDayClose({ date }) {
+    return forecastProofDays()?.[date]?.meituanDayClose ?? null
+  },
+  readPmsEvidence({ date, slots, close }) {
+    const hotel = forecastHotel()
+    if (!hotel) return null
+    const rows = forecastPmsRows(hotel, date, true)
+    const byTime = new Map(rows.map(row => [Date.parse(row.observedAt), row]))
+    const beginning = Date.parse(`${date}T00:00:00+08:00`)
+    const atSample = sample => sample ? byTime.get(Date.parse(sample.observedAt)) : null
+    return {
+      hours: Object.fromEntries(slots.map(slot => [slot.hour, slot.pms ? atSample(slot.pms)
+        : nearestForecastPmsRow(rows, beginning + slot.hour * 3_600_000)])),
+      midnight: atSample(close.midnight), final: atSample(close.final),
+    }
+  },
   async readPms({ date, cutoff, mode }) {
     const hotel = forecastHotel()
     if (!hotel?.collectionEnabled) return null
-    const distance = row => Math.abs(Date.parse(row.observedAt) - cutoff)
-    const cached = forecastPmsRows(hotel, date).filter(row => distance(row) <= 10 * 60_000).sort((a, b) => distance(a) - distance(b))[0]
+    const cached = nearestForecastPmsRow(forecastPmsRows(hotel, date, mode === 'hourly'), cutoff)
     if (cached || mode !== 'midnight') return cached ?? null
     const collected = await collectLiveFor(hotel.hotelId, { publishSnapshot: false })
     return collected?.snapshot?.businessDate === date ? forecastPms(collected.snapshot, hotel) : null
@@ -13621,7 +13641,8 @@ const hourlyForecastPilot = createHourlyForecastPilot({
       .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0]
     if (!rolled) return null
     const proof = forecastPlatformProof(date)
-    return { verified: true, pms, browse: proof?.final?.browse, paidOrders: proof?.final?.paidOrders,
+    const dayClose = verifiedMeituanDayClose(forecastProofDays()?.[date]?.meituanDayClose, date, Date.now())
+    return { verified: true, pms, browse: dayClose?.browse ?? proof?.final?.browse, paidOrders: dayClose?.paid ?? proof?.final?.paidOrders,
       outcomeVerified: Boolean(proof?.final), sameNightNetRooms: proof?.final?.sameNightNetRooms,
       hourlyNetRooms: proof?.hourly }
   },
