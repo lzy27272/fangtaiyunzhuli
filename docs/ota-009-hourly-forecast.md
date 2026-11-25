@@ -48,6 +48,10 @@
 }
 ```
 
-`hourly["20"]` 指 19:00–20:00 的美团当晚净售。资料未齐时可先运行整点采集，后台会显示已验收的指标和缺少的输入。完成正式端到端验证前不要启用企微推送。
+`hourly["20"]` 指 19:00–20:00 的美团当晚净售，按下单小时归属。官方导出补录统计同日入住且核验时已入住或已离店的房间数。该小时仍有当晚仅「已接受」的订单时保留待核状态。取消、退款和终止的订单排除。此口径会随着后续状态核验更新，导出文件无法提供取消或改房发生的精确时间。
+
+用官方订单页按单日「购买时间」和「全部」订单状态筛选，记录查询结果总条数，下载订单列表。运营人员在本机运行 `tools/uat/project-meituan-hourly-orders.py`，传入 `--export`、`--date`、`--through-hour`、带时区的 `--observed-at`、`--expected-count` 和 `--full-scope-confirmed`。例如观察于 13:30，最多选择 13 点以前的完整小时。只把工具输出的汇总 JSON 提交给服务器，原工作簿留在本机。
+
+在生产备份对账文件后，以 OTA 服务账号把汇总 JSON 通过标准输入传给 `tools/uat/merge-meituan-hourly-proof.mjs`，参数为配置的对账文件路径。后台刷新后读取新证据并重算净售偏差。原时段预测及其它来源证据继续保留。
 
 可选 `meituanDayClose` 保存已核验指定营业日的美团累计汇总，字段包括 `source: "MEITUAN_OFFICIAL_DAY_REPORT"`、`verified: true`、`businessDate`、`observedAt`、`verifiedAt`、`exposure`、`browse`、`paid`、`sold` 和 `stayed`。23:00–24:00 以该累计汇总与同日 23 点快照对照，可能包含平台次日修订，单独展示。

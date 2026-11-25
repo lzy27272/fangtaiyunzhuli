@@ -252,6 +252,9 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
             const check = closing ? view.closingCheck : item?.nextCheck
             const waiting = now - cutoffAt(view.businessDate, hour) < 20 * 60_000
             const actualPaid = check?.actualPaid ?? interval?.paid
+            const predictedRooms = check?.predictedRooms ?? slotsByHour.get(hour - 1)?.forecast?.nextHourRooms
+            const importedRooms = view.roomActivity?.[hour]
+            const actualRooms = importedRooms === undefined ? check?.actualRooms : importedRooms
             const pms = closing ? view.close.midnight : item?.pms
             let funnelStatus = '缺少整点记录'
             if (closing) {
@@ -290,11 +293,11 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
                 : closing ? '缺午夜 PMS 快照' : !item && waiting ? '等待采集' : pmsUnavailable(item)}</td>
               <td className={item?.forecast?.expectedOccupancy == null ? 'hourly-funnel-status' : undefined}>{forecastStatus}</td>
               <td>{valueText(check?.predictedPaid, '', 2)}</td><td>{signed(check?.errorPaid, '', 2)}</td>
-              <td>{valueText(check?.predictedRooms ?? slotsByHour.get(hour - 1)?.forecast?.nextHourRooms, '', 2)}</td>
-              <td className={check?.actualRooms == null ? 'hourly-funnel-status' : undefined}>
-                {check?.actualRooms == null ? !item && waiting && !closing ? '待采集' : '待订单核验' : valueText(check.actualRooms)}
+              <td>{valueText(predictedRooms, '', 2)}</td>
+              <td className={actualRooms == null ? 'hourly-funnel-status' : undefined}>
+                {actualRooms == null ? !item && waiting && !closing ? '待采集' : '待订单核验' : valueText(actualRooms)}
               </td>
-              <td>{signed(check?.errorRooms, '', 2)}</td>
+              <td>{signed(subtract(predictedRooms, actualRooms), '', 2)}</td>
               <td>{signed(roomNightInterval?.sold)}</td><td>{signed(roomNightInterval?.stayed)}</td><td>{signed(roomNightInterval?.gapChange)}</td>
               <td className="hourly-funnel-status">{roomNightStatus}</td>
             </tr>
@@ -307,7 +310,7 @@ function HourlyFunnelTable({ view }: { view: HourlyForecastView }) {
         该区间缺少中间整点快照，无法细分到每小时。
       </p>)}
       {hasClosingComparison ? <p>23:00–24:00 为美团日终汇总与 23:00 整点采集的对照。</p> : null}
-      <p>支付以单计，净售以间计。间夜差额变化为销售间夜增量减入住间夜增量。缺少核验数据时显示「—」。</p>
+      <p>实际净售按下单时段归属，统计当晚已入住或已离店的有效订单房间数，未确认入住的时段待核验。间夜差额变化为销售间夜增量减入住间夜增量。</p>
       {elapsedHours < 24 && (gapExposure != null || gapPaid != null) ? <p>比上一时段，曝光→浏览 {signed(gapExposure, ' 个百分点')}，浏览→支付 {signed(gapPaid, ' 个百分点')}。</p> : null}
     </> : <p id="hourly-funnel-table">等待首个小时结束后的整点采集。</p>}
   </section>

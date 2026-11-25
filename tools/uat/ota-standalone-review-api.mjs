@@ -13566,7 +13566,13 @@ const forecastPlatformProof = (date) => {
   const beginning = Date.parse(`${date}T00:00:00+08:00`)
   const now = Date.now()
   const final = finalizedForecastProof(row, date, now)
+  const evidenceAt = Date.parse(row.evidence?.observedAt)
   const hourly = Object.fromEntries(Array.from({ length: 24 }, (_, index) => index + 1).flatMap(hour => {
+    if (row.evidence?.source === 'MEITUAN_OFFICIAL_ORDER_EXPORT'
+      && evidenceAt >= beginning + hour * 3_600_000 && evidenceAt <= now
+      && Array.isArray(row.evidence.pendingHours) && row.evidence.pendingHours.includes(hour)) {
+      return [[hour, null]]
+    }
     const value = row.hourly?.[hour]
     const verifiedAt = Date.parse(value?.verifiedAt)
     return value?.verified === true && value.hour === hour && Number.isSafeInteger(value.netRooms)

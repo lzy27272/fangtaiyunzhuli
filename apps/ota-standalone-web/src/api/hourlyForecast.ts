@@ -88,6 +88,7 @@ export interface HourlyForecastView {
   closingInterval?: HourlyForecastSlot['interval']
   closingRoomNightInterval?: HourlyForecastSlot['roomNightInterval']
   roomNightGapTotals?: (NonNullable<HourlyForecastSlot['roomNightInterval']> & { fromHour: number; toHour: number })[]
+  roomActivity?: Partial<Record<number, number | null>> | null
   metrics: {
     pairedDays: number
     pairedSamples: number

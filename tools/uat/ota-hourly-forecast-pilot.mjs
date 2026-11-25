@@ -28,7 +28,8 @@ const roomCount = value => Number.isSafeInteger(value) && Math.abs(value) <= 10_
 function periodCheck(hour, previous, actualPaid, saved, roomActivity) {
   const predictedPaid = previous?.forecast?.nextHourPaid ?? null
   const predictedRooms = saved?.predictedRooms ?? previous?.forecast?.nextHourRooms ?? null
-  const actualRooms = saved?.actualRooms ?? roomCount(roomActivity)
+  // A newer export may revise a count or move the hour back to pending.
+  const actualRooms = roomCount(roomActivity === undefined ? saved?.actualRooms : roomActivity)
   if ([predictedPaid, actualPaid, predictedRooms, actualRooms].every(value => value === null)) return null
   return {
     hour, predictedRooms, actualRooms, errorRooms: difference(predictedRooms, actualRooms),
@@ -229,8 +230,36 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
     persist(path, next)
     state = next
   }
+  const validPmsEvidence = (evidence, date, day) => {
+    const beginning = midnightFor(date)
+    const hours = Object.fromEntries(day.slots.flatMap(slot => {
+      const candidate = evidence?.hours?.[slot.hour]
+      const pms = nearestPms(candidate, beginning + slot.hour * HOUR, 10 * MINUTE)
+      if (!pms || (slot.pms && Date.parse(slot.pms.observedAt) !== Date.parse(pms.observedAt))) return []
+      return [[slot.hour, { ...pms, sourceBusinessDate: candidate.sourceBusinessDate ?? null }]]
+    }))
+    const close = name => {
+      const saved = day.close?.[name], candidate = evidence?.[name]
+      return saved && candidate && Date.parse(saved.observedAt) === Date.parse(candidate.observedAt)
+        ? nearestPms(candidate, null) : null
+    }
+    return { hours, midnight: close('midnight'), final: close('final') }
+  }
+  const pmsEvidenceForDay = (date, day) => {
+    const cached = validPmsEvidence(day.pmsEvidence, date, day)
+    const fresh = validPmsEvidence(readPmsEvidence({ date, slots: day.slots, close: day.close }), date, day)
+    return { hours: { ...cached.hours, ...fresh.hours },
+      midnight: fresh.midnight ?? cached.midnight, final: fresh.final ?? cached.final }
+  }
+  const cachePmsEvidence = date => {
+    const day = getState().days[date]
+    if (!day) return
+    const evidence = pmsEvidenceForDay(date, day)
+    if (!Object.keys(evidence.hours).length && !evidence.midnight && !evidence.final) return
+    if (JSON.stringify(evidence) !== JSON.stringify(day.pmsEvidence)) save(date, { ...day, pmsEvidence: evidence })
+  }
   const verifiedPmsForDay = (date, day) => {
-    const evidence = readPmsEvidence({ date, slots: day.slots, close: day.close })
+    const evidence = pmsEvidenceForDay(date, day)
     return {
       slots: day.slots.map(publicSlot).map(slot => withPmsEvidence(slot, evidence?.hours?.[slot.hour], date)),
       close: { midnight: verifiedPmsClose(day.close.midnight, evidence?.midnight),
@@ -287,7 +316,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       ? finalPaid - last.current.paid : null
     const closingCheck = periodCheck(24, last, closingPaid, null, roomActivity?.[24])
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
-      slots, closingCheck, closingInterval, closingRoomNightInterval, roomNightGapTotals,
+      slots, closingCheck, closingInterval, closingRoomNightInterval, roomNightGapTotals, roomActivity,
       priceChanges: day.priceChanges, close: checked.close, metrics,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }
@@ -443,7 +472,10 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
         for (let offset = 2; offset <= 7; offset++) await closeDay(calendarDate(+at - offset * DAY), at, false)
         lastBackfillDate = date
       }
+      cachePmsEvidence(yesterday)
+      cachePmsEvidence(calendarDate(+at - 2 * DAY))
       const result = await capture(date, hour, at)
+      cachePmsEvidence(date)
       if (wecomEnabled && result?.pmsSource && result.slot.inputStatus === 'READY') {
         const message = formatHourlyForecastMessage(date, result.slot)
         if (message) await send({ date, hour, message, pmsSource: result.pmsSource, slot: result.slot })
