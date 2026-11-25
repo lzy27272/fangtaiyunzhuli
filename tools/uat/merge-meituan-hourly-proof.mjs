@@ -1,4 +1,4 @@
-import { mkdtempSync, openSync, closeSync, lstatSync, readFileSync, readSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, openSync, closeSync, existsSync, lstatSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -21,7 +21,7 @@ export function mergeMeituanHourlyProof(ledger, proof, now = Date.now()) {
     && proof.platformCode === 'MEITUAN' && proof.poiId === '1492755909' && proof.source === source, 'PROOF_SCOPE_INVALID')
 
   const { businessDate, observedAt, verifiedThroughHour, fileSha256, orderCount, pendingHours, hourly } = proof
-  assert(proof.basis === 'PURCHASE_HOUR_STATUS_AT_EXPORT' && proof.fullScopeConfirmed === true
+  assert(proof.basis === 'SAME_NIGHT_REALIZED_PURCHASE_HOUR_AT_EXPORT' && proof.fullScopeConfirmed === true
     && proof.expectedCount === orderCount, 'PROOF_EXPORT_COVERAGE_UNCONFIRMED')
   const beginning = typeof businessDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(businessDate)
     ? Date.parse(`${businessDate}T00:00:00+08:00`) : NaN
@@ -118,7 +118,7 @@ function main() {
   }
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   try { main() }
   catch (error) {
     process.stderr.write((/^[A-Z_]{3,80}$/.test(error.message) ? error.message : 'MEITUAN_ORDER_PROOF_IMPORT_FAILED') + '\n')

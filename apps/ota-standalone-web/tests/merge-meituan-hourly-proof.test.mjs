@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { mergeMeituanHourlyProof } from '../../../tools/uat/merge-meituan-hourly-proof.mjs'
@@ -20,7 +20,7 @@ const ledger = { ...scope, source: 'VERIFIED_MEITUAN_REPORT', days: {
 } }
 const proof = { ...scope, source: 'MEITUAN_OFFICIAL_ORDER_EXPORT', platformCode: 'MEITUAN', poiId: '1492755909',
   businessDate: day, observedAt: '2026-11-24T18:20:00Z', verifiedThroughHour: 2,
-  basis: 'PURCHASE_HOUR_STATUS_AT_EXPORT', fullScopeConfirmed: true, expectedCount: 1,
+  basis: 'SAME_NIGHT_REALIZED_PURCHASE_HOUR_AT_EXPORT', fullScopeConfirmed: true, expectedCount: 1,
   fileSha256: 'a'.repeat(64), orderCount: 1, pendingHours: [2],
   hourly: { 1: { hour: 1, netRooms: 0, verified: true, verifiedAt: '2026-11-25T02:00:00Z' } } }
 
@@ -43,8 +43,11 @@ test('the private import CLI writes only aggregates and removes its temporary fi
   const root = mkdtempSync(join(tmpdir(), 'sfg-meituan-proof-'))
   const path = join(root, 'proof.json')
   const cli = fileURLToPath(new URL('../../../tools/uat/merge-meituan-hourly-proof.mjs', import.meta.url))
-  const run = (candidate) => spawnSync(process.execPath, [cli, path], { input: JSON.stringify(candidate), encoding: 'utf8' })
   try {
+    const current = join(root, 'current')
+    symlinkSync(dirname(cli), current, process.platform === 'win32' ? 'junction' : 'dir')
+    const run = (candidate) => spawnSync(process.execPath, [join(current, basename(cli)), path],
+      { input: JSON.stringify(candidate), encoding: 'utf8' })
     writeFileSync(path, JSON.stringify(ledger))
     assert.equal(run({ ...proof, hotelId: 'another', guestName: 'synthetic' }).status, 1)
     assert.deepEqual(JSON.parse(readFileSync(path)), ledger)
@@ -52,6 +55,6 @@ test('the private import CLI writes only aggregates and removes its temporary fi
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /"imported":true/)
     assert.doesNotMatch(readFileSync(path, 'utf8'), /synthetic|guestName/)
-    assert.deepEqual(readdirSync(root), ['proof.json'])
+    assert.deepEqual(readdirSync(root), ['current', 'proof.json'])
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
