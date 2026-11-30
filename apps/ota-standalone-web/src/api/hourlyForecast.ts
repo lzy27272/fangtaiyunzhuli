@@ -78,6 +78,42 @@ interface PriceChangeInput {
   effectiveAt: string
 }
 
+export interface HourlyBrowseTrialMetrics {
+  pairs: number
+  baselineMae: number | null
+  candidateMae: number | null
+  baselineBias: number | null
+  candidateBias: number | null
+}
+
+export interface HourlyBrowseTrial {
+  startDate: string
+  endDate: string
+  businessDays: 14
+  elapsedDays: number
+  verifiedDays: number
+  completeDays: number
+  status: 'SCHEDULED' | 'RUNNING' | 'RECONCILING' | 'COMPLETE' | 'INCOMPLETE'
+  day: null | {
+    date: string
+    actualBrowse: number | null
+    verifiedAt: string | null
+    rows: {
+      hour: number
+      issuedAt: string | null
+      baseline: number | null
+      candidate: number | null
+      actualRemaining: number | null
+      baselineError: number | null
+      candidateError: number | null
+    }[]
+  }
+  metrics: {
+    overall: HourlyBrowseTrialMetrics
+    byHour: (HourlyBrowseTrialMetrics & { hour: number })[]
+  }
+}
+
 export interface HourlyForecastView {
   businessDate: string
   state: 'READY' | 'WARMING_UP' | 'DISABLED'
@@ -108,6 +144,7 @@ export interface HourlyForecastView {
     pairedSamples: number
     models: { key: string; maeRooms: number | null; maeOccupancy: number | null; biasRooms: number | null; biasOccupancy: number | null }[]
   } | null
+  browseTrial?: HourlyBrowseTrial | null
   capabilities: { automaticCapture: boolean; weatherConfigured: boolean; wecomEnabled: boolean; roomCalibrationConfigured?: boolean }
 }
 

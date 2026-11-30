@@ -4,7 +4,8 @@ import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
 import { collectMeituanBusiness } from '../labs/ota-browser/meituan-data-engine.mjs'
-import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights } from '../labs/ota-browser/meituan-forecast-source.mjs'
+import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
+  readMeituanYesterdayFunnel } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { inspectMeituanBinding, observeMeituanBinding } from '../labs/ota-browser/meituan-store-binding.mjs'
 import { CLOUD_PILOTS, CLOUD_VIEWPORT, cloudPilotFor, cloudProfileId, cloudNetworkAllowed,
   cloudError, validateCloudEnvelope } from './ota-cloud-browser-policy.mjs'
@@ -193,8 +194,17 @@ const collectForecastSource = async ({ page, includeBooking, includeRoomNights, 
   return { live, booking, bookingIssue, ...roomNightResult, ...(issue ? { issue } : {}) }
 }
 
+const collectForecastDayClose = async ({ page, scope, businessDate, assertScope, now }) => {
+  const frame = await meituanDataCenter(page)
+  await assertScope(true)
+  const result = await readMeituanYesterdayFunnel({ frame, page, scope, businessDate, now })
+  await assertScope()
+  return result
+}
+
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
-  launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData, readForecast = collectForecastSource,
+  launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
+  readForecast = collectForecastSource, readDayClose = collectForecastDayClose,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
   automaticCollection = false, automaticTimeoutMs = 5 * 60_000 } = {}) => {
   privateDirectory(root)
@@ -276,7 +286,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     locks.add(key)
     try {
       let session = sessions.get(key)
-      if (body.action === 'forecast-source') {
+      if (body.action === 'forecast-source' || body.action === 'forecast-day-close') {
+        if (body.action === 'forecast-day-close' && body.businessDate !== shanghaiDay(now() - 24 * 60 * 60_000)) {
+          throw new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH')
+        }
         const binding = snapshots.get(key)?.binding
         const matches = candidate => matchesMeituanPilot(candidate, pilot)
         if (!matches(binding)) throw new Error('OTA_CLOUD_FORECAST_BINDING_REQUIRED')
@@ -308,9 +321,12 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
           await assertScope(Boolean(temporary))
           const roomNightsOnly = body.roomNightsOnly === true
-          const result = await readForecast({ page, scope: binding, includeBooking: body.includeBooking === true,
-            includeRoomNights: roomNightsOnly || body.includeRoomNights === true, roomNightsOnly,
-            assertScope, now: () => new Date(now()) })
+          const result = body.action === 'forecast-day-close'
+            ? await readDayClose({ page, scope: binding, businessDate: body.businessDate,
+              assertScope, now: () => new Date(now()) })
+            : await readForecast({ page, scope: binding, includeBooking: body.includeBooking === true,
+              includeRoomNights: roomNightsOnly || body.includeRoomNights === true, roomNightsOnly,
+              assertScope, now: () => new Date(now()) })
           await assertScope()
           return result
         } finally {

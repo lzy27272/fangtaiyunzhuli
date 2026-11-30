@@ -77,9 +77,22 @@
 .hourly-price-dialog input { width: 100%; min-width: 0; }
 .hourly-price-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .hourly-price-dialog .hourly-controls { justify-content: flex-end; }
+.hourly-trial { display: grid; gap: 14px; }
+.hourly-trial-status { color: #0b664b; background: var(--hourly-mint); border-radius: 999px; padding: 5px 10px; font-size: .8rem; }
+.hourly-trial-progress, .hourly-trial-selection { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.hourly-trial-progress > div, .hourly-trial-selection > div { min-width: 0; border: 1px solid var(--hourly-line); background: #f7fbf8; border-radius: 8px; padding: 11px 13px; }
+.hourly-trial-progress dt, .hourly-trial-selection dt { font-size: .78rem; }
+.hourly-trial-progress dd, .hourly-trial-selection dd { font-size: 1.18rem; font-weight: 700; color: #0b664b; }
+.hourly-trial-section { border-top: 1px solid var(--hourly-line); padding-top: 14px; }
+.hourly-trial-section > p, .hourly-trial-section .hourly-row + p { margin-top: 7px; font-size: .84rem; }
+.hourly-trial-hour { display: flex; align-items: center; gap: 8px; font-size: .82rem; }
+.hourly-trial-hour select { border: 1px solid #b9cdc2; border-radius: 6px; min-height: 44px; padding: 7px 10px; background: #fff; color: var(--hourly-ink); font: inherit; }
+.hourly-trial-selection { margin-top: 10px !important; }
+.hourly-trial .hourly-trial-selected { background: #eaf5ef; }
 @media (max-width: 950px) { .hourly-details { grid-template-columns: minmax(0, 1fr); } }
 @media (max-width: 680px) {
   .hourly-hero, .hourly-close-cards { grid-template-columns: minmax(0, 1fr); }
+  .hourly-trial-progress, .hourly-trial-selection { grid-template-columns: minmax(0, 1fr); }
   .hourly-card { padding: 13px; }
   .hourly-forecast th, .hourly-forecast td { padding-inline: 5px; }
 }

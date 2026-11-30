@@ -6,6 +6,7 @@ const BOOKING_GROUP = ['近7天', '近30天', '自定义']
 const BOOKING_PATH = '/api/shepherdGw/bizDatacenter/hotel/eb/dataCenter/crowd/persona'
 const HOUR = 60 * 60 * 1000
 const clockDay = ms => new Date(ms + 8 * HOUR).toISOString().slice(0, 10)
+const yesterdayDay = ms => clockDay(ms - 24 * HOUR)
 const text = (scope, label) => scope.getByText(label, { exact: true }).filter({ visible: true })
 
 const requireOne = async (scope, label, issue = 'MEITUAN_DATA_FORECAST_PAGE_REQUIRED') => {
@@ -80,18 +81,21 @@ const matchesReportResponse = (response, frame, scope, { origin, path }, range) 
   } catch { return false }
 }
 
-const liveReportParams = (response, frame, scope, recipe) => {
-  if (!matchesReportResponse(response, frame, scope, recipe, '0')) return null
+const funnelReportParams = (response, frame, scope, recipe, range) => {
+  if (!matchesReportResponse(response, frame, scope, recipe, range)) return null
   const params = new URL(response.url()).searchParams
   return params.getAll('dataScope').length === 1 && params.get('dataScope') === 'vpoi'
     && !params.has('startDate') && !params.has('endDate') ? params : null
 }
 
 export const isMeituanLiveFunnelResponse = (response, frame, scope) =>
-  liveReportParams(response, frame, scope, MEITUAN_DATA_RECIPES.flow) !== null
+  funnelReportParams(response, frame, scope, MEITUAN_DATA_RECIPES.flow, '0') !== null
+
+export const isMeituanYesterdayFunnelResponse = (response, frame, scope) =>
+  funnelReportParams(response, frame, scope, MEITUAN_DATA_RECIPES.flow, '1') !== null
 
 export const isMeituanLiveRoomNightsResponse = (response, frame, scope) => {
-  const params = liveReportParams(response, frame, scope, MEITUAN_DATA_RECIPES.business)
+  const params = funnelReportParams(response, frame, scope, MEITUAN_DATA_RECIPES.business, '0')
   return params?.getAll('deviceType').length === 1 && params.get('deviceType') === '1'
 }
 
@@ -139,6 +143,60 @@ export const readMeituanRealtime = async ({ frame, page, scope, now = () => new 
   let root
   try { root = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED') }
   return projectMeituanLiveFunnel(root, observedAt)
+}
+
+const assertYesterday = (businessDate, observedAt) => {
+  const ms = Date.parse(observedAt)
+  if (!Number.isFinite(ms) || businessDate !== yesterdayDay(ms)
+    || !/^\d{4}-\d{2}-\d{2}$/u.test(businessDate)) {
+    throw new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH')
+  }
+  const local = new Date(ms + 8 * HOUR)
+  if (local.getUTCHours() < 9 || (local.getUTCHours() === 9 && local.getUTCMinutes() < 15)) {
+    throw new Error('MEITUAN_DATA_FORECAST_DAILY_NOT_PUBLISHED')
+  }
+}
+
+export const projectMeituanYesterdayFunnel = (root, { businessDate, observedAt }) => {
+  assertYesterday(businessDate, observedAt)
+  const { indexName, myHotel } = root?.data ?? {}
+  if (root?.status !== 0 || indexName?.intentionUV !== '浏览人数'
+    || !myHotel || typeof myHotel !== 'object' || Array.isArray(myHotel)) {
+    throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
+  }
+  const exactCount = value => Number.isSafeInteger(value) && value >= 0 && value <= 10_000_000
+  const browse = myHotel.intentionUV
+  if (!exactCount(browse)) throw new Error('MEITUAN_DATA_FORECAST_COUNT_UNVERIFIED')
+  const result = { businessDate, observedAt, browse, source: 'MEITUAN_OFFICIAL_YESTERDAY_FUNNEL' }
+  if (indexName.exposureUV === '曝光人数' && exactCount(myHotel.exposureUV)) result.exposure = myHotel.exposureUV
+  if (indexName.payOrderCnt === '支付订单数' && exactCount(myHotel.payOrderCnt)) result.paid = myHotel.payOrderCnt
+  return result
+}
+
+export const readMeituanYesterdayFunnel = async ({ frame, page, scope, businessDate, now = () => new Date() }) => {
+  verifyFrame(frame)
+  assertYesterday(businessDate, now().toISOString())
+  await text(frame, '流量分析').first().waitFor({ timeout: 8000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_FORECAST_PAGE_REQUIRED') })
+  const traffic = await requireOne(frame, '流量分析')
+  await traffic.click({ timeout: 4000 })
+  await text(frame, '流量转化漏斗').waitFor({ timeout: 8000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_FORECAST_PAGE_REQUIRED') })
+  const controls = await controlGroup(await requireOne(frame, '流量转化漏斗'), LIVE_GROUP)
+  // Switch away first so an already-selected Yesterday still produces a fresh scoped response.
+  await selectPeriod(controls, '今日实时')
+  const witness = page.waitForResponse(response => isMeituanYesterdayFunnelResponse(response, frame, scope),
+    { timeout: 15_000 }).catch(() => null)
+  await selectPeriod(controls, '昨日')
+  const response = await witness
+  if (!response) throw new Error('MEITUAN_DATA_FORECAST_YESTERDAY_RESPONSE_MISSING')
+  verifyFrame(frame)
+  if (response.status() !== 200) throw new Error(`MEITUAN_DATA_HTTP_${response.status()}`)
+  const bytes = await response.body()
+  if (bytes.length > 1024 * 1024) throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
+  let root
+  try { root = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED') }
+  return projectMeituanYesterdayFunnel(root, { businessDate, observedAt: now().toISOString() })
 }
 
 export const projectMeituanLiveRoomNights = (root, observedAt) => {

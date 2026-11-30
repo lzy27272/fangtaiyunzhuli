@@ -10,6 +10,7 @@ import {
 } from '../api/hourlyForecast'
 import { EmptyState, Icon, LoadingState } from '../components/ConsoleUi'
 import { businessErrorMessage } from '../ui/businessDisplay'
+import { BrowseTrialReport } from './BrowseTrialReport'
 import './hourlyForecast.css'
 
 const shanghai = 'Asia/Shanghai'
@@ -535,7 +536,7 @@ function CloseReview({ view }: { view: HourlyForecastView }) {
 }
 
 export function HourlyForecastPanel({ context, canConfigure }: { context: HotelContext; canConfigure: boolean }) {
-  const [mode, setMode] = useState<'forecast' | 'review'>('forecast')
+  const [mode, setMode] = useState<'forecast' | 'review' | 'trial'>('forecast')
   const [date, setDate] = useState('')
   const [view, setView] = useState<HourlyForecastView | null>(null)
   const [loading, setLoading] = useState(true)
@@ -584,7 +585,7 @@ export function HourlyForecastPanel({ context, canConfigure }: { context: HotelC
 
   return <section className="hourly-forecast" aria-labelledby="hourly-title">
     <header className="hourly-header">
-      <div><h2 id="hourly-title">{mode === 'review' ? '24:00 收盘复盘' : '整点预测'}</h2><p>009 归来 · 美团 + PMS · 北京时间</p></div>
+      <div><h2 id="hourly-title">{mode === 'trial' ? '浏览预测试跑' : mode === 'review' ? '24:00 收盘复盘' : '整点预测'}</h2><p>009 归来 · 美团 + PMS · 北京时间</p></div>
       <div className="hourly-controls" role="group" aria-label="选择营业日">
         <button className="quiet-button" type="button" aria-pressed={selectedDate === today} onClick={() => selectDate(today)}>今日</button>
         <button className="quiet-button" type="button" aria-pressed={selectedDate === yesterday} onClick={() => selectDate(yesterday)}>昨日</button>
@@ -595,12 +596,14 @@ export function HourlyForecastPanel({ context, canConfigure }: { context: HotelC
     <div className="hourly-controls hourly-view-nav" aria-label="预测与复盘视图">
       <button className="quiet-button" type="button" aria-pressed={mode === 'forecast'} onClick={() => setMode('forecast')}>整点预测</button>
       <button className="quiet-button" type="button" aria-pressed={mode === 'review'} onClick={() => setMode('review')}>收盘复盘</button>
+      <button className="quiet-button" type="button" aria-pressed={mode === 'trial'} onClick={() => setMode('trial')}>浏览预测试跑</button>
     </div>
     {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
     {error ? <div className="inline-message error" role="alert">{error}</div> : null}
     {!datedView && loading ? <LoadingState label="正在读取整点预测…" /> : null}
-    {datedView && !available ? <EmptyState title="整点预测暂未启用" detail="开启 009 归来试点后，页面将展示实时采集与预测结果。" /> : null}
-    {datedView && available ? <>
+    {datedView && mode === 'trial' ? <BrowseTrialReport trial={datedView.browseTrial ?? null} selectedDate={selectedDate} /> : null}
+    {datedView && mode !== 'trial' && !available ? <EmptyState title="整点预测暂未启用" detail="开启 009 归来试点后，页面将展示实时采集与预测结果。" /> : null}
+    {datedView && mode !== 'trial' && available ? <>
       <p className="hourly-disclaimer" role="status">
         {datedView.capabilities.automaticCapture ? '整点采集已开启' : '整点采集暂未开启'} ·
         {datedView.capabilities.wecomEnabled ? '企微自动推送已开启' : '企微自动推送暂未开启'}

@@ -47,6 +47,7 @@ import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
   HOURLY_FORECAST_TENANT_ID, verifiedMeituanDayClose } from './ota-hourly-forecast-pilot.mjs'
 import { projectHourlyPmsByStayDate } from './ota-hourly-pms-evidence.mjs'
+import { createBrowseShadowTrial } from './ota-browse-shadow-trial.mjs'
 import { collectOtaSource } from './ota-source-collector.mjs'
 import {
   mergeRoomTypeCatalogs,
@@ -13583,7 +13584,22 @@ const forecastPlatformProof = (date) => {
 }
 const forecastAutomatic = process.env.OTA_009_FORECAST_CAPTURE_ENABLED === 'true'
 const forecastWeCom = forecastAutomatic && process.env.OTA_009_FORECAST_WECOM_ENABLED === 'true'
+const forecastBrowseTrial = createBrowseShadowTrial({
+  path: dataPath ? join(dirname(dataPath), 'ota-009-browse-trial.json') : null,
+  readClose({ date }) {
+    if (!forecastHotel()) throw new Error('OTA_CLOUD_FORECAST_BINDING_REQUIRED')
+    return cloudBrowserRequest({ tenantId: HOURLY_FORECAST_TENANT_ID, hotelId: HOURLY_FORECAST_HOTEL_ID,
+      platformCode: 'MEITUAN', actorId: CLOUD_FORECAST_ACTOR_ID, action: 'forecast-day-close',
+      businessDate: date }, { timeoutMs: 130_000 })
+  },
+  onError(error) {
+    const code = /^(?:OTA_CLOUD|MEITUAN_DATA|OTA_BROWSE)_[A-Z0-9_]{1,80}$/.test(error?.message ?? '')
+      ? error.message : 'OTA_BROWSE_TRIAL_CLOSE_FAILED'
+    process.stderr.write(`${JSON.stringify({ event: 'OTA_009_BROWSE_TRIAL_CLOSE_FAILED', code })}\n`)
+  },
+})
 const hourlyForecastPilot = createHourlyForecastPilot({
+  browseTrial: forecastBrowseTrial,
   path: dataPath ? join(dirname(dataPath), 'ota-009-hourly-forecast.json') : null,
   automaticCapture: forecastAutomatic,
   captureRoomNights: true,
@@ -16620,6 +16636,7 @@ server.listen(port, host, () => {
     void scheduledYilianWeComResultTick()
     void scheduledCollectionTick()
     void hourlyForecastPilot.tick()
+    if (forecastAutomatic) void forecastBrowseTrial.tick()
     void scheduledForecastSetupTick()
     void scheduledOtaSourceTick()
     scheduledAnalyticsRetentionTick()

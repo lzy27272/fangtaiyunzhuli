@@ -186,6 +186,43 @@ test('the 009 forecast reader requires a saved binding and respects interactive 
   } finally { await f.cleanup() }
 })
 
+test('009 day close reads only yesterday through a bound, background-owned cloud profile', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const clock = Date.parse('2026-11-29T01:36:00.000Z')
+  const dayClose = extras => request(pilot, { action: 'forecast-day-close', actorId: CLOUD_FORECAST_ACTOR_ID,
+    businessDate: '2026-11-28', ...extras })
+  let reads = 0
+  const f = await fixture({ now: () => clock, readDayClose: async ({ scope, businessDate, assertScope }) => {
+    await assertScope()
+    reads++
+    assert.equal(scope.poiId, pilot.poiId)
+    assert.equal(businessDate, '2026-11-28')
+    return { businessDate, observedAt: new Date(clock).toISOString(), browse: 452,
+      source: 'MEITUAN_OFFICIAL_YESTERDAY_FUNNEL' }
+  } })
+  try {
+    assert.throws(() => validateCloudEnvelope(dayClose({ businessDate: '2026-11-27', sessionId: actorId })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(dayClose({ actorId })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(dayClose({ businessDate: '2026-02-30' })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(dayClose({ includeBooking: true })), /REQUEST_INVALID/)
+    assert.throws(() => validateCloudEnvelope(dayClose({ hotelId: CLOUD_PILOTS[0].hotelId })), /REQUEST_INVALID/)
+    await assert.rejects(f.manager.execute(dayClose()), /BINDING_REQUIRED/)
+    assert.equal(f.opened.length, 0)
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await assert.rejects(f.manager.execute(dayClose()), /IN_USE/)
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    await assert.rejects(f.manager.execute(dayClose({ businessDate: '2026-11-27' })), /DATE_MISMATCH/)
+    assert.equal(f.opened.length, 1)
+    assert.deepEqual(await f.manager.execute(dayClose()), { businessDate: '2026-11-28',
+      observedAt: new Date(clock).toISOString(), browse: 452, source: 'MEITUAN_OFFICIAL_YESTERDAY_FUNNEL' })
+    assert.equal(reads, 1)
+    assert.equal(f.opened.length, 2)
+    assert.equal(f.opened[1].directory, f.opened[0].directory)
+    assert.equal(f.opened[1].context.closed, true)
+  } finally { await f.cleanup() }
+})
+
 test('009 room-night retries skip the funnel and report a sanitized failure', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
   const clock = Date.parse('2026-11-24T14:06:23Z')

@@ -2,7 +2,9 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   isMeituanLiveFunnelResponse, isMeituanLiveRoomNightsResponse, isMeituanWeeklyBookingResponse,
-  projectMeituanLiveFunnel, projectMeituanLiveRoomNights, projectMeituanWeeklyBookings, readMeituanRoomNights,
+  isMeituanYesterdayFunnelResponse, projectMeituanLiveFunnel, projectMeituanYesterdayFunnel,
+  projectMeituanLiveRoomNights, projectMeituanWeeklyBookings, readMeituanRoomNights,
+  readMeituanYesterdayFunnel,
 } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 
 const frame = {}
@@ -20,6 +22,57 @@ test('the live funnel requires the exact merchant, reporting scope and today sel
   assert.equal(isMeituanLiveFunnelResponse(response(url.replace('vpoi', 'other') + '&dateRange=0'), frame, scope), false)
   assert.equal(isMeituanLiveFunnelResponse(response(url.replace('654321', '444444') + '&dateRange=0'), frame, scope), false)
   assert.equal(isMeituanLiveFunnelResponse(response(url + '&dateRange=0', {}), frame, scope), false)
+})
+
+test('the yesterday funnel requires the exact scoped provider GET in the selected frame', () => {
+  const yesterday = url + '&dateRange=1'
+  assert.equal(isMeituanYesterdayFunnelResponse(response(yesterday), frame, scope), true)
+  for (const other of [url + '&dateRange=0', yesterday + '&dateRange=1', yesterday + '&startDate=2026-11-27',
+    yesterday.replace('poiId=123456', 'poiId=777777'), yesterday.replace('dataScope=vpoi', 'dataScope=hotel')]) {
+    assert.equal(isMeituanYesterdayFunnelResponse(response(other), frame, scope), false)
+  }
+  assert.equal(isMeituanYesterdayFunnelResponse(response(yesterday, {}), frame, scope), false)
+})
+
+test('the yesterday terminal browse requires a valid Shanghai yesterday and a published numeric count', () => {
+  const root = { status: 0, data: { indexName: { exposureUV: '曝光人数', intentionUV: '浏览人数',
+    payOrderCnt: '支付订单数' }, myHotel: { exposureUV: 1200, intentionUV: 452, payOrderCnt: 17 } } }
+  const scope = { businessDate: '2026-11-28', observedAt: '2026-11-29T01:36:00.000Z' }
+  assert.deepEqual(projectMeituanYesterdayFunnel(root, scope), { ...scope, browse: 452,
+    source: 'MEITUAN_OFFICIAL_YESTERDAY_FUNNEL', exposure: 1200, paid: 17 })
+  assert.throws(() => projectMeituanYesterdayFunnel(root, { ...scope, businessDate: '2026-11-27' }), /DATE_MISMATCH/)
+  assert.throws(() => projectMeituanYesterdayFunnel(root, { ...scope, observedAt: '2026-11-29T01:14:00.000Z' }), /DAILY_NOT_PUBLISHED/)
+  assert.throws(() => projectMeituanYesterdayFunnel({ ...root, status: 403 }, scope), /RESPONSE_UNVERIFIED/)
+  assert.throws(() => projectMeituanYesterdayFunnel({ ...root, data: { ...root.data,
+    myHotel: { ...root.data.myHotel, intentionUV: '-' } } }, scope), /COUNT_UNVERIFIED/)
+})
+
+test('yesterday browse is read after switching the official funnel controls to yesterday', async () => {
+  const clicks = []
+  let selected = '昨日', deliver
+  const merchant = { url: () => 'https://eb.meituan.com/newhb-sub-app/data-center-pc/index.html' }
+  merchant.getByText = label => {
+    const element = { filter: () => element, first: () => element, count: async () => 1,
+      waitFor: async () => {}, locator: () => merchant,
+      evaluate: async callback => callback({ matches: () => selected === label, parentElement: null,
+        classList: [], querySelector: () => null, innerText: label }),
+      click: async () => {
+        clicks.push(label)
+        if (label === '今日实时' || label === '昨日') selected = label
+        if (label === '昨日') deliver?.()
+      } }
+    return element
+  }
+  const root = { status: 0, data: { indexName: { intentionUV: '浏览人数' }, myHotel: { intentionUV: 452 } } }
+  const provider = { ...response(url + '&dateRange=1', merchant), status: () => 200,
+    body: async () => Buffer.from(JSON.stringify(root)) }
+  const page = { waitForResponse: predicate => new Promise(resolve => {
+    deliver = () => { assert.equal(predicate(provider), true); resolve(provider) }
+  }) }
+  const result = await readMeituanYesterdayFunnel({ frame: merchant, page, scope,
+    businessDate: '2026-11-28', now: () => new Date('2026-11-29T01:36:00.000Z') })
+  assert.deepEqual(clicks, ['流量分析', '今日实时', '昨日'])
+  assert.equal(result.browse, 452)
 })
 
 test('the early-morning funnel keeps numeric zero payments and rejects unknown values', () => {

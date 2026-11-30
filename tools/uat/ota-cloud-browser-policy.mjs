@@ -62,21 +62,29 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source'].includes(body.action)
+    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close'].includes(body.action)
     || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
   const forecast = body.action === 'forecast-source'
+  const dayClose = body.action === 'forecast-day-close'
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
   if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
   const forecastFlags = ['includeBooking', 'includeRoomNights', 'roomNightsOnly']
   if (forecast) for (const flag of forecastFlags) allowed.add(flag)
+  if (dayClose) allowed.add('businessDate')
   if (Object.keys(body).some(k => !allowed.has(k))) throw new Error('OTA_CLOUD_REQUEST_INVALID')
-  const backgroundForecast = forecast && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID
+  const backgroundForecast = (forecast || dayClose) && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID
   if (forecast && (pilot.hotelCode !== '009' || pilot.platformCode !== 'MEITUAN'
       || forecastFlags.some(key => Object.hasOwn(body, key) && typeof body[key] !== 'boolean')
       || (Object.hasOwn(body, 'roomNightsOnly') && !backgroundForecast))) {
+    throw new Error('OTA_CLOUD_REQUEST_INVALID')
+  }
+  if (dayClose && (pilot.hotelCode !== '009' || pilot.platformCode !== 'MEITUAN' || !backgroundForecast
+    || typeof body.businessDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(body.businessDate)
+    || !Number.isFinite(Date.parse(body.businessDate))
+    || new Date(body.businessDate).toISOString().slice(0, 10) !== body.businessDate)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
   if (!backgroundForecast && !['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {

@@ -213,7 +213,7 @@ export function formatHourlyForecastMessage(date, slot) {
 export function createHourlyForecastPilot({ path, automaticCapture = false, captureRoomNights = false, weatherConfigured = false, wecomEnabled = false,
   roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
   readRoomCalibration, readRoomActivity = () => null, readRoomNightEvidence = () => null,
-  readMeituanDayClose = () => null, readPmsEvidence = () => null, send, onError = () => {} }) {
+  readMeituanDayClose = () => null, readPmsEvidence = () => null, browseTrial, send, onError = () => {} }) {
   let state
   let running = false
   let lastAttemptAt = 0
@@ -316,9 +316,12 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       ? finalPaid - last.current.paid : null
     const closingCheck = periodCheck(24, last, closingPaid, null, roomActivity?.[24])
     const operatingCheck = summarizeHourlyOperatingCheck({ date, slot: slots.at(-1), history })
+    let browseTrialView = null
+    try { browseTrialView = browseTrial?.view(date) ?? null }
+    catch { onError('OTA_BROWSE_TRIAL_VIEW_FAILED') }
     return { businessDate: date, state: path ? (slots.some(slot => slot.current) ? 'READY' : 'WARMING_UP') : 'DISABLED',
       slots, closingCheck, closingInterval, closingRoomNightInterval, roomNightGapTotals, roomActivity, operatingCheck,
-      priceChanges: day.priceChanges, close: checked.close, metrics,
+      priceChanges: day.priceChanges, close: checked.close, metrics, browseTrial: browseTrialView,
       capabilities: { automaticCapture, weatherConfigured, wecomEnabled, roomCalibrationConfigured } }
   }
   const recordPrice = input => {
@@ -476,6 +479,12 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       cachePmsEvidence(yesterday)
       cachePmsEvidence(calendarDate(+at - 2 * DAY))
       const result = await capture(date, hour, at)
+      if (browseTrial) {
+        try {
+          const slot = getDay(date).slots.find(row => row.hour === hour)
+          browseTrial.capture({ date, slot, slotsForDate: date => getDay(date).slots })
+        } catch { onError('OTA_BROWSE_TRIAL_CAPTURE_FAILED') }
+      }
       cachePmsEvidence(date)
       if (wecomEnabled && result?.pmsSource && result.slot.inputStatus === 'READY') {
         const message = formatHourlyForecastMessage(date, result.slot)
