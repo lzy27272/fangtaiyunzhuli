@@ -31,7 +31,8 @@ function find(element, predicate) {
   }
   return null
 }
-function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submitResult = { state: 'AUTHENTICATED' } } = {}) {
+function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submitResult = { state: 'AUTHENTICATED' },
+  collectionResult = { status: 'SUCCEEDED', successfulSourceCount: 3, sourceCount: 3 } } = {}) {
   const state = [initial, '', false, '', ''], calls = []
   let index = 0, changed = 0
   const ref = { current: 0 }
@@ -49,7 +50,7 @@ function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submit
         calls.push({ action: 'SUBMIT', scope, challengeId, captcha }); return submitResult
       },
       triggerLiveCollection: async scope => {
-        calls.push({ action: 'COLLECT', scope }); return { status: 'SUCCEEDED', successfulSourceCount: 3, sourceCount: 3 }
+        calls.push({ action: 'COLLECT', scope }); return collectionResult
       },
     },
     '../ui/businessDisplay': { businessErrorMessage: () => '需要重新验证' },
@@ -67,40 +68,55 @@ function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submit
   return { state, calls, render, click, changed: () => changed }
 }
 
-test('Golden Swan submits the user-entered scoped CAPTCHA and collects only on explicit action', async () => {
+test('Golden Swan CAPTCHA step has one action that submits the code and collects once', async () => {
   const view = panel()
-  await view.click('连接并验证')
+  await view.click('获取验证码')
   assert.equal(view.calls.length, 1)
   assert.equal(view.calls[0].scope.hotelId, context.hotelId)
   let tree = view.render()
   assert.ok(find(tree, element => element.type === 'img' && element.props.src === challenge.captchaImage))
-  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '完成验证').props.disabled, true)
+  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '验证并采集').props.disabled, true)
+  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '获取验证码'), null)
+  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '重新获取验证码'), null)
   find(tree, element => element.type === 'input').props.onChange({ target: { value: 'aB12' } })
-  await view.click('完成验证')
+  await view.click('验证并采集')
   assert.equal(view.calls[1].challengeId, challenge.challengeId)
   assert.equal(view.calls[1].captcha, 'aB12')
-  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 0)
+  assert.equal(view.calls.filter(call => call.action === 'PREPARE').length, 1)
+  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 1)
   tree = view.render()
   assert.doesNotMatch(renderToStaticMarkup(tree), /aB12/u)
-  assert.match(renderToStaticMarkup(tree), /登录验证已完成/u)
+  assert.match(renderToStaticMarkup(tree), /本次采集已完成/u)
   await view.click('立即采集')
-  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 1)
+  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 2)
   assert.match(renderToStaticMarkup(view.render()), /3\/3 个来源可用/u)
 })
 
 test('failed, expired and missing CAPTCHA states require a new manual connection', async () => {
   const view = panel({ initial: challenge, submitResult: { state: 'FAILED', errorCode: 'GOLDEN_SWAN_CAPTCHA_INVALID' } })
   find(view.render(), element => element.type === 'input').props.onChange({ target: { value: 'bad1' } })
-  await view.click('完成验证')
+  await view.click('验证并采集')
   assert.equal(view.calls.length, 1)
+  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 0)
   assert.match(renderToStaticMarkup(view.render()), /需要重新验证/u)
   assert.equal(find(view.render(), element => element.type === 'input'), null)
   const expired = panel({ initial: { state: 'EXPIRED' } })
   assert.match(renderToStaticMarkup(expired.render()), /验证码已过期/u)
-  assert.equal(find(expired.render(), element => element.type === 'button' && element.props.children === '完成验证'), null)
+  assert.equal(find(expired.render(), element => element.type === 'button' && element.props.children === '验证并采集'), null)
   const invalidImage = panel({ initial: { ...challenge, captchaImage: 'https://external.example/captcha.png' } })
   assert.equal(find(invalidImage.render(), element => element.type === 'img'), null)
-  assert.equal(find(invalidImage.render(), element => element.type === 'button' && element.props.children === '完成验证').props.disabled, true)
+  assert.equal(find(invalidImage.render(), element => element.type === 'button' && element.props.children === '验证并采集').props.disabled, true)
+})
+
+test('pressing Enter verifies the entered code and reports a partial collection accurately', async () => {
+  const view = panel({ initial: challenge, collectionResult: { status: 'PARTIAL', successfulSourceCount: 2, sourceCount: 3 } })
+  find(view.render(), element => element.type === 'input').props.onChange({ target: { value: 'aB12' } })
+  let prevented = false
+  find(view.render(), element => element.type === 'input').props.onKeyDown({ key: 'Enter', preventDefault() { prevented = true } })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(prevented, true)
+  assert.deepEqual(view.calls.map(call => call.action), ['SUBMIT', 'COLLECT'])
+  assert.match(renderToStaticMarkup(view.render()), /本次采集部分完成，2\/3 个来源可用/u)
 })
 
 test('read-only users have no authentication or collection actions', () => {

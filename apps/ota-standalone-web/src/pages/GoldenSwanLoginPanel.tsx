@@ -48,7 +48,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   }, [view?.state, view?.challengeId, view?.expiresAt])
 
   async function connect() {
-    if (!canConfigure || working) return
+    if (!canConfigure || working || view?.state === 'WAITING_FOR_CAPTCHA') return
     const version = scopeVersion.current
     setWorking(true)
     setError('')
@@ -69,7 +69,8 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   }
 
   async function verify() {
-    if (!canConfigure || working || view?.state !== 'WAITING_FOR_CAPTCHA' || !view.challengeId || !captchaValid) return
+    if (!canConfigure || working || view?.state !== 'WAITING_FOR_CAPTCHA' || !view.challengeId || !captchaValid
+      || !view.captchaImage?.startsWith('data:image/png;base64,')) return
     const version = scopeVersion.current
     setWorking(true)
     setError('')
@@ -80,8 +81,12 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
       setView(next)
       setCaptcha('')
       if (next.state === 'AUTHENTICATED') {
-        setNotice('金天鹅登录验证已完成，可点击“立即采集”读取本店报表。')
-        onStatusChanged()
+        setNotice('金天鹅登录验证已完成，正在采集本店报表…')
+        try {
+          await readReports(version)
+        } catch (cause) {
+          if (version === scopeVersion.current) setError(businessErrorMessage(cause, '金天鹅登录已验证，采集未完成，请查看本店采集状态'))
+        }
       } else if (next.errorCode) setError(businessErrorMessage(new Error(next.errorCode), '验证码未通过，请重新连接后填写'))
     } catch (cause) {
       if (version === scopeVersion.current) {
@@ -92,6 +97,13 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
     } finally { if (version === scopeVersion.current) setWorking(false) }
   }
 
+  async function readReports(version: number) {
+    const result = await triggerLiveCollection(context)
+    if (version !== scopeVersion.current) return
+    setNotice(`本次采集${result.status === 'SUCCEEDED' ? '已完成' : result.status === 'PARTIAL' ? '部分完成' : '未完成'}，${result.successfulSourceCount}/${result.sourceCount} 个来源可用。`)
+    onStatusChanged()
+  }
+
   async function collect() {
     if (!canConfigure || working || view?.state !== 'AUTHENTICATED') return
     const version = scopeVersion.current
@@ -99,10 +111,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
     setError('')
     setNotice('')
     try {
-      const result = await triggerLiveCollection(context)
-      if (version !== scopeVersion.current) return
-      setNotice(`本次采集${result.status === 'SUCCEEDED' ? '已完成' : result.status === 'PARTIAL' ? '部分完成' : '未完成'}，${result.successfulSourceCount}/${result.sourceCount} 个来源可用。`)
-      onStatusChanged()
+      await readReports(version)
     } catch (cause) {
       if (version === scopeVersion.current) setError(businessErrorMessage(cause, '金天鹅采集未完成，请查看本店采集状态'))
     } finally { if (version === scopeVersion.current) setWorking(false) }
@@ -112,18 +121,21 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   return <article className="report-source-card" aria-label="金天鹅登录验证">
     <header><div><span>本店金天鹅 PMS</span><strong>登录验证与采集</strong></div>
       <span className="mode-chip">{view ? stateLabel[view.state] : '正在读取…'}</span></header>
-    <p>使用本店已保存的账号密码连接金天鹅，填写厂家图片验证码后完成登录验证。</p>
+    <p>获取金天鹅图片验证码后填写，点击“验证并采集”读取本店报表。</p>
     {view?.state === 'WAITING_FOR_CAPTCHA' ? <div className="form-grid two compact-form">
       {captchaImage ? <img src={captchaImage} alt="金天鹅图片验证码" /> : <p className="field-error">未能显示验证码，请重新连接。</p>}
       <label>图片验证码<input aria-label="金天鹅图片验证码" autoComplete="off" maxLength={8}
-        disabled={!canConfigure || working} value={captcha} onChange={(event) => setCaptcha(event.target.value)} /></label>
+        disabled={!canConfigure || working} value={captcha} onChange={(event) => setCaptcha(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') { event.preventDefault(); void verify() }
+        }} /></label>
     </div> : null}
     {error ? <p className="field-error" role="alert">{error}</p> : null}
     {notice ? <p className="success-note" role="status">{notice}</p> : null}
-    <footer><span>{view?.state === 'EXPIRED' ? '请重新连接，获取新的验证码。' : '登录状态与报表采集结果分别验证。'}</span>
+    <footer><span>{view?.state === 'EXPIRED' ? '请重新获取验证码。' : '登录状态与报表采集结果分别验证。'}</span>
       {canConfigure ? <div className="heading-actions">
-        <button className="secondary" disabled={working} type="button" onClick={() => void connect()}>连接并验证</button>
-        {view?.state === 'WAITING_FOR_CAPTCHA' ? <button disabled={working || !captchaValid || !captchaImage} type="button" onClick={() => void verify()}>完成验证</button> : null}
+        {view?.state !== 'WAITING_FOR_CAPTCHA' ? <button className={view?.state === 'AUTHENTICATED' ? 'secondary' : undefined} disabled={working} type="button" onClick={() => void connect()}>{view?.state === 'NOT_STARTED' || !view ? '获取验证码' : '重新获取验证码'}</button> : null}
+        {view?.state === 'WAITING_FOR_CAPTCHA' ? <button disabled={working || !captchaValid || !captchaImage} type="button" onClick={() => void verify()}>验证并采集</button> : null}
         {view?.state === 'AUTHENTICATED' ? <button disabled={working} type="button" onClick={() => void collect()}>立即采集</button> : null}
       </div> : null}
     </footer>
