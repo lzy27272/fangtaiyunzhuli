@@ -74,6 +74,65 @@ const safeDailyOrderSummary = (value) => {
   return sanitizeValue(value)
 }
 
+const isGoldenSwanSnapshot = snapshot => snapshot?.sourceSystem === 'OTHER'
+  && snapshot.vendorKey === 'OTHER:金天鹅'
+
+const goldenSwanOrderChannels = [
+  'CTRIP', 'ELONG', 'QUNAR', 'FEIZHU', 'TONGCHENG', 'MEITUAN', 'DOUYIN',
+  'WECHAT', 'GOLDEN_SWAN_RESALE', 'LVZHI_RESALE', 'FRONT_DESK', 'UNCLASSIFIED',
+]
+const goldenSwanNightFields = [
+  'plannedRoomNights', 'todayPlannedRoomNights', 'futurePlannedRoomNights', 'newPlannedRoomNightsInWindow',
+]
+const goldenSwanReservationCounts = [
+  'createdOrders', 'newOrdersInWindow', 'activeRoomOrders', 'canceledRoomOrders',
+  'plannedTodayRoomOrders', 'plannedFutureRoomOrders', ...goldenSwanNightFields,
+]
+
+const plainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+const safeCount = value => Number.isSafeInteger(value) && value >= 0 && value <= 10_000_000 ? value : null
+const safeCounts = (value, fields) => plainObject(value)
+  ? Object.fromEntries(fields.map(field => [field, safeCount(value[field])])) : null
+const safeGoldenSwanChannels = (value, project = safeCount) => plainObject(value)
+  ? Object.fromEntries(goldenSwanOrderChannels.filter(channel => Object.hasOwn(value, channel))
+    .map(channel => [channel, project(value[channel])])) : null
+
+const validCalendarDay = value => canonicalDate(value) !== null
+  && safeDate(`${value}T00:00:00Z`)?.toISOString().slice(0, 10) === value
+const validLocalTime = value => typeof value === 'string'
+  && /^\d{4}-\d{2}-\d{2} (?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d$/u.test(value)
+  && validCalendarDay(value.slice(0, 10))
+
+const safeGoldenSwanOrderSummary = (value, businessDate) => {
+  if (!plainObject(value) || value.businessDate !== businessDate || value.dateBasis !== 'SHANGHAI_CALENDAR_DATE') return null
+  const { createdFrom, createdThrough, plannedFrom, plannedThrough, hourFrom, hourThrough } = value.coverage ?? {}
+  if (plannedFrom !== businessDate || !validCalendarDay(plannedFrom) || !validCalendarDay(plannedThrough)
+    || plannedThrough < plannedFrom || ![createdFrom, createdThrough, hourFrom, hourThrough].every(validLocalTime)
+    || createdFrom.slice(0, 10) !== businessDate || createdThrough.slice(0, 10) !== businessDate
+    || createdFrom > hourFrom || hourFrom > hourThrough || hourThrough > createdThrough) return null
+  const { reservations, arrivals, cancellations } = value
+  return {
+    basis: 'GOLDEN_SWAN_NATIVE_ORDER_SUMMARY_V1',
+    businessDate,
+    dateBasis: 'SHANGHAI_CALENDAR_DATE',
+    observedAt: typeof value.observedAt === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/u.test(value.observedAt)
+      ? safeDate(value.observedAt)?.toISOString() ?? null : null,
+    coverage: { createdFrom, createdThrough, plannedFrom, plannedThrough, hourFrom, hourThrough },
+    reservations: plainObject(reservations) ? {
+      ...safeCounts(reservations, goldenSwanReservationCounts),
+      createdByChannel: safeGoldenSwanChannels(reservations.createdByChannel),
+      newByChannel: safeGoldenSwanChannels(reservations.newByChannel),
+      roomOrdersByChannel: safeGoldenSwanChannels(reservations.roomOrdersByChannel,
+        channel => safeCounts(channel, ['active', 'canceled', 'today', 'future', ...goldenSwanNightFields])),
+    } : null,
+    arrivals: plainObject(arrivals) ? {
+      registeredRoomOrders: safeCount(arrivals.registeredRoomOrders),
+      byChannel: safeGoldenSwanChannels(arrivals.byChannel),
+    } : null,
+    cancellations: safeCounts(cancellations, ['events', 'affectedOrders', 'eventsInWindow', 'affectedOrdersInWindow']),
+  }
+}
+
 const safeFutureDaily = (value) => {
   if (!Array.isArray(value)) return []
   return value.slice(0, 90).map((row) => ({
@@ -92,8 +151,9 @@ const safeFutureDaily = (value) => {
 
 const snapshotMeasures = (snapshot) => {
   const overview = snapshot?.overview ?? {}
+  const goldenSwan = isGoldenSwanSnapshot(snapshot)
   const soldRoomNights = finiteNumber(
-    overview.roomNights ?? overview.soldRooms,
+    goldenSwan ? overview.roomNights : overview.roomNights ?? overview.soldRooms,
   )
   const availableRooms = finiteNumber(overview.availableRooms)
   const explicitRoomCount = finiteNumber(overview.roomCount)
@@ -103,17 +163,26 @@ const snapshotMeasures = (snapshot) => {
       ? soldRoomNights + availableRooms
       : null
   )
+  let occupancyRate
+  if (goldenSwan) {
+    const nativeRate = finiteNumber(overview.occupancyRate)
+    // Golden Swan supplies a fraction. Structured analytics columns accept 0 through 1.
+    occupancyRate = nativeRate !== null && nativeRate >= 0 && nativeRate <= 1 ? nativeRate : null
+  } else if (combinedSoldRooms !== null && explicitRoomCount > 0) {
+    occupancyRate = combinedSoldRooms >= 0 && combinedSoldRooms <= explicitRoomCount
+      ? combinedSoldRooms / explicitRoomCount : null
+  } else if (snapshot.sourceSystem === 'LUOPAN_CLOUD') {
+    const luopanRate = finiteNumber(overview.occupancyRate)
+    occupancyRate = normalizedOccupancy(luopanRate === null ? null : luopanRate / 100)
+  } else {
+    occupancyRate = normalizedOccupancy(overview.occupancyRate)
+  }
   return {
     roomRevenue: finiteNumber(overview.roomFee ?? overview.revenue),
     soldRoomNights,
     effectiveSellableRoomNights,
     availableRooms,
-    occupancyRate: combinedSoldRooms !== null && explicitRoomCount > 0
-      ? combinedSoldRooms >= 0 && combinedSoldRooms <= explicitRoomCount
-        ? combinedSoldRooms / explicitRoomCount : null
-      : snapshot.sourceSystem === 'LUOPAN_CLOUD'
-        ? normalizedOccupancy(finiteNumber(overview.occupancyRate) === null ? null : Number(overview.occupancyRate) / 100)
-        : normalizedOccupancy(overview.occupancyRate),
+    occupancyRate,
     adr: finiteNumber(overview.adr),
     revPar: finiteNumber(overview.revPar),
   }
@@ -162,7 +231,9 @@ const structuredSnapshotEvent = (snapshot, eventType) => {
     ) ? snapshot.completeness : 'UNAVAILABLE',
     collectionRunId: boundedText(snapshot.collectionRunId, 80),
     measures: snapshotMeasures(snapshot),
-    dailyOrderSummary: safeDailyOrderSummary(snapshot.dailyOrderSummary),
+    dailyOrderSummary: isGoldenSwanSnapshot(snapshot)
+      ? safeGoldenSwanOrderSummary(snapshot.nativeOrders, businessDate)
+      : safeDailyOrderSummary(snapshot.dailyOrderSummary),
     futureDaily: safeFutureDaily(snapshot.futureDaily),
     sourceCoverage: Array.isArray(snapshot.sources)
       ? snapshot.sources.slice(0, 32).map((source) => ({

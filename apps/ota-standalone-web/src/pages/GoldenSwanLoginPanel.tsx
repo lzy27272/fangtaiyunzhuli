@@ -6,7 +6,7 @@ import {
 import { businessErrorMessage } from '../ui/businessDisplay'
 
 const stateLabel: Record<GoldenSwanLoginView['state'], string> = {
-  NOT_STARTED: '等待连接', WAITING_FOR_CAPTCHA: '等待填写验证码',
+  NOT_STARTED: '等待连接', SESSION_SAVED: '登录会话已保存', WAITING_FOR_CAPTCHA: '等待填写验证码',
   AUTHENTICATED: '登录已验证', FAILED: '本次验证未完成', EXPIRED: '验证码已过期',
 }
 
@@ -22,6 +22,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   const [notice, setNotice] = useState('')
   const scopeVersion = useRef(0)
   const captchaValid = /^[A-Za-z0-9]{1,8}$/.test(captcha.trim())
+  const canCollect = view?.state === 'AUTHENTICATED' || view?.state === 'SESSION_SAVED'
 
   useEffect(() => {
     const version = ++scopeVersion.current
@@ -105,7 +106,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   }
 
   async function collect() {
-    if (!canConfigure || working || view?.state !== 'AUTHENTICATED') return
+    if (!canConfigure || working || !canCollect) return
     const version = scopeVersion.current
     setWorking(true)
     setError('')
@@ -121,7 +122,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   return <article className="report-source-card" aria-label="金天鹅登录验证">
     <header><div><span>本店金天鹅 PMS</span><strong>登录验证与采集</strong></div>
       <span className="mode-chip">{view ? stateLabel[view.state] : '正在读取…'}</span></header>
-    <p>获取金天鹅图片验证码后填写，点击“验证并采集”读取本店报表。</p>
+    <p>{canCollect ? '可使用已保存的本店会话采集报表。会话失效时再获取验证码完成登录。' : '获取金天鹅图片验证码后填写，点击“验证并采集”读取本店报表。'}</p>
     {view?.state === 'WAITING_FOR_CAPTCHA' ? <div className="form-grid two compact-form">
       {captchaImage ? <img src={captchaImage} alt="金天鹅图片验证码" /> : <p className="field-error">未能显示验证码，请重新连接。</p>}
       <label>图片验证码<input aria-label="金天鹅图片验证码" autoComplete="off" maxLength={8}
@@ -134,9 +135,9 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
     {notice ? <p className="success-note" role="status">{notice}</p> : null}
     <footer><span>{view?.state === 'EXPIRED' ? '请重新获取验证码。' : '登录状态与报表采集结果分别验证。'}</span>
       {canConfigure ? <div className="heading-actions">
-        {view?.state !== 'WAITING_FOR_CAPTCHA' ? <button className={view?.state === 'AUTHENTICATED' ? 'secondary' : undefined} disabled={working} type="button" onClick={() => void connect()}>{view?.state === 'NOT_STARTED' || !view ? '获取验证码' : '重新获取验证码'}</button> : null}
+        {view?.state !== 'WAITING_FOR_CAPTCHA' ? <button className={canCollect ? 'secondary' : undefined} disabled={working} type="button" onClick={() => void connect()}>{view?.state === 'NOT_STARTED' || !view ? '获取验证码' : '重新获取验证码'}</button> : null}
         {view?.state === 'WAITING_FOR_CAPTCHA' ? <button disabled={working || !captchaValid || !captchaImage} type="button" onClick={() => void verify()}>验证并采集</button> : null}
-        {view?.state === 'AUTHENTICATED' ? <button disabled={working} type="button" onClick={() => void collect()}>立即采集</button> : null}
+        {canCollect ? <button disabled={working} type="button" onClick={() => void collect()}>立即采集</button> : null}
       </div> : null}
     </footer>
   </article>

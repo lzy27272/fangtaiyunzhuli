@@ -126,6 +126,42 @@ test('read-only users have no authentication or collection actions', () => {
   assert.equal(view.calls.length, 0)
 })
 
+test('a saved session can collect without starting a new CAPTCHA challenge', async () => {
+  const view = panel({ initial: { state: 'SESSION_SAVED' },
+    collectionResult: { status: 'PARTIAL', successfulSourceCount: 3, sourceCount: 3 } })
+  assert.match(renderToStaticMarkup(view.render()), /登录会话已保存/u)
+  assert.equal(find(view.render(), element => element.type === 'input'), null)
+  await view.click('立即采集')
+  assert.deepEqual(view.calls.map(call => call.action), ['COLLECT'])
+  assert.match(renderToStaticMarkup(view.render()), /本次采集部分完成/u)
+})
+
+test('native room counts retain their room label without changing room-night metrics', () => {
+  const { metricLabel } = component('ui/businessDisplay.ts')
+  assert.equal(metricLabel('soldRooms', 'ROOM'), '当日已售房间')
+  assert.equal(metricLabel('soldRooms', 'ROOM_NIGHT'), '当日已售间夜')
+})
+
+test('native order panels keep failed date coverage unknown and preserve verified zero', () => {
+  const { GoldenSwanOrdersPanel } = component('pages/GoldenSwanOrdersPanel.tsx')
+  const summary = {
+    businessDate: '2026-12-01', coverage: { createdThrough: '2026-12-01 23:59:59', plannedFrom: '2026-12-01', plannedThrough: '2027-06-01',
+      hourFrom: '2026-12-01 23:00:00', hourThrough: '2026-12-01 23:59:59' },
+    reservations: { createdOrders: 1, activeRoomOrders: 1, createdByChannel: { CTRIP: 1 },
+      plannedRoomNights: null, plannedTodayRoomOrders: null, plannedFutureRoomOrders: null,
+      roomOrdersByChannel: { CTRIP: { active: 1, canceled: 0, today: null, future: null, plannedRoomNights: null } } },
+    arrivals: null, cancellations: null, failures: { arrivals: 'GOLDEN_SWAN_ORDER_REQUEST_TIMEOUT' },
+  }
+  const tree = GoldenSwanOrdersPanel({ summary })
+  const row = find(tree, element => element.type === 'tr' && React.Children.toArray(element.props.children)[0]?.props?.children === '携程')
+  const cells = React.Children.toArray(row.props.children).map(cell => cell.props.children)
+  assert.deepEqual(cells, ['携程', 1, 1, '—', '—', '—', 0, '—'])
+  const text = renderToStaticMarkup(tree)
+  assert.match(text, /2027-06-01/u)
+  assert.match(text, /不等同于已执行间夜/u)
+  assert.match(text, /登记入住：本次来源读取未完成/u)
+})
+
 test('Golden Swan readiness requires real current-store provenance and preserves incomplete or stale states', () => {
   const golden = component('domain/goldenSwan.ts')
   const repair = component('domain/pmsRepair.ts')
@@ -137,7 +173,8 @@ test('Golden Swan readiness requires real current-store provenance and preserves
     './otaOperatingData': {}, '../api/business': {}, '../api/hourlyForecast': {},
     '../api/trustedDevice': {}, '../components/ConsoleUi': {}, '../ui/businessDisplay': {},
     './HistoryPage': {}, './HotSellingRoomConfigPanel': {}, './MappingTargetPage': {},
-    './MeituanCloudPilotSummary': {}, './OtaOperatingDataPanel': {}, './ReportSourceConfigPage': {},
+    './MeituanCloudPilotSummary': {}, './GoldenSwanOrdersPanel': {}, './GoldenSwanForecastPanel': {},
+    './OtaOperatingDataPanel': {}, './ReportSourceConfigPage': {},
     './OtaSourceConfigPanel': {}, './StoreRepairPanel': {}, './ZhuzheShadowStatusPanel': {},
   }, ['pmsState'])
   const hotel = { ...context, pmsSystemCode: 'OTHER', pmsSystemName: '金天鹅' }

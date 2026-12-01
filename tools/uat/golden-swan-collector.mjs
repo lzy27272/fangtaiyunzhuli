@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { monitorFromSnapshot } from './live-report-collector.mjs'
+import { finalizeLiveSnapshot, monitorFromSnapshot } from './live-report-collector.mjs'
 
 export const GOLDEN_SWAN_VENDOR_KEY = 'OTHER:金天鹅'
 export const GOLDEN_SWAN_REPORT_ORIGIN = 'https://g.tianehui.cn'
@@ -160,6 +160,8 @@ const calendarRows = (list, grouped, today) => {
     canBookNum: calendarValue(total, 'canBookNum', index), canResvRate: calendarValue(total, 'canResvRate', index),
     expectrtroomFeeReceive: calendarValue(total, 'expectrtroomFeeReceive', index),
     expectavgRoomFee: calendarValue(total, 'expectavgRoomFee', index), expectRevPAR: calendarValue(total, 'expectRevPAR', index),
+    canVendibility: calendarValue(total, 'canVendibility', index),
+    lockroomNums: calendarValue(total, 'lockroomNums', index),
   })) : list
   const daily = new Map()
   for (const row of dated) {
@@ -170,7 +172,15 @@ const calendarRows = (list, grouped, today) => {
       roomFee: minorMoney(row.expectrtroomFeeReceive), adr: minorMoney(row.expectavgRoomFee), revPar: minorMoney(row.expectRevPAR),
     }
     coverage(values)
-    daily.set(stayDate, { ...values, roomCount: count(total?.roomNums) || null, stayDate })
+    const roomCount = count(total?.roomNums) || null
+    const nativeCapacity = count(row.canVendibility)
+    const sellableCapacity = nativeCapacity !== null && (roomCount === null || nativeCapacity <= roomCount)
+      ? nativeCapacity : null
+    const lockedRooms = count(row.lockroomNums)
+    const projected = sellableCapacity === null || values.availableRooms === null || lockedRooms === null
+      ? null : sellableCapacity - values.availableRooms - lockedRooms
+    const occupiedRooms = projected !== null && projected >= 0 ? projected : null
+    daily.set(stayDate, { ...values, roomCount, sellableCapacity, lockedRooms, occupiedRooms, soldRooms: occupiedRooms, stayDate })
   }
   if (!daily.has(today)) fail('REPORT_DATA_INVALID')
   return { daily, total }
@@ -203,7 +213,8 @@ const calendarInventory = (list, total, today, hotel) => {
 const calendar = (data, contract, today, hotel) => {
   const { daily, total } = calendarRows(data?.list, contract.isRoomTypeCount === '1', today)
   const inventory = calendarInventory(data.list, total, today, hotel)
-  const completeness = daily.size === forecastDays && [...daily.values()].every(row => row.availableRooms !== null)
+  const completeness = daily.size === forecastDays && [...daily.values()].every(row => row.availableRooms !== null
+    && row.occupancyRate !== null && (!total || row.occupiedRooms !== null))
     && (!total || inventory.length) ? 'COMPLETE' : 'PARTIAL'
   return { values: daily.get(today), daily, inventory, completeness }
 }
@@ -278,7 +289,8 @@ const readBusinessDate = async ({ store, ticket, fetchImpl }) => {
   }
 }
 
-export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, now = new Date(), fetchImpl = fetch }) => {
+export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, now = new Date(), fetchImpl = fetch,
+  collectOrderSummary = null, previousSnapshots = [] }) => {
   if (!isGoldenSwanHotel(hotel) || !hotel.tenantId || !hotel.hotelId
     || !storeCode.test(store?.hotelCode ?? '') || !storeCode.test(store?.groupCode ?? '')) fail('STORE_SCOPE_INVALID')
   const nativeTicket = normalizeGoldenSwanTicket(ticket)
@@ -309,6 +321,10 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
     if (reports.some(report => report.errorCode === 'GOLDEN_SWAN_SESSION_EXPIRED')) fail('SESSION_EXPIRED')
     fail('REPORTS_UNAVAILABLE')
   }
+  const nativeOrders = dateBefore && collectOrderSummary
+    ? await collectOrderSummary({ businessDate, now }) : null
+  if (nativeOrders && (nativeOrders.businessDate !== businessDate
+    || nativeOrders.dateBasis !== 'SHANGHAI_CALENDAR_DATE')) fail('ORDER_DATE_INVALID')
   const dateAfter = await readBusinessDate(nativeContext)
   if (dateBefore && dateAfter && dateBefore !== dateAfter) fail('BUSINESS_DATE_CHANGED')
   if (Boolean(dateBefore) !== Boolean(dateAfter)) fail('BUSINESS_DATE_UNAVAILABLE')
@@ -327,16 +343,48 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
     roomNights: null,
   }
   const observedAt = observedAtFor(now)
+  const forecastScopeSignature = createHash('sha256').update(JSON.stringify([
+    hotel.tenantId, hotel.hotelId, store.groupCode, store.hotelCode,
+  ])).digest('hex')
   const collectionRunId = randomUUID()
-  const snapshot = {
+  const verifiedCounts = (value, fields) => Boolean(value && fields.every(key => Number.isSafeInteger(value[key])
+    && value[key] >= 0 && value[key] <= 1_000_000))
+  const orderCoverage = {
+    reservations: verifiedCounts(nativeOrders?.reservations, ['createdOrders', 'activeRoomOrders', 'canceledRoomOrders',
+      'plannedTodayRoomOrders', 'plannedFutureRoomOrders', 'plannedRoomNights', 'todayPlannedRoomNights',
+      'futurePlannedRoomNights', 'newPlannedRoomNightsInWindow', 'newOrdersInWindow'])
+      && Boolean(nativeOrders.reservations.roomOrdersByChannel),
+    arrivals: verifiedCounts(nativeOrders?.arrivals, ['registeredRoomOrders']),
+    cancellations: verifiedCounts(nativeOrders?.cancellations, ['events', 'affectedOrders', 'eventsInWindow', 'affectedOrdersInWindow']),
+  }
+  const orderSources = nativeOrders ? ['reservations', 'arrivals', 'cancellations'].map(kind => ({
+    sourceId: `native-${createHash('sha256').update(`${hotel.tenantId}:${hotel.hotelId}:golden-swan:${kind}`).digest('hex').slice(0, 32)}`,
+    sourceCode: `GOLDEN_SWAN_NATIVE_${kind.toUpperCase()}`, reportType: 'ORDER_DETAIL',
+    observedAt, ingestedAt: observedAt,
+    completeness: orderCoverage[kind] ? 'COMPLETE' : nativeOrders[kind] ? 'PARTIAL' : 'UNAVAILABLE',
+    errorCode: nativeOrders.failures?.[kind] ?? (orderCoverage[kind] ? null : 'GOLDEN_SWAN_ORDER_COUNTS_UNVERIFIED'),
+  })) : []
+  const complete = Boolean(dateBefore && Object.values(orderCoverage).every(Boolean)
+    && realtime?.completeness === 'COMPLETE'
+    && ['roomFee', 'adr', 'revPar', 'soldRooms', 'availableRooms', 'roomCount', 'occupancyRate']
+      .every(key => overview[key] !== null)
+    && groupedCalendar?.daily.size === forecastDays
+    && overview.roomCount === groupedCalendar.values.roomCount
+    && [...groupedCalendar.daily.values()].every(row => row.roomCount > 0 && row.availableRooms !== null
+      && row.sellableCapacity !== null && row.occupiedRooms !== null && row.occupancyRate !== null)
+    && reports.every(item => item.completeness === 'COMPLETE'))
+  const baseSnapshot = {
     schemaVersion: 1, sourceSystem: 'OTHER', vendorKey: GOLDEN_SWAN_VENDOR_KEY,
     tenantId: hotel.tenantId, hotelId: hotel.hotelId, collectionRunId, businessDate,
     businessDateBasis: dateBefore ? 'PMS_CONFIRMED' : 'CALENDAR_FALLBACK', businessDateSource, observedAt,
-    completeness: 'PARTIAL', overview,
-    sources: reports.map(({ source, kind, completeness, errorCode }) => ({
+    completeness: complete ? 'COMPLETE' : 'PARTIAL', overview, nativeOrders,
+    forecastOverview: forecast?.values ?? null,
+    forecastBasis: forecast ? `GOLDEN_SWAN_CALENDAR_${forecast.isRoomTypeCount}_NET_OCCUPIED_V2` : null,
+    forecastScopeSignature,
+    sources: [...reports.map(({ source, kind, completeness, errorCode }) => ({
       sourceId: source.sourceId, sourceCode: `GOLDEN_SWAN_${kind.toUpperCase()}_${source.sourceId.slice(0, 8)}`,
       reportType: source.reportType, observedAt, ingestedAt: observedAt, completeness, errorCode,
-    })),
+    })), ...orderSources],
     orders: [], dailyOrderSummary: null, physicalInventory: groupedCalendar?.inventory ?? [], roomForecast: [],
     futureDaily: forecast ? [...forecast.daily.values()].filter(row => row.stayDate > businessDate)
       .sort((a, b) => a.stayDate.localeCompare(b.stayDate)) : [],
@@ -345,11 +393,19 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
       intervalEndAt: observedAt, totals: null, byChannel: null, metricDelta: null,
     },
   }
+  const comparable = previousSnapshots.filter(previous => previous.vendorKey === GOLDEN_SWAN_VENDOR_KEY
+    && previous.tenantId === hotel.tenantId && previous.hotelId === hotel.hotelId
+    && previous.businessDateBasis === 'PMS_CONFIRMED' && dateBefore
+    && previous.forecastOverview && forecast
+    && previous.forecastScopeSignature === forecastScopeSignature
+    && previous.forecastBasis === baseSnapshot.forecastBasis)
+  const finalized = finalizeLiveSnapshot({ snapshot: baseSnapshot, previousSnapshots: comparable, now })
+  const snapshot = { ...finalized, hourlyDelta: baseSnapshot.hourlyDelta }
   return {
     run: {
-      runId: collectionRunId, status: 'PARTIAL', requestedAt: observedAt, completedAt: observedAt,
-      businessDate, businessDateSource, sourceCount: reports.length,
-      successfulSourceCount: reports.filter(item => item.completeness === 'COMPLETE').length,
+      runId: collectionRunId, status: complete ? 'SUCCEEDED' : 'PARTIAL', requestedAt: observedAt, completedAt: observedAt,
+      businessDate, businessDateSource, sourceCount: snapshot.sources.length,
+      successfulSourceCount: snapshot.sources.filter(item => item.completeness === 'COMPLETE').length,
       outboundDeliveryAttempted: false,
     },
     snapshot, monitor: monitorFromSnapshot(snapshot, hotel),

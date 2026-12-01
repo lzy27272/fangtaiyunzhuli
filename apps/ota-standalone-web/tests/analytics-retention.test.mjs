@@ -101,6 +101,92 @@ test('Luopan low occupancy is not mistaken for 100 percent', () => {
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
+test('Golden Swan archives explicit occupancy without converting sold rooms to room nights', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sfg-analytics-golden-swan-'))
+  try {
+    const store = createAnalyticsRetentionStore({ rootPath: root, encryptionKey: key })
+    const value = {
+      ...snapshot(),
+      sourceSystem: 'OTHER',
+      vendorKey: 'OTHER:金天鹅',
+      overview: { roomCount: 51, soldRooms: 31, roomNights: null, availableRooms: 20, occupancyRate: 0.57 },
+    }
+    const archive = snapshotValue => store.recordSnapshot({ snapshot: snapshotValue, previousSnapshots: [] })[0]
+    const event = archive(value)
+    assert.equal(event.measures.soldRoomNights, null)
+    assert.equal(event.measures.effectiveSellableRoomNights, 51)
+    assert.equal(event.measures.availableRooms, 20)
+    assert.equal(event.measures.occupancyRate, 0.57)
+    assert.equal(archive({ ...value, overview: { ...value.overview, occupancyRate: null } }).measures.occupancyRate, null)
+    assert.equal(archive({ ...value, overview: { ...value.overview, roomNights: 28 } }).measures.soldRoomNights, 28)
+    const otherVendor = archive({ ...value, vendorKey: 'OTHER:示例PMS' })
+    assert.equal(otherVendor.measures.soldRoomNights, 31)
+    assert.equal(otherVendor.measures.occupancyRate, 31 / 51)
+    assert.deepEqual(otherVendor.dailyOrderSummary, value.dailyOrderSummary)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('Golden Swan archives only qualified native order aggregates and coverage', () => {
+  const root = mkdtempSync(join(tmpdir(), 'sfg-analytics-golden-orders-'))
+  try {
+    const store = createAnalyticsRetentionStore({ rootPath: root, encryptionKey: key })
+    const base = {
+      ...snapshot(), sourceSystem: 'OTHER', vendorKey: 'OTHER:金天鹅',
+    }
+    const coverage = {
+      createdFrom: '2026-09-14 00:00:00',
+      createdThrough: '2026-09-14 23:59:59',
+      plannedFrom: '2026-09-14',
+      plannedThrough: '2027-03-14',
+      hourFrom: '2026-09-14 23:00:00',
+      hourThrough: '2026-09-14 23:59:59',
+    }
+    const nativeOrders = {
+      businessDate: base.businessDate,
+      dateBasis: 'SHANGHAI_CALENDAR_DATE',
+      observedAt: '2026-09-14T16:00:00.000Z',
+      coverage: { ...coverage, guestName: 'example-injected-value' },
+      reservations: {
+        createdOrders: 37, newOrdersInWindow: 1, activeRoomOrders: 41, canceledRoomOrders: 2,
+        plannedTodayRoomOrders: 25, plannedFutureRoomOrders: 16, plannedRoomNights: 46,
+        todayPlannedRoomNights: 28, futurePlannedRoomNights: 18, newPlannedRoomNightsInWindow: 1,
+        createdByChannel: { CTRIP: 21, MEITUAN: 16, guestName: 'example-injected-value' },
+        newByChannel: { CTRIP: 1, MEITUAN: 0 },
+        roomOrdersByChannel: {
+          CTRIP: {
+            active: 23, canceled: 0, today: 14, future: 9, plannedRoomNights: 25,
+            todayPlannedRoomNights: 15, futurePlannedRoomNights: 10, newPlannedRoomNightsInWindow: 1,
+            orderId: 'example-injected-value',
+          },
+          guestName: { active: 1 },
+        },
+      },
+      arrivals: { registeredRoomOrders: 32, byChannel: { CTRIP: 16, MEITUAN: 15, FRONT_DESK: 1 } },
+      cancellations: { events: 5, affectedOrders: 5, eventsInWindow: 0, affectedOrdersInWindow: null },
+      failures: { unexpected: 'example-injected-value' },
+    }
+    const [event] = store.recordSnapshot({ snapshot: { ...base, nativeOrders }, previousSnapshots: [] })
+    const summary = event.dailyOrderSummary
+    assert.equal(summary.basis, 'GOLDEN_SWAN_NATIVE_ORDER_SUMMARY_V1')
+    assert.equal(summary.businessDate, base.businessDate)
+    assert.equal(summary.dateBasis, nativeOrders.dateBasis)
+    assert.equal(summary.observedAt, nativeOrders.observedAt)
+    assert.deepEqual(summary.coverage, coverage)
+    assert.deepEqual(summary.reservations.createdByChannel, { CTRIP: 21, MEITUAN: 16 })
+    assert.equal(summary.reservations.activeRoomOrders, 41)
+    assert.equal(summary.reservations.plannedRoomNights, 46)
+    assert.equal(summary.reservations.roomOrdersByChannel.CTRIP.plannedRoomNights, 25)
+    assert.deepEqual(summary.reservations.newByChannel, { CTRIP: 1, MEITUAN: 0 })
+    assert.deepEqual(summary.arrivals, nativeOrders.arrivals)
+    assert.deepEqual(summary.cancellations, nativeOrders.cancellations)
+    assert.doesNotMatch(JSON.stringify(summary), /guestName|orderId|failures|example-injected-value/u)
+    assert.deepEqual(decodeSpool(store.spoolPath)[0].dailyOrderSummary, summary)
+
+    const mismatched = { ...nativeOrders, businessDate: '2026-09-13' }
+    assert.equal(store.recordSnapshot({ snapshot: { ...base, nativeOrders: mismatched }, previousSnapshots: [] })[0].dailyOrderSummary, null)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 test('snapshot journal appends hourly facts and finalizes the prior business day', () => {
   const root = mkdtempSync(join(tmpdir(), 'sfg-analytics-'))
   try {

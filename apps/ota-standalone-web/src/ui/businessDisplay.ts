@@ -314,7 +314,8 @@ export function businessCodeLabel(code?: string | null, fallback = '系统状态
   return BUSINESS_CODE_LABELS[code] ?? fallback
 }
 
-export function metricLabel(code: string) {
+export function metricLabel(code: string, unit?: string) {
+  if (code === 'soldRooms' && unit === 'ROOM') return '当日已售房间'
   return METRIC_LABELS[code] ?? '经营指标'
 }
 

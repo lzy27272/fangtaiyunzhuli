@@ -771,7 +771,7 @@ export function MonitorPage({
               <div className="metric-grid">
                 {Object.entries(monitor.metrics).map(([code, metric]) => (
                   <article className="metric-card" key={code}>
-                    <span>{METRIC_LABELS[code] ?? code}</span>
+                    <span>{code === 'soldRooms' && metric.unit === 'ROOM' ? '今日已售房间' : METRIC_LABELS[code] ?? code}</span>
                     <strong>{displayMetric(metric.value, metric.unit, metric.state)}</strong>
                     <small>{metric.state}</small>
                   </article>

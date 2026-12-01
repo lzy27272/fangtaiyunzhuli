@@ -29,6 +29,7 @@ const dates = Array.from({ length: 15 }, (_, index) => `2027-01-${String(index +
 const repeat = value => dates.map(() => value)
 const groupedRow = (roomTypeCode, roomTypeName, roomNums, left) => ({
   roomTypeCode, roomTypeName, roomNums, date: dates, canBookNum: repeat(left),
+  canVendibility: repeat(roomNums), lockroomNums: repeat(0),
   canResvRate: repeat(2000), expectrtroomFeeReceive: repeat(18000), expectavgRoomFee: repeat(9000), expectRevPAR: repeat(1800),
 })
 const grouped = { list: [groupedRow('ROOM_A', '大床房', 6, 4), groupedRow('ROOM_B', '双床房', 4, 2), groupedRow('0', '合计', 10, 6)] }
@@ -119,7 +120,7 @@ test('uses native ticket/header and refreshes the complete calendar range in Sha
   assert.equal(result.snapshot.hourlyDelta.totals, null)
   assert.equal(result.monitor.metrics.sellProgress.value, 1.2)
   assert.equal(result.monitor.metrics.totalRevenue.value, 0)
-  assert.equal(result.monitor.metrics.soldRooms.state, 'UNAVAILABLE')
+  assert.deepEqual(result.monitor.metrics.soldRooms, { value: 9, unit: 'ROOM', state: 'AVAILABLE' })
   assert.doesNotMatch(JSON.stringify(result), /TEST_NATIVE_TICKET_ONLY|VENDOR_(HOTEL|GROUP)_TEST|ROOM_[AB]/u)
 })
 
@@ -142,6 +143,81 @@ test('normalizes the realtime financial units independently from the report-summ
     roomCount: 51, availableRooms: 20, soldRooms: 31, roomNights: null,
   })
   assert.equal(result.monitor.metrics.sellProgress.value, 60.78)
+})
+
+test('forecast sales exclude native locks and never substitute physical capacity for a missing native capacity', async () => {
+  const native = structuredClone(grouped)
+  const total = native.list.find(row => row.roomTypeCode === '0')
+  Object.assign(total, { canVendibility: repeat(8), lockroomNums: repeat(1), canBookNum: repeat(3) })
+  const read = url => url.pathname === GOLDEN_SWAN_REPORT_PATHS.calendar && url.searchParams.get('isRoomTypeCount') === '1'
+    ? response(native) : fixtureFetch(url)
+  const result = await collect({ fetchImpl: read })
+  assert.equal(result.snapshot.futureDaily[0].sellableCapacity, 8)
+  assert.equal(result.snapshot.futureDaily[0].occupiedRooms, 4)
+  assert.equal(result.snapshot.futureDaily[0].soldRooms, 4)
+  delete total.lockroomNums
+  const unknownLocks = await collect({ fetchImpl: read })
+  assert.equal(unknownLocks.snapshot.futureDaily[0].occupiedRooms, null)
+  delete total.canVendibility
+  const unknownCapacity = await collect({ fetchImpl: read })
+  assert.equal(unknownCapacity.snapshot.futureDaily[0].sellableCapacity, null)
+})
+
+test('forecast history requires the same upstream store and never falls back to realtime money', async () => {
+  const native = structuredClone(grouped)
+  Object.assign(native.list.find(row => row.roomTypeCode === '0'), { canVendibility: repeat(10), lockroomNums: repeat(0) })
+  const read = url => url.pathname === GOLDEN_SWAN_REPORT_PATHS.calendar && url.searchParams.get('isRoomTypeCount') === '1'
+    ? response(native) : fixtureFetch(url)
+  const baseline = (await collect({ now: new Date('2026-12-31T17:01:00Z'), fetchImpl: read })).snapshot
+  const next = options => collect({ now: new Date('2026-12-31T18:01:00Z'), fetchImpl: read, ...options })
+  const compared = await next({ previousSnapshots: [baseline] })
+  const first = compared.snapshot.futureBookingChanges.daily[0]
+  assert.equal(first.roomFee, 180, 'current forecast must retain calendar money instead of realtime zero')
+  assert.equal(first.hourlyNetRoomNights, 0)
+  assert.equal(compared.snapshot.hourlyDelta.totals, null, 'forecast comparisons must not invent order events')
+  for (const changed of [
+    { ...baseline, forecastScopeSignature: 'changed-native-store' },
+    { ...baseline, forecastOverview: null },
+    { ...baseline, businessDateBasis: 'CALENDAR_FALLBACK' },
+  ]) {
+    assert.equal((await next({ previousSnapshots: [changed] })).snapshot.futureBookingChanges.hourlyBaselineAt, null)
+  }
+  const noCalendar = await collect({ sources: [sources[3]], previousSnapshots: [baseline] })
+  assert.deepEqual(noCalendar.snapshot.futureBookingChanges.daily, [])
+})
+
+test('normal collection completes only with verified native orders, realtime metrics and a full stock forecast', async () => {
+  const summary = () => ({ businessDate: today, dateBasis: 'SHANGHAI_CALENDAR_DATE', failures: {},
+    reservations: { createdOrders: 0, activeRoomOrders: 0, canceledRoomOrders: 0,
+      plannedTodayRoomOrders: 0, plannedFutureRoomOrders: 0, plannedRoomNights: 0,
+      todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0,
+      newOrdersInWindow: 0, roomOrdersByChannel: {} },
+    arrivals: { registeredRoomOrders: 0 },
+    cancellations: { events: 0, affectedOrders: 0, eventsInWindow: 0, affectedOrdersInWindow: 0 },
+  })
+  const complete = await collect({ collectOrderSummary: async () => summary() })
+  assert.equal(complete.run.status, 'SUCCEEDED')
+  assert.equal(complete.run.successfulSourceCount, 7)
+  assert.equal(complete.snapshot.overview.roomNights, null, 'native room counts are still not executed room nights')
+  for (const unknown of [null, undefined]) {
+    const partial = await collect({ collectOrderSummary: async () => ({ ...summary(),
+      reservations: { ...summary().reservations, plannedRoomNights: unknown },
+    }) })
+    assert.equal(partial.run.status, 'PARTIAL')
+    assert.equal(partial.run.successfulSourceCount, 6)
+    assert.equal(partial.snapshot.sources.at(-3).completeness, 'PARTIAL')
+  }
+  const noRealtime = await collect({ sources: sources.slice(0, -1), collectOrderSummary: async () => summary() })
+  assert.equal(noRealtime.run.status, 'PARTIAL')
+  const missingLocks = structuredClone(grouped)
+  delete missingLocks.list.find(row => row.roomTypeCode === '0').lockroomNums
+  const incompleteForecast = await collect({ collectOrderSummary: async () => summary(), fetchImpl: url =>
+    url.pathname === GOLDEN_SWAN_REPORT_PATHS.calendar && url.searchParams.get('isRoomTypeCount') === '1'
+      ? response(missingLocks) : fixtureFetch(url),
+  })
+  assert.equal(incompleteForecast.run.status, 'PARTIAL')
+  assert.equal(incompleteForecast.snapshot.sources[1].completeness, 'PARTIAL')
+  await assert.rejects(collect({ collectOrderSummary: async () => ({ ...summary(), businessDate: '2026-01-01' }) }), /ORDER_DATE_INVALID/u)
 })
 
 test('anchors the report window to the prior PMS business date past calendar midnight', async () => {

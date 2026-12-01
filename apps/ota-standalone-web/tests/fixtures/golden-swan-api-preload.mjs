@@ -8,13 +8,37 @@ globalThis.fetch = async (input, options) => {
   if (url.hostname === '127.0.0.1') return nativeFetch(input, options)
   const gateway = url.origin === 'https://g.tianehui.cn'
   appendFileSync(process.env.GOLDEN_SWAN_TEST_NETWORK_LOG, `${JSON.stringify({ gateway, path: url.pathname, method: options?.method })}\n`)
-  if (!gateway || options.method !== 'GET' || options.redirect !== 'manual'
+  const body = options?.body ? JSON.parse(options.body) : null
+  const scope = options?.method === 'POST' && !Array.isArray(body) ? body : Object.fromEntries(url.searchParams)
+  if (!gateway || !['GET', 'POST'].includes(options.method) || options.redirect !== 'manual'
     || options.headers.ticket !== 'example-native-session'
-    || options.headers.hotelCode !== 'example-hotel' || url.searchParams.get('hotelCode') !== 'example-hotel'
-    || url.searchParams.get('groupCode') !== 'example-group') {
+    || options.headers.hotelCode !== 'example-hotel' || scope.hotelCode !== 'example-hotel'
+    || scope.groupCode !== 'example-group') {
     throw new Error('GOLDEN_SWAN_TEST_NETWORK_BLOCKED')
   }
   const reply = data => Response.json({ code: 0, data })
+  if (url.pathname.endsWith('/constant/constant-list') && options.method === 'GET') {
+    return reply([{ value: '19', name: '美团' }])
+  }
+  if (url.pathname.endsWith('/order/reserve/list') && options.method === 'POST') return reply({ total: 1, list: [{
+    hotelCode: 'example-hotel', groupCode: 'example-group', resvOrderCode: 'example-parent',
+    createTime: '2026-12-01 12:00:00', preCheckinTime: '2026-12-02 14:00:00',
+    preCheckoutTime: '2026-12-03 12:00:00', state: '0', checkinType: '0', roomCount: 1, orderSource: '19',
+    reserveRoomList: [{ resvOrderCode: 'example-parent', resvRoomCode: 'example-child', state: '1',
+      preCheckinTime: '2026-12-02 14:00:00', preCheckoutTime: '2026-12-03 12:00:00',
+      priceList: [{ resvRoomCode: 'example-child', priceDate: '2026-12-02', price: 10000 }],
+    }],
+  }] })
+  if (url.pathname.endsWith('/order/inhouse/table-list') && options.method === 'POST') {
+    return reply(body.orderState === '1' ? { total: 1, objList: [[{
+      hotelCode: 'example-hotel', groupCode: 'example-group', orderCode: 'example-inhouse',
+      checkinTime: '2026-12-01 14:00:00', orderState: '1', checkoutState: '', orderSource: '19',
+    }]] } : { total: 0, objList: [] })
+  }
+  if (url.pathname.endsWith('/home-page/room-logs') && options.method === 'POST') return reply({ total: 1, list: [{
+    id: 1, orderCode: 'example-old-parent', bizType: '取消预订', createTime: '2026-12-01 13:00:00',
+  }] })
+  if (options.method !== 'GET') throw new Error('GOLDEN_SWAN_TEST_UNEXPECTED_POST')
   if (url.pathname.endsWith('/nightauditor/business-day')) return reply('2026-12-01')
   if (url.pathname.endsWith('/real-time-data')) return reply({
     hotelCode: 'example-hotel', groupCode: 'example-group',
@@ -34,7 +58,7 @@ globalThis.fetch = async (input, options) => {
     if (url.searchParams.get('isRoomTypeCount') === '0') return reply({
       list: dates.map(date => ({ date, canBookNum: 6, canResvRate: 4000 })),
     })
-    const total = { roomNums: 10, date: dates, canBookNum: dates.map(() => 6), canResvRate: dates.map(() => 4000),
+    const total = { roomNums: 10, date: dates, canVendibility: dates.map(() => 10), lockroomNums: dates.map(() => 0), canBookNum: dates.map(() => 6), canResvRate: dates.map(() => 4000),
       expectrtroomFeeReceive: dates.map(() => 42000), expectavgRoomFee: dates.map(() => 10500), expectRevPAR: dates.map(() => 4200) }
     return reply({ list: [{ ...total, roomTypeCode: 'example-room', roomTypeName: '示例房型' }, { ...total, roomTypeCode: '0' }] })
   }

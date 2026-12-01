@@ -5,6 +5,7 @@ import {
   createDailyOrderSummary,
   normalizeDailyOrderSummary,
 } from '../../daily-order-summary.mjs'
+import { goldenSwanOrderLines } from './golden-swan-order-lines.mjs'
 
 const MAX_MESSAGE_BYTES = 1900
 const PART_COUNT = 1
@@ -447,6 +448,7 @@ export const createReportMonitorWeComPayloads = (
         ? `${soldOutCount}个实体房型售罄`
         : `售罄${soldOutCount}/${monitor.inventory.length}个实体房型`
       : '库存数据不可用'
+  const nativeOrders = goldenSwanOrderLines(snapshot)
 
   return [createTodayRevenueWeComPayload({
     title: `${monitor.hotelName.trim().slice(0, 40)}｜今日收益分析${messagePrefix}`,
@@ -476,7 +478,7 @@ export const createReportMonitorWeComPayloads = (
         + `${comparisonSuffix(metricDelta, 'adr')}`,
       `RevPAR｜${metricCurrency(monitor.metrics?.revPar)}`
         + `${comparisonSuffix(metricDelta, 'revPar')}`
-        + `｜已售｜${metricQuantity(monitor.metrics?.soldRooms, '间夜')}`
+        + `｜已售｜${metricQuantity(monitor.metrics?.soldRooms, monitor.metrics?.soldRooms?.unit === 'ROOM' ? '间' : '间夜')}`
         + `${comparisonSuffix(metricDelta, 'roomNights', 1)}`,
       `实体｜${totalRooms === null ? '?' : compactNumber(totalRooms)}间`
         + `｜可售｜${metricQuantity(monitor.metrics?.availableRooms, '间', 0)}`,
@@ -488,10 +490,10 @@ export const createReportMonitorWeComPayloads = (
       `库存｜${inventoryText}`,
       p1Risk,
     ],
-    dailyOrders: dailyOrderLines(snapshot, {
+    dailyOrders: nativeOrders?.daily ?? dailyOrderLines(snapshot, {
       orderDataRedacted: options.orderDataRedacted === true,
     }),
-    hourlyOrders: hourlyOrderLines(hourly),
+    hourlyOrders: nativeOrders?.hourly ?? hourlyOrderLines(hourly),
     advice: aiAdvice(monitor, p1Risk),
   })]
 }

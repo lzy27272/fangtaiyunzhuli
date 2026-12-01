@@ -42,6 +42,7 @@ import {
 } from './zhuzhe-016-wecom-brief.mjs'
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
 import { createGoldenSwanLoginManager } from './golden-swan-login.mjs'
+import { collectGoldenSwanOrders } from './golden-swan-orders.mjs'
 import {
   collectGoldenSwanReports,
   goldenSwanStoreFor,
@@ -6833,9 +6834,14 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
   let result
   try {
     result = await collectGoldenSwanReports({ hotel, sources, ticket, store,
-      previousSnapshots: liveSnapshotStore[hotelId] ?? [] })
+      previousSnapshots: liveSnapshotStore[hotelId] ?? [],
+      collectOrderSummary: ({ businessDate, now }) => collectGoldenSwanOrders({
+        hotel, store, ticket, businessDate, now, secretKey: pseudonymSecretKey,
+      }),
+    })
   } catch (error) {
-    if (['GOLDEN_SWAN_SESSION_REAUTH_REQUIRED', 'GOLDEN_SWAN_SESSION_EXPIRED'].includes(error.message)) return requireLogin()
+    if (['GOLDEN_SWAN_SESSION_REAUTH_REQUIRED', 'GOLDEN_SWAN_SESSION_EXPIRED',
+      'GOLDEN_SWAN_ORDER_SESSION_EXPIRED'].includes(error.message)) return requireLogin()
     throw error
   }
   if (goldenSwanConfigSignature(selectedHotel(hotelId)) !== signature) {
@@ -16027,7 +16033,14 @@ const server = createServer(async (request, response) => {
         if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
         if (!isGoldenSwanHotel(selected)) throw new Error('GOLDEN_SWAN_SCOPE_INVALID')
         if (request.method === 'GET') {
-          json(response, 200, { data: goldenSwanLoginManager.status({ hotel: selected }) ?? { state: 'NOT_STARTED' } })
+          let state = goldenSwanLoginManager.status({ hotel: selected })
+          if (!state) {
+            const sources = reportSourcesByHotel.get(hotelId) ?? []
+            let saved = false
+            try { saved = Boolean(goldenSwanTicketFor(selected, sources, goldenSwanStoreFor(sources))) } catch { /* Invalid saved credentials still require login. */ }
+            state = { state: saved ? 'SESSION_SAVED' : 'NOT_STARTED' }
+          }
+          json(response, 200, { data: state })
           return
         }
         const body = await readBody(request)

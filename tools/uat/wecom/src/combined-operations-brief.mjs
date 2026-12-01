@@ -1,3 +1,5 @@
+import { goldenSwanOrderLines } from './golden-swan-order-lines.mjs'
+
 const MAX_MESSAGE_BYTES = 1900
 const DISPLAY_DAYS = 15
 
@@ -192,7 +194,7 @@ export const createCombinedOperationsWeComPayloads = ({
   const totalCumulative = cumulativeValues.length > 0
     ? cumulativeValues.reduce((sum, value) => sum + value, 0)
     : null
-  const lines = [
+  const beforeOrders = [
     `${String(hotel?.hotelName ?? '').trim().slice(0, 40)}｜经营综合简报`
       + `${prefix ? `｜${prefix}` : ''}`,
     `⏰截止 ${localHour(snapshot?.observedAt)}`
@@ -202,8 +204,8 @@ export const createCombinedOperationsWeComPayloads = ({
       + `｜率${compact(rate)}%｜ADR${money(metricNumber(monitor?.metrics?.adr))}`,
     `房费${money(metricNumber(monitor?.metrics?.totalRevenue))}`
       + `｜RevPAR${money(metricNumber(monitor?.metrics?.revPar))}`,
-    ...hourlyLines(monitor),
-    dailyOrderLine(snapshot),
+  ]
+  const afterOrders = [
     `📊当日+未来14天｜时净${signed(totalHourly, 1)}`
       + `｜累净${signed(totalCumulative, 1)}`,
     '日期｜售/余｜率｜ADR｜时/累/昨',
@@ -212,7 +214,11 @@ export const createCombinedOperationsWeComPayloads = ({
     todayAdvice(monitor),
     futureAdvice(rows),
   ]
-  return [buildPayload(lines)]
+  const orderBudget = MAX_MESSAGE_BYTES - Buffer.byteLength([...beforeOrders, ...afterOrders].join('\n'), 'utf8') - 1
+  const nativeOrders = goldenSwanOrderLines(snapshot, { maxBytes: orderBudget })
+  const orders = nativeOrders ? [...nativeOrders.daily, ...nativeOrders.hourly]
+    : [...hourlyLines(monitor), dailyOrderLine(snapshot)]
+  return [buildPayload([...beforeOrders, ...orders, ...afterOrders])]
 }
 
 export const combinedOperationsBriefLimits = Object.freeze({

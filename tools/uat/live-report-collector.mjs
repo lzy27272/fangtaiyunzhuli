@@ -1138,7 +1138,8 @@ const currentBriefingCycleBaseline = (
 const bookingRowForDate = (snapshot, stayDate) => {
   if (!snapshot || !canonicalBusinessDate(stayDate)) return null
   if (snapshot.businessDate === stayDate && snapshot.overview) {
-    return { ...snapshot.overview, stayDate }
+    const forecast = Object.hasOwn(snapshot, 'forecastOverview') ? snapshot.forecastOverview : snapshot.overview
+    return forecast ? { ...forecast, stayDate } : null
   }
   return (snapshot.futureDaily ?? []).find(
     (row) => row?.stayDate === stayDate,
@@ -1210,9 +1211,10 @@ const futureBookingChangesFor = (
     snapshot,
     previousSnapshots,
   )
+  const overview = Object.hasOwn(snapshot, 'forecastOverview') ? snapshot.forecastOverview : snapshot.overview
   const sourceRows = [
-    ...(snapshot.overview
-      ? [{ ...snapshot.overview, stayDate: snapshot.businessDate }]
+    ...(overview
+      ? [{ ...overview, stayDate: snapshot.businessDate }]
       : []),
     ...(snapshot.futureDaily ?? []),
   ]
@@ -1358,6 +1360,9 @@ export const monitorFromSnapshot = (
     hotelName: hotel.hotelName,
     businessDate: snapshot.businessDate,
     ...(snapshot.vendorKey ? { sourceSystem: snapshot.sourceSystem, vendorKey: snapshot.vendorKey } : {}),
+    ...(snapshot.sourceSystem === 'OTHER' && snapshot.vendorKey === 'OTHER:金天鹅'
+      ? { nativeOrders: snapshot.nativeOrders ?? null,
+        nativeForecast: snapshot.futureDaily ?? [] } : {}),
     cutoffAt: snapshot.observedAt,
     completeness: snapshot.completeness,
     simulationMode: false,
@@ -1374,7 +1379,10 @@ export const monitorFromSnapshot = (
       totalRevenue: metric(overview?.roomFee, 'CURRENCY'),
       adr: metric(overview?.adr, 'CURRENCY'),
       revPar: metric(overview?.revPar, 'CURRENCY'),
-      soldRooms: metric(overview?.roomNights, 'ROOM_NIGHT'),
+      soldRooms: snapshot.sourceSystem === 'OTHER' && snapshot.vendorKey === 'OTHER:金天鹅'
+        && overview?.roomNights == null
+        ? metric(overview?.soldRooms, 'ROOM')
+        : metric(overview?.roomNights, 'ROOM_NIGHT'),
       availableRooms: metric(overview?.availableRooms, 'ROOM'),
       targetProgress:
         targetValue === null

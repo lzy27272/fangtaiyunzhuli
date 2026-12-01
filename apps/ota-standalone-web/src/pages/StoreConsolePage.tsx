@@ -58,6 +58,8 @@ import { HistoryPage } from './HistoryPage'
 import { HotSellingRoomConfigPanel } from './HotSellingRoomConfigPanel'
 import { MappingTargetPage } from './MappingTargetPage'
 import { MeituanCloudPilotSummary } from './MeituanCloudPilotSummary'
+import { GoldenSwanOrdersPanel } from './GoldenSwanOrdersPanel'
+import { GoldenSwanForecastPanel } from './GoldenSwanForecastPanel'
 import { OtaOperatingDataPanel } from './OtaOperatingDataPanel'
 import {
   groupOtaOperatingSources,
@@ -888,12 +890,16 @@ export function StoreDetailPage({
               : <EmptyState title="住哲 PMS 经营数据" detail="请使用平台管理员账号查看。" />
           ) : <div className="metric-table">
             {Object.entries(data.monitor?.metrics ?? {}).slice(0, 8).map(([code, metric]) => (
-              <div key={code}><span>{metricLabel(code)}</span><strong>{metric.state === 'AVAILABLE' ? `${metric.value ?? '—'}${unitLabel(metric.unit) ? ` ${unitLabel(metric.unit)}` : ''}` : '—'}</strong><small>{metric.state === 'AVAILABLE' ? '已采集' : businessCodeLabel(metric.state, '数据待确认')}</small></div>
+              <div key={code}><span>{metricLabel(code, metric.unit)}</span><strong>{metric.state === 'AVAILABLE' ? `${metric.value ?? '—'}${unitLabel(metric.unit) ? ` ${unitLabel(metric.unit)}` : ''}` : '—'}</strong><small>{metric.state === 'AVAILABLE' ? '已采集' : businessCodeLabel(metric.state, '数据待确认')}</small></div>
             ))}
             {!Object.keys(data.monitor?.metrics ?? {}).length ? <EmptyState title="暂无可预览数据" detail="完成 PMS 登录并执行一次采集后显示。" /> : null}
           </div>}
 
           {hotel.hotelCode === '009' ? <MeituanCloudPilotSummary key={contextKey} context={context} /> : null}
+          {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeOrders
+            ? <GoldenSwanOrdersPanel summary={data.monitor.nativeOrders} /> : null}
+          {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeForecast?.length
+            ? <GoldenSwanForecastPanel rows={data.monitor.nativeForecast} businessDate={data.monitor.businessDate} basis={data.monitor.businessDateBasis} /> : null}
 
           <OtaOperatingDataPanel
             canConfigure={canConfigure}

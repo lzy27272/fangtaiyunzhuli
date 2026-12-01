@@ -203,7 +203,7 @@ export interface PmsLoginConfigView {
 }
 
 export interface GoldenSwanLoginView {
-  state: 'NOT_STARTED' | 'WAITING_FOR_CAPTCHA' | 'AUTHENTICATED' | 'FAILED' | 'EXPIRED'
+  state: 'NOT_STARTED' | 'SESSION_SAVED' | 'WAITING_FOR_CAPTCHA' | 'AUTHENTICATED' | 'FAILED' | 'EXPIRED'
   challengeId?: string
   expiresAt?: string
   captchaImage?: string
@@ -727,6 +727,52 @@ export interface PmsReadOnlyHealthView {
   failureAt?: string | null
 }
 
+export interface GoldenSwanOrdersView {
+  businessDate: string
+  observedAt: string
+  dateBasis: 'SHANGHAI_CALENDAR_DATE'
+  coverage: {
+    createdFrom: string
+    createdThrough: string
+    plannedFrom: string
+    plannedThrough: string
+    hourFrom: string
+    hourThrough: string
+  }
+  reservations: {
+    createdOrders: number
+    createdByChannel: Record<string, number>
+    activeRoomOrders: number | null
+    canceledRoomOrders: number | null
+    plannedTodayRoomOrders: number | null
+    plannedFutureRoomOrders: number | null
+    plannedRoomNights: number | null
+    todayPlannedRoomNights: number | null
+    futurePlannedRoomNights: number | null
+    newPlannedRoomNightsInWindow: number | null
+    newOrdersInWindow: number
+    newByChannel: Record<string, number>
+    roomOrdersByChannel: Record<string, {
+      active: number
+      canceled: number
+      today: number | null
+      future: number | null
+      plannedRoomNights: number | null
+      todayPlannedRoomNights: number | null
+      futurePlannedRoomNights: number | null
+      newPlannedRoomNightsInWindow: number | null
+    }> | null
+  } | null
+  arrivals: { registeredRoomOrders: number; byChannel: Record<string, number> } | null
+  cancellations: {
+    events: number
+    affectedOrders: number
+    eventsInWindow: number
+    affectedOrdersInWindow: number
+  } | null
+  failures: Partial<Record<'reservations' | 'arrivals' | 'cancellations', string>>
+}
+
 export interface MonitorView {
   tenantId: string
   hotelId: string
@@ -741,6 +787,17 @@ export interface MonitorView {
   metrics: Record<string, MetricValue>
   inventory: InventoryLine[]
   pmsReadOnlyHealth?: PmsReadOnlyHealthView
+  nativeOrders?: GoldenSwanOrdersView | null
+  nativeForecast?: Array<{
+    stayDate: string
+    availableRooms: number | null
+    occupiedRooms: number | null
+    sellableCapacity: number | null
+    occupancyRate: number | null
+    roomFee: number | null
+    adr: number | null
+    revPar: number | null
+  }>
   hotSellingAlerts?: Array<{
     physicalRoomTypeCode: string
     displayName: string
