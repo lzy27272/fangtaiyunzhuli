@@ -21,7 +21,7 @@ export function GoldenSwanOrdersPanel({ summary }: { summary: GoldenSwanOrdersVi
     ...Object.keys(reservations?.roomOrdersByChannel ?? {}),
     ...Object.keys(summary.arrivals?.byChannel ?? {}),
   ])]
-  return <section className="console-panel" aria-label="金天鹅订单汇报">
+  return <section className="console-panel native-pms-report" aria-label="金天鹅订单汇报">
     <header className="section-heading"><div><h2>订单汇报</h2>
       <p>统计日 {summary.businessDate}（北京时间自然日），截至 {time(summary.coverage.createdThrough)}。预订单按创建时间统计，计划到店范围 {summary.coverage.plannedFrom} 至 {summary.coverage.plannedThrough}。</p>
     </div></header>

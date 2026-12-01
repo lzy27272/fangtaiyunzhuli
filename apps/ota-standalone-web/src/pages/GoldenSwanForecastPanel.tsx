@@ -8,7 +8,7 @@ export function GoldenSwanForecastPanel({ rows, businessDate, basis }: {
   businessDate?: string
   basis?: MonitorView['businessDateBasis']
 }) {
-  return <section className="console-panel" aria-label="金天鹅未来14天房态">
+  return <section className="console-panel native-pms-report" aria-label="金天鹅未来14天房态">
     <header className="section-heading"><div><h2>未来 14 天房态</h2>
       <p>以{basis === 'PMS_CONFIRMED' ? ' PMS 营业日' : '北京时间自然日（营业日待核验）'} {businessDate ?? '—'} 为基准，使用厂家远期房态报表口径。</p>
     </div></header>
