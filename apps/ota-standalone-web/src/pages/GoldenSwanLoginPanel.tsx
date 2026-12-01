@@ -87,7 +87,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
         } catch (cause) {
           if (version === scopeVersion.current) setError(businessErrorMessage(cause, '金天鹅登录已验证，采集未完成，请查看本店采集状态'))
         }
-      } else if (next.errorCode) setError(businessErrorMessage(new Error(next.errorCode), '验证码未通过，请重新连接后填写'))
+      } else if (next.errorCode) setError(businessErrorMessage(new Error(next.errorCode), '金天鹅登录流程未完成，请重新获取验证码后再试'))
     } catch (cause) {
       if (version === scopeVersion.current) {
         setCaptcha('')
