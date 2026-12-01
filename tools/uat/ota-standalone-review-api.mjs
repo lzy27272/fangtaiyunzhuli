@@ -41,6 +41,11 @@ import {
   zhuzhe016WeComSnapshot,
 } from './zhuzhe-016-wecom-brief.mjs'
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
+import {
+  applyPmsVendorReportTemplate,
+  pmsReportSourceProof,
+  pmsVendorReportTemplate,
+} from './pms-vendor-template.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
@@ -924,17 +929,20 @@ const normalizeSimulationHotelInput = (body) => {
   } catch {
     return null
   }
-  let pmsCredentials = null
-  if (['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(pmsSystemCode)) {
-    try {
-      pmsCredentials = normalizePmsLoginCredentials({
-        username: body.pmsUsername,
-        password: body.pmsPassword,
-      })
-    } catch {
-      return null
-    }
-  }
+  const hasPassword = body.pmsUsername !== undefined || body.pmsPassword !== undefined
+  const authMode = body.pmsAuthMode ?? (hasPassword ? 'PASSWORD' : 'NONE')
+  const hasCredential = hasPassword || body.pmsCookie !== undefined
+  const pmsCredentials = applyPmsLoginUpdate(
+    { hotelCode, pmsSystemCode, pmsSystemName },
+    null,
+    {
+      action: hasCredential ? 'REPLACE' : 'KEEP',
+      authMode,
+      ...(hasPassword ? { username: body.pmsUsername, password: body.pmsPassword } : {}),
+      ...(body.pmsCookie === undefined ? {} : { cookie: body.pmsCookie }),
+      ...(body.pmsPortalUrl === undefined ? {} : { portalUrl: body.pmsPortalUrl }),
+    },
+  )
   return {
     tenantCode,
     tenantName,
@@ -1560,16 +1568,123 @@ const normalizeZhuzhePortalUrl = (value) => {
   return 'https://sso.zhuzher.com/'
 }
 
-const pmsLoginPortalUrlFor = (hotelId) => {
-  const record = pmsLoginSecretsByHotel.get(hotelId)
-  if (!record) return null
+const pmsAuthModesFor = (hotel) => {
+  if (hotel?.pmsSystemCode === 'MEITUAN_BIEYANGHONG') return ['COOKIE']
+  if (hotel?.pmsSystemCode === 'OTHER' && !isZhuzhePmsPilot(hotel)) {
+    return ['PASSWORD', 'COOKIE']
+  }
+  return ['PASSWORD']
+}
+
+const normalizePmsLoginCookie = (value) => {
+  const cookie = typeof value === 'string' ? value.trim() : ''
+  if (!cookie || Buffer.byteLength(cookie, 'utf8') > 16 * 1024
+    || /[\r\n\u0000]/u.test(value) || /^cookie\s*:/iu.test(cookie)) {
+    throw new Error('PMS_LOGIN_COOKIE_INVALID')
+  }
+  return cookie
+}
+
+const normalizeDraftPmsLoginPortalUrl = (value) => {
   try {
-    const secret = JSON.parse(decryptCookie(record, cookieSecretKey, pmsLoginScope(hotelId)))
-    return typeof secret.portalUrl === 'string'
-      ? normalizeZhuzhePortalUrl(secret.portalUrl)
-      : null
+    const supplied = typeof value === 'string' ? value.trim() : ''
+    if (!/^https?:\/\//iu.test(supplied) || supplied.length > 2048
+      || /[\u0000-\u001f\u007f\\]/u.test(value)) {
+      throw new Error()
+    }
+    const url = new URL(supplied)
+    const fragment = url.hash.slice(1)
+    const queryStart = fragment.indexOf('?')
+    const fragmentQuery = queryStart >= 0 ? fragment.slice(queryStart + 1)
+      : fragment.includes('=') ? fragment : ''
+    const keys = [...url.searchParams.keys(), ...new URLSearchParams(fragmentQuery).keys()]
+    if (url.username || url.password || keys.some((key) =>
+      sensitiveQueryKey.test(key) || /^user[_-]?name$/iu.test(key))) {
+      throw new Error()
+    }
+    return url.href
   } catch {
-    return null
+    throw new Error('PMS_LOGIN_PORTAL_URL_INVALID')
+  }
+}
+
+const readPmsLoginSecret = (hotelId, record) => {
+  const value = JSON.parse(decryptCookie(record, cookieSecretKey, pmsLoginScope(hotelId)))
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('PMS_LOGIN_CONFIG_INVALID')
+  }
+  const password = value.username !== undefined || value.password !== undefined
+    ? normalizePmsLoginCredentials(value) : null
+  const cookie = value.cookie === undefined ? null : normalizePmsLoginCookie(value.cookie)
+  const authMode = value.authMode ?? (password ? 'PASSWORD' : cookie ? 'COOKIE' : 'NONE')
+  if (!['NONE', 'PASSWORD', 'COOKIE'].includes(authMode)) {
+    throw new Error('PMS_LOGIN_CONFIG_INVALID')
+  }
+  return {
+    authMode, password, cookie,
+    portalUrl: typeof value.portalUrl === 'string' ? value.portalUrl : null,
+  }
+}
+
+const pmsLoginSecretFor = (hotelId) => {
+  const record = pmsLoginSecretsByHotel.get(hotelId)
+  return record ? readPmsLoginSecret(hotelId, record) : null
+}
+
+const applyPmsLoginUpdate = (hotel, secret, update) => {
+  const { action } = update
+  const requestedMode = update.authMode ?? (action === 'REPLACE' ? 'PASSWORD' : null)
+  const previousMode = secret?.authMode ?? 'NONE'
+  const modes = pmsAuthModesFor(hotel)
+  const mode = requestedMode ?? (modes.includes(previousMode) ? previousMode : 'NONE')
+  if (!['NONE', ...modes].includes(mode)
+    || (action === 'REPLACE' && mode === 'NONE')
+    || (action === 'CLEAR' && requestedMode === 'NONE')
+    || (Object.hasOwn(update, 'cookie') && (action !== 'REPLACE' || mode !== 'COOKIE'))
+    || ((Object.hasOwn(update, 'username') || Object.hasOwn(update, 'password'))
+      && (action !== 'REPLACE' || mode !== 'PASSWORD'))) {
+    if (hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG' && mode === 'PASSWORD') {
+      throw new Error('TRUSTED_DEVICE_CREDENTIAL_UPLOAD_REJECTED')
+    }
+    throw new Error('PMS_LOGIN_CONFIG_INVALID')
+  }
+  const zhuzhe = isZhuzhePmsPilot(hotel)
+  const draftVendor = hotel.pmsSystemCode === 'OTHER' && !zhuzhe
+  if (hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG' && action === 'REPLACE') {
+    throw new Error('PMS_LOGIN_CONFIG_INVALID')
+  }
+  let password = secret?.password ?? null
+  let cookie = secret?.cookie ?? null
+  let portalUrl = secret?.portalUrl ?? null
+  if (Object.hasOwn(update, 'portalUrl')) {
+    if (mode !== 'PASSWORD' || action === 'CLEAR' || (!zhuzhe && !draftVendor)
+      || (draftVendor && update.authMode !== 'PASSWORD')) {
+      throw new Error('PMS_LOGIN_PORTAL_URL_INVALID')
+    }
+    portalUrl = zhuzhe ? normalizeZhuzhePortalUrl(update.portalUrl)
+      : normalizeDraftPmsLoginPortalUrl(update.portalUrl)
+  }
+  if (action === 'REPLACE' && mode === 'PASSWORD') {
+    password = normalizePmsLoginCredentials(update)
+    if (zhuzhe) portalUrl = normalizeZhuzhePortalUrl(update.portalUrl)
+  } else if (action === 'REPLACE' && mode === 'COOKIE') {
+    cookie = normalizePmsLoginCookie(update.cookie)
+  } else if (action === 'CLEAR') {
+    if (requestedMode === 'COOKIE' || (!requestedMode && mode === 'COOKIE')) {
+      cookie = null
+    } else {
+      password = null
+      portalUrl = null
+    }
+  }
+  const authMode = action === 'CLEAR' ? (mode === previousMode ? 'NONE' : previousMode) : mode
+  if (!password && !cookie && !portalUrl && authMode === 'NONE') return null
+  return {
+    ...(password ?? {}),
+    ...(cookie ? { cookie } : {}),
+    ...(portalUrl ? { portalUrl } : {}),
+    // Keep existing password records readable by existing browser workers.
+    ...(authMode === (password ? 'PASSWORD' : cookie ? 'COOKIE' : 'NONE') ? {} : { authMode }),
   }
 }
 
@@ -1584,21 +1699,41 @@ const pmsLoginConfigFor = (hotelId) => {
     && hotel?.pmsSystemCode === 'MEITUAN_BIEYANGHONG'
   const yilianCloudMode = hotel?.pmsSystemCode === 'YILIAN_CLOUD'
   const zhuzhePmsPilot = isZhuzhePmsPilot(hotel)
-  const portalUrl = zhuzhePmsPilot ? pmsLoginPortalUrlFor(hotelId) : null
   const trustedDeviceMode = trustedDeviceEligible(hotel)
+  const secret = pmsLoginSecretFor(hotelId)
   const cookieRecords = Object.values(secretsForHotel(hotelId))
   const cookieUpdatedAt = cookieRecords
     .map((candidate) => candidate?.updatedAt)
     .filter((candidate) => typeof candidate === 'string')
     .sort()
     .at(-1) ?? null
+  let portalUrl = null
+  if (hotel?.pmsSystemCode === 'LUOPAN_CLOUD') {
+    portalUrl = luopanBrowserConfigRecordFor(hotelId).portalUrl
+  } else if (yilianCloudMode) {
+    portalUrl = YILIAN_LOGIN_URL
+  } else if (secret?.portalUrl) {
+    try {
+      portalUrl = zhuzhePmsPilot ? normalizeZhuzhePortalUrl(secret.portalUrl)
+        : normalizeDraftPmsLoginPortalUrl(secret.portalUrl)
+    } catch {
+      // An old address should be re-entered before the credential is used.
+    }
+  }
+  const passwordConfigured = Boolean(secret?.password)
+    && (!zhuzhePmsPilot || Boolean(portalUrl))
+  const cookieConfigured = serverCookieMode ? cookieRecords.length > 0 : Boolean(secret?.cookie)
+  const authMode = serverCookieMode ? (cookieConfigured ? 'COOKIE' : 'NONE')
+    : secret?.authMode ?? 'NONE'
   return {
-    ...(zhuzhePmsPilot ? { portalUrl } : {}),
-    configured: serverCookieMode
-      ? cookieRecords.length > 0
-      : trustedDeviceMode
-        ? false
-        : Boolean(record) && (!zhuzhePmsPilot || Boolean(portalUrl)),
+    portalUrl,
+    authMode,
+    availableAuthModes: pmsAuthModesFor(hotel),
+    passwordConfigured,
+    cookieConfigured,
+    adapterReady: hotel?.pmsSystemCode !== 'OTHER' || isZhuzhe016ShadowScope(hotel),
+    configured: !trustedDeviceMode && (authMode === 'PASSWORD' && passwordConfigured
+      || authMode === 'COOKIE' && cookieConfigured),
     updatedAt: serverCookieMode
       ? cookieUpdatedAt
       : trustedDeviceMode
@@ -1624,14 +1759,16 @@ const pmsLoginConfigFor = (hotelId) => {
 }
 
 const pmsLoginCredentialsFor = (hotelId) => {
-  const record = pmsLoginSecretsByHotel.get(hotelId)
-  if (!record) throw new Error('PMS_LOGIN_CREDENTIALS_MISSING')
-  const plaintext = decryptCookie(
-    record,
-    cookieSecretKey,
-    pmsLoginScope(hotelId),
-  )
-  return normalizePmsLoginCredentials(JSON.parse(plaintext))
+  const secret = pmsLoginSecretFor(hotelId)
+  if (secret?.authMode !== 'PASSWORD' || !secret.password) {
+    throw new Error('PMS_LOGIN_CREDENTIALS_MISSING')
+  }
+  return secret.password
+}
+
+const pmsLoginCredentialsAvailable = (hotelId) => {
+  const secret = pmsLoginSecretFor(hotelId)
+  return secret?.authMode === 'PASSWORD' && Boolean(secret.password)
 }
 
 const persistPmsLoginSecrets = () => {
@@ -2015,7 +2152,7 @@ const migrateEmptyYilianReportSources = () => {
       && status.lastErrorCode === 'YILIAN_SOURCE_CONTRACT_INVALID'
     const legacyInitialActivationPending =
       !hotel.collectionEnabled
-      && pmsLoginSecretsByHotel.has(hotel.hotelId)
+      && pmsLoginCredentialsAvailable(hotel.hotelId)
       && status.state === 'IDLE'
       && status.trigger === null
       && status.lastAttemptAt === null
@@ -2097,7 +2234,7 @@ const migrateEmptyYilianReportSources = () => {
 
 const yilianRepairStatusFor = (hotelId) => {
   const record = yilianRepairStatusRecordFor(hotelId)
-  const credentialsConfigured = pmsLoginSecretsByHotel.has(hotelId)
+  const credentialsConfigured = pmsLoginCredentialsAvailable(hotelId)
   const active = activeYilianRepairsByHotel.has(hotelId)
   const managerRecipientCount = weComRepairBotRecipientsForHotel(
     weComRepairBotCredentials ?? {},
@@ -2875,13 +3012,12 @@ if (pmsLoginSecretPath && existsSync(pmsLoginSecretPath)) {
     ) {
       for (const [hotelId, record] of Object.entries(persistedCredentials)) {
         if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
-        const plaintext = decryptCookie(
-          record,
-          cookieSecretKey,
-          pmsLoginScope(hotelId),
-        )
-        normalizePmsLoginCredentials(JSON.parse(plaintext))
-        pmsLoginSecretsByHotel.set(hotelId, record)
+        try {
+          readPmsLoginSecret(hotelId, record)
+          pmsLoginSecretsByHotel.set(hotelId, record)
+        } catch {
+          process.stderr.write('REVIEW_PMS_LOGIN_SECRET_RECORD_IGNORED\n')
+        }
       }
     }
   } catch {
@@ -6663,6 +6799,7 @@ const collectLiveFor = async (
         configuredReportDate: businessDayControl.businessDate,
         onSourceResponse: analyticsRawArchiverFor(hotel),
       })
+      result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
       if (
         publishSnapshot
         && (
@@ -6780,6 +6917,7 @@ const collectLiveFor = async (
       reportDate: businessDayControl.businessDate,
       onSourceResponse: analyticsRawArchiverFor(hotel),
     })
+    result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
     if (forecastSetup) result.run.forecastSetup = forecastSetup
     if (hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG') {
       if (publishSnapshot) {
@@ -8368,7 +8506,7 @@ const scheduledYilianRecoveryTick = async () => {
     for (const hotel of hotels.filter(
       (candidate) => candidate.pmsSystemCode === 'YILIAN_CLOUD',
     )) {
-      if (!pmsLoginSecretsByHotel.has(hotel.hotelId)) {
+      if (!pmsLoginCredentialsAvailable(hotel.hotelId)) {
         continue
       }
       const status = yilianRepairStatusRecordFor(hotel.hotelId)
@@ -8574,7 +8712,7 @@ const luopanQuickRepairFor = (hotelId) => {
   const configured =
     hotel.pmsSystemCode === 'LUOPAN_CLOUD'
     && luopanRepairProfileReady(config)
-    && pmsLoginSecretsByHotel.has(hotelId)
+    && pmsLoginCredentialsAvailable(hotelId)
   const challengeActive = Boolean(
     challenge
     && !['COMPLETE', 'FAILED', 'EXPIRED'].includes(challenge.status),
@@ -8593,7 +8731,7 @@ const luopanQuickRepairFor = (hotelId) => {
       ? 'LUOPAN_PMS_SCOPE_INVALID'
       : !luopanRepairProfileReady(config)
         ? 'LUOPAN_REPAIR_PROFILE_REQUIRED'
-        : !pmsLoginSecretsByHotel.has(hotelId)
+        : !pmsLoginCredentialsAvailable(hotelId)
           ? 'PMS_LOGIN_CREDENTIALS_MISSING'
           : !repairRequired
             ? 'LUOPAN_QUICK_REPAIR_NOT_REQUIRED'
@@ -13324,6 +13462,26 @@ const pmsSystemSourceTemplate = (code) => code === 'MEITUAN_BIEYANGHONG'
     }))
   : code === 'YILIAN_CLOUD' ? defaultYilianReportSources() : []
 
+const pmsVendorTemplateFor = hotel => pmsVendorReportTemplate({
+  hotel,
+  hotels,
+  reportSourcesByHotel,
+  sourceProofsFor: donor => (liveSnapshotStore[donor.hotelId] ?? [])
+    .map(snapshot => snapshot.pmsReportSourceProof).filter(Boolean),
+  legacySnapshotsFor: donor => liveSnapshotStore[donor.hotelId] ?? [],
+  legacyDefinitionsFor: donor => pmsSystemSourceTemplate(donor.pmsSystemCode),
+  zhuzheShadowFor: donor => isZhuzhe016ShadowScope(donor)
+    ? loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, donor) : null,
+})
+
+const pmsSourcesSignature = hotelId => createHash('sha256')
+  .update(JSON.stringify(reportSourcesByHotel.get(hotelId) ?? [])).digest('hex')
+
+const pmsVendorTemplateView = hotel => ({
+  template: pmsVendorTemplateFor(hotel),
+  sourcesSignature: pmsSourcesSignature(hotel.hotelId),
+})
+
 const pmsSystemChangeBusy = (hotelId) => {
   const scopedLocks = [
     liveCollectionLocks, pmsCookieValidationLocks, activeLuopanRepairsByHotel,
@@ -13349,7 +13507,8 @@ const applyPmsSystemChangeState = (transaction) => {
   }
   pmsSystemChangeBlockedHotelIds.add(hotelId)
   hotels[index] = { ...nextHotel }
-  reportSourcesByHotel.set(hotelId, pmsSystemSourceTemplate(nextHotel.pmsSystemCode))
+  reportSourcesByHotel.set(hotelId,
+    transaction.nextReportSources ?? pmsSystemSourceTemplate(nextHotel.pmsSystemCode))
   cookieSecretsByHotel.delete(hotelId)
   invalidCookieSecretHotelIds.delete(hotelId)
   unreadableCookieSecretsByHotel.delete(hotelId)
@@ -13410,7 +13569,11 @@ const normalizePmsSystemChangeTransaction = (candidate) => {
     || !Number.isInteger(candidate.roomTypeRowVersion) || candidate.roomTypeRowVersion < 1) {
     throw new Error('PMS_SYSTEM_CHANGE_TRANSACTION_INVALID')
   }
-  return { ...candidate, nextHotel }
+  const nextReportSources = candidate.nextReportSources === undefined ? undefined
+    : normalizeReportSources(candidate.nextReportSources.map(source => ({
+      ...source, rowVersion: source.rowVersion - 1,
+    })))
+  return { ...candidate, nextHotel, nextReportSources }
 }
 
 const recoverPmsSystemChangeTransaction = () => {
@@ -13459,6 +13622,12 @@ const changeHotelPmsSystem = (hotelId, body) => {
       rowVersion: hotel.rowVersion + 1,
     },
   }
+  const sourceTemplate = pmsSystemSourceTemplate(code)
+  const verifiedTemplate = pmsVendorTemplateFor(transaction.nextHotel)
+  const nextReportSources = verifiedTemplate
+    ? applyPmsVendorReportTemplate(sourceTemplate, verifiedTemplate) : sourceTemplate
+  transaction.nextReportSources = normalizeReportSources(nextReportSources
+    .map(source => ({ ...source, rowVersion: source.rowVersion - 1 })))
   if (!pmsSystemChangeJournalPath || !liveSnapshotPath) {
     throw new Error('PMS_SYSTEM_CHANGE_PERSIST_FAILED')
   }
@@ -13770,7 +13939,7 @@ const server = createServer(async (request, response) => {
           activeRepairCount: activeYilianRepairsByHotel.size,
           configuredHotelCount: hotels.filter((hotel) =>
             hotel.pmsSystemCode === 'YILIAN_CLOUD'
-            && pmsLoginSecretsByHotel.has(hotel.hotelId)).length,
+            && pmsLoginCredentialsAvailable(hotel.hotelId)).length,
           humanAuthorizationRequiredCount: hotels.filter((hotel) =>
             hotel.pmsSystemCode === 'YILIAN_CLOUD'
             && yilianRepairStatusRecordFor(hotel.hotelId).state
@@ -14683,7 +14852,15 @@ const server = createServer(async (request, response) => {
         rejectForbidden(response)
         return
       }
-      const input = normalizeSimulationHotelInput(await readBody(request))
+      const body = await readBody(request)
+      if (body.pmsSystemCode === 'OTHER' && body.pmsAuthMode === 'PASSWORD' && !body.pmsPortalUrl) {
+        const tenant = body.tenantCode
+          ? hotels.find(hotel => hotel.tenantCode === body.tenantCode) : hotels[0]
+        const template = pmsVendorTemplateFor({ tenantId: tenant?.tenantId,
+          pmsSystemCode: body.pmsSystemCode, pmsSystemName: body.pmsSystemName })
+        if (template?.portalUrl) body.pmsPortalUrl = template.portalUrl
+      }
+      const input = normalizeSimulationHotelInput(body)
       if (!input) throw new Error('SIMULATION_HOTEL_INVALID')
       const hotelCode = input.hotelCode ?? nextSimulationHotelCode()
       const requestedTenant = input.tenantCode === null
@@ -14748,26 +14925,27 @@ const server = createServer(async (request, response) => {
         simulationOnly: true,
         rowVersion: 1,
       }
+      const encryptedPmsCredentials = input.pmsCredentials ? encryptCookie(
+        JSON.stringify(input.pmsCredentials), cookieSecretKey, pmsLoginScope(created.hotelId),
+      ) : null
       let clonedSources = []
       if (input.pmsSystemCode === 'MEITUAN_BIEYANGHONG') {
-        const { sources: templateSources } = ensurePrimaryReportSourceTemplate()
-        clonedSources = cloneReportSourceDefinitions(templateSources)
+        clonedSources = pmsSystemSourceTemplate(input.pmsSystemCode)
       } else if (input.pmsSystemCode === 'YILIAN_CLOUD') {
         clonedSources = defaultYilianReportSources()
+      }
+      const verifiedTemplate = pmsVendorTemplateFor(created)
+      if (verifiedTemplate) {
+        clonedSources = applyPmsVendorReportTemplate(clonedSources, verifiedTemplate)
       }
       hotels.push(created)
       reportSourcesByHotel.set(created.hotelId, clonedSources)
       otaSourcesByHotel.set(created.hotelId, [])
       otaSourceSecretsByHotel.set(created.hotelId, {})
+      if (encryptedPmsCredentials) {
+        pmsLoginSecretsByHotel.set(created.hotelId, encryptedPmsCredentials)
+      }
       if (['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(input.pmsSystemCode)) {
-        pmsLoginSecretsByHotel.set(
-          created.hotelId,
-          encryptCookie(
-            JSON.stringify(input.pmsCredentials),
-            cookieSecretKey,
-            pmsLoginScope(created.hotelId),
-          ),
-        )
         if (input.pmsSystemCode === 'LUOPAN_CLOUD') {
           luopanBrowserConfigsByHotel.set(
             created.hotelId,
@@ -14800,8 +14978,7 @@ const server = createServer(async (request, response) => {
           replayed: false,
           copiedReportSourceCount: clonedSources.length,
           pmsSystemCode: input.pmsSystemCode,
-          pmsCredentialsConfigured:
-            ['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(input.pmsSystemCode),
+          pmsCredentialsConfigured: pmsLoginConfigFor(created.hotelId).configured,
           otaConfigurationRequired: true,
         },
       })
@@ -15616,7 +15793,11 @@ const server = createServer(async (request, response) => {
         }
       }
       if (request.method === 'GET' && suffix === '/pms-login-config') {
-        json(response, 200, { data: pmsLoginConfigFor(hotelId) })
+        const data = pmsLoginConfigFor(hotelId)
+        if (selected.pmsSystemCode === 'OTHER' && !canConfigureHotels(requestPrincipal)) {
+          data.portalUrl = null
+        }
+        json(response, 200, { data })
         return
       }
       if (request.method === 'GET' && suffix === '/zhuzhe-shadow-status') {
@@ -15700,10 +15881,41 @@ const server = createServer(async (request, response) => {
         json(response, 200, { data: status })
         return
       }
+      if (suffix === '/pms-vendor-template' && ['GET', 'POST'].includes(request.method)) {
+        if (!canConfigureHotels(requestPrincipal)) {
+          rejectForbidden(response)
+          return
+        }
+        if (request.method === 'POST') {
+          const body = await readBody(request)
+          if (body.reasonCode !== 'APPLY_PMS_VENDOR_TEMPLATE') {
+            throw new Error('PMS_VENDOR_TEMPLATE_INVALID')
+          }
+          const template = pmsVendorTemplateFor(selected)
+          if (!template) throw new Error('PMS_VENDOR_TEMPLATE_NOT_FOUND')
+          if (template.version !== body.templateVersion
+            || pmsSourcesSignature(hotelId) !== body.sourcesSignature) {
+            throw new Error('PMS_VENDOR_TEMPLATE_CHANGED')
+          }
+          if (liveCollectionLocks.has(hotelId) || pmsCookieValidationLocks.has(hotelId)) {
+            throw new Error('PMS_VENDOR_TEMPLATE_BUSY')
+          }
+          const previous = reportSourcesByHotel.get(hotelId) ?? []
+          const sources = applyPmsVendorReportTemplate(previous, template)
+          reportSourcesByHotel.set(hotelId, sources)
+          try {
+            persistReportSources()
+          } catch (error) {
+            reportSourcesByHotel.set(hotelId, previous)
+            throw error
+          }
+        }
+        json(response, 200, { data: pmsVendorTemplateView(selected) })
+        return
+      }
       if (request.method === 'POST' && suffix === '/pms-login-config') {
         const body = await readBody(request)
         const credentialUpdate = body.credentialUpdate ?? { action: 'KEEP' }
-        const zhuzhePmsPilot = isZhuzhePmsPilot(selected)
         if (
           typeof body.reasonCode !== 'string'
           || !/^[A-Z0-9][A-Z0-9_-]{1,63}$/.test(body.reasonCode)
@@ -15716,46 +15928,36 @@ const server = createServer(async (request, response) => {
         if (
           !canConfigureHotels(requestPrincipal)
           && (
-            (selected.hotelCode === '016' && selected.pmsSystemCode === 'OTHER')
+            selected.pmsSystemCode === 'OTHER'
             || body.reasonCode !== 'UPDATE_PMS_LOGIN_CREDENTIALS'
             || credentialUpdate.action !== 'REPLACE'
+            || (credentialUpdate.authMode !== undefined && credentialUpdate.authMode !== 'PASSWORD')
           )
         ) {
           rejectForbidden(response)
           return
         }
-        if (
-          selected.pmsSystemCode === 'MEITUAN_BIEYANGHONG'
-          && credentialUpdate.action === 'REPLACE'
-        ) {
-          throw new Error('TRUSTED_DEVICE_CREDENTIAL_UPLOAD_REJECTED')
-        }
-        if (
-          Object.hasOwn(credentialUpdate, 'portalUrl')
-          && (!zhuzhePmsPilot || credentialUpdate.action !== 'REPLACE')
-        ) {
-          throw new Error('PMS_LOGIN_PORTAL_URL_INVALID')
-        }
-        if (credentialUpdate.action === 'REPLACE') {
-          const credentials = normalizePmsLoginCredentials(credentialUpdate)
-          if (zhuzhePmsPilot) {
-            credentials.portalUrl = normalizeZhuzhePortalUrl(credentialUpdate.portalUrl)
+        const current = pmsLoginSecretsByHotel.get(hotelId)
+        const credentials = applyPmsLoginUpdate(selected, pmsLoginSecretFor(hotelId), credentialUpdate)
+        const changed = credentialUpdate.action !== 'KEEP'
+          || credentialUpdate.authMode !== undefined || credentialUpdate.portalUrl !== undefined
+        if (changed) {
+          const next = credentials ? encryptCookie(
+            JSON.stringify(credentials), cookieSecretKey, pmsLoginScope(hotelId),
+          ) : null
+          if (next) pmsLoginSecretsByHotel.set(hotelId, next)
+          else pmsLoginSecretsByHotel.delete(hotelId)
+          try {
+            persistPmsLoginSecrets()
+          } catch {
+            if (current) pmsLoginSecretsByHotel.set(hotelId, current)
+            else pmsLoginSecretsByHotel.delete(hotelId)
+            throw new Error('PMS_LOGIN_CONFIG_PERSIST_FAILED')
           }
-          pmsLoginSecretsByHotel.set(
-            hotelId,
-            encryptCookie(
-              JSON.stringify(credentials),
-              cookieSecretKey,
-              pmsLoginScope(hotelId),
-            ),
-          )
-        } else if (credentialUpdate.action === 'CLEAR') {
-          pmsLoginSecretsByHotel.delete(hotelId)
         }
-        persistPmsLoginSecrets()
         if (
           selected.pmsSystemCode === 'YILIAN_CLOUD'
-          && credentialUpdate.action !== 'KEEP'
+          && changed
         ) {
           updateYilianRepairStatus(hotelId, {
             state: 'IDLE',
@@ -16434,6 +16636,7 @@ const server = createServer(async (request, response) => {
           'HOT_SELLING_ROOM_TYPES_PERSIST_FAILED',
           'WECOM_REPAIR_BOT_CONFIG_PERSIST_FAILED',
           'PMS_SYSTEM_CHANGE_PERSIST_FAILED',
+          'PMS_LOGIN_CONFIG_PERSIST_FAILED',
           'PMS_COOKIE_PERSIST_FAILED',
         ].includes(code)
           ? 500

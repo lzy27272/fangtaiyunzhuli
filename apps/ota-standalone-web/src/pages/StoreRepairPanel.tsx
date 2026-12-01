@@ -28,6 +28,7 @@ interface Props {
   pmsSystemCode: PmsSystemCode
   canConfigure: boolean
   onStatusChanged: () => void
+  onConfigurePms?: () => void
 }
 
 const formatTime = (value: string | null): string =>
@@ -71,6 +72,7 @@ export function StoreRepairPanel({
   pmsSystemCode,
   canConfigure,
   onStatusChanged,
+  onConfigurePms,
 }: Props) {
   const [trustedDeviceEligible, setTrustedDeviceEligible] = useState<boolean | null>(null)
   const [pmsConfigured, setPmsConfigured] = useState(false)
@@ -319,8 +321,11 @@ export function StoreRepairPanel({
       <section className="content-panel repair-access-intro">
         <span className="role-icon"><Icon name="settings" /></span>
         <div>
-          <h2>PMS 厂家待接入</h2>
-          <p>该门店已登记其他 PMS 厂家。完成厂家适配、接口校验和单店数据验证后，系统才会开放登录修复与采集。</p>
+          <h2>PMS 登录配置</h2>
+          <p>{canConfigure
+            ? '可先配置本店登录网址和账号密码，或保存 Cookie。采集配置中可查看厂家报表接口及验证结果。'
+            : '请联系平台管理员配置本店登录网址、账号密码或 Cookie，并完成报表采集验证。'}</p>
+          {canConfigure && onConfigurePms ? <button className="text-link" type="button" onClick={onConfigurePms}>配置登录网址 / 账号密码 / Cookie</button> : null}
         </div>
         <Status tone="warning">待适配</Status>
       </section>

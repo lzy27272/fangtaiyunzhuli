@@ -29,6 +29,8 @@ import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
 import { PMS_VENDOR_LABELS, PmsSystemSelectionPanel } from './PmsSystemSelectionPanel'
 import { ZhuzhePmsLoginConfigPanel } from './ZhuzhePmsLoginConfigPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
+import { PmsLoginConfigPanel } from './PmsLoginConfigPanel'
+import { PmsVendorTemplatePanel } from './PmsVendorTemplatePanel'
 
 interface Props {
   context: HotelContext | null
@@ -162,6 +164,7 @@ export function ReportSourceConfigPage({
   const [trustedDeviceEligible, setTrustedDeviceEligible] =
     useState<boolean | null>(null)
   const [overviewVersion, setOverviewVersion] = useState(0)
+  const [templatePortalUrl, setTemplatePortalUrl] = useState('')
   const selectedPmsVendorLabel = pmsSystemCode === 'OTHER'
     ? pmsSystemName.trim() || PMS_VENDOR_LABELS.OTHER
     : PMS_VENDOR_LABELS[pmsSystemCode]
@@ -617,6 +620,35 @@ export function ReportSourceConfigPage({
                 </ul>
               </section>
             ) : null}
+            {pmsSystemCode !== 'MEITUAN_BIEYANGHONG' && !isZhuzhePilot ? (
+              <PmsLoginConfigPanel
+                key={`${context.tenantId}:${context.hotelId}:${pmsSystemCode}`}
+                context={context}
+                canConfigure={canConfigure}
+                pmsSystemCode={pmsSystemCode}
+                vendorName={selectedPmsVendorLabel}
+                config={pmsLoginConfig}
+                defaultPortalUrl={templatePortalUrl}
+                onSaved={(saved) => {
+                  setPmsLoginConfig(saved)
+                  setOverviewVersion((current) => current + 1)
+                }}
+              />
+            ) : null}
+            {canConfigure ? <PmsVendorTemplatePanel
+              key={`${context.tenantId}:${context.hotelId}`}
+              context={context}
+              canConfigure={canConfigure}
+              onPortalLoaded={setTemplatePortalUrl}
+              onApplied={async () => {
+                const updated = await loadReportSources(context)
+                setSources((current) => [
+                  ...current,
+                  ...updated.filter((source) => !current.some((existing) => existing.sourceId === source.sourceId)),
+                ])
+                setOverviewVersion((current) => current + 1)
+              }}
+            /> : null}
             {pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? (
               trustedDeviceEligible === true ? (
                 <TrustedDevicePanel

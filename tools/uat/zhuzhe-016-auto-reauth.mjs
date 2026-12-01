@@ -103,6 +103,7 @@ const credentials = (record, encodedKey) => {
     value = JSON.parse(decryptCookie(record, encodedKey, `pms-login:${HOTEL_ID}`))
   } catch { throw new Error('ZHUZHE_LOGIN_CONFIG_INVALID') }
   if (value?.portalUrl !== SSO_URL
+    || (value.authMode !== undefined && value.authMode !== 'PASSWORD')
     || typeof value.username !== 'string' || !value.username.trim()
     || value.username.length > 256 || /[\r\n\u0000]/u.test(value.username)
     || typeof value.password !== 'string' || !value.password

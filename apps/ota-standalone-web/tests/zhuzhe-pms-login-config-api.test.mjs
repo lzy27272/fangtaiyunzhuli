@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -238,13 +238,148 @@ test('016 rejects unsafe URL and non-admin writes while existing PMS credential 
       username: 'luopan-user', password: 'example-Luopan-Password-42',
     }), operatorToken)
     assert.equal(legacyLuopan.status, 200, JSON.stringify(legacyLuopan.body))
-    assert.equal(legacyLuopan.body.data.portalUrl, undefined)
+    assert.equal(legacyLuopan.body.data.portalUrl, 'http://bj.chinapms.com:8880/pms-web/login/login.do')
     const yilian = await call(app, hotel018, '/pms-login-config', command('REPLACE', {
       username: 'yilian-user', password: 'example-Yilian-Password-42',
     }))
     assert.equal(yilian.status, 200, JSON.stringify(yilian.body))
-    assert.equal(yilian.body.data.portalUrl, undefined)
+    assert.equal(yilian.body.data.portalUrl, 'https://pms.ygjpms.com/saas/#/login')
     assert.equal((await call(app, hotel016, '/pms-login-config')).body.data.portalUrl, null)
+  } finally {
+    await stop(app)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('017 can edit its own password, portal and Cookie without requiring both or leaking secrets', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pms-auth-017-'))
+  let app
+  const endpoint = '/pms-login-config'
+  const password = 'example-017-private-password'
+  const username = 'only-017-operator'
+  const cookie = 'SESSION=' + 'c'.repeat(16 * 1024 - 'SESSION='.length)
+  try {
+    await seed(root)
+    app = await start(root)
+    const initial = await call(app, hotel017, endpoint)
+    assert.equal(initial.body.data.authMode, 'NONE')
+    assert.equal(initial.body.data.adapterReady, false)
+    assert.deepEqual(initial.body.data.availableAuthModes, ['PASSWORD', 'COOKIE'])
+
+    for (const portalUrl of [
+      'javascript:alert(1)', 'file:///tmp/login.html', 'https://user:token@accounts.pms.example/',
+      'https://accounts.pms.example/login?token=1', 'https://accounts.pms.example/login#access_token=1',
+      'https://accounts.pms.example/#/login?session=1', 'https://accounts.pms.example:99999/login',
+      'https://accounts.pms.example/login\n',
+    ]) {
+      const rejected = await call(app, hotel017, endpoint, command('REPLACE', {
+        authMode: 'PASSWORD', username, password, portalUrl,
+      }))
+      assert.equal(rejected.status, 400, portalUrl)
+      assert.equal(rejected.body.code, 'PMS_LOGIN_PORTAL_URL_INVALID')
+    }
+    for (const portalUrl of [
+      'https://pms.example.com:8443/#/login', 'https://pms.example.com/login?lang=zh-CN',
+      'http://pms.internal:8880/login',
+    ]) {
+      const allowed = await call(app, hotel017, endpoint, command('KEEP', { authMode: 'PASSWORD', portalUrl }))
+      assert.equal(allowed.status, 200, portalUrl)
+      assert.equal(allowed.body.data.portalUrl, portalUrl)
+      assert.equal(allowed.body.data.configured, false)
+    }
+    const saved = await call(app, hotel017, endpoint, command('REPLACE', {
+      authMode: 'PASSWORD', username, password, portalUrl: 'https://accounts.pms.example/login',
+    }))
+    assert.equal(saved.status, 200, JSON.stringify(saved.body))
+    assert.equal(saved.body.data.authMode, 'PASSWORD')
+    assert.equal(saved.body.data.passwordConfigured, true)
+    assert.equal(saved.body.data.portalUrl, 'https://accounts.pms.example/login')
+
+    const rejected = await call(app, hotel017, endpoint, command('REPLACE', {
+      authMode: 'COOKIE', cookie: 'Cookie: SESSION=example',
+    }))
+    assert.equal(rejected.body.code, 'PMS_LOGIN_COOKIE_INVALID')
+    const wrongMode = await call(app, hotel017, endpoint, command('KEEP', { authMode: 'TOKEN' }))
+    assert.equal(wrongMode.body.code, 'PMS_LOGIN_CONFIG_INVALID')
+    assert.equal((await call(app, hotel017, endpoint)).body.data.authMode, 'PASSWORD')
+
+    const cookieSaved = await call(app, hotel017, endpoint, command('REPLACE', { authMode: 'COOKIE', cookie }))
+    assert.equal(cookieSaved.status, 200, JSON.stringify(cookieSaved.body))
+    assert.equal(cookieSaved.body.data.authMode, 'COOKIE')
+    assert.equal(cookieSaved.body.data.cookieConfigured, true)
+    assert.equal(cookieSaved.body.data.passwordConfigured, true)
+    const file = await readFile(secretPath(root), 'utf8')
+    assert.doesNotMatch(`${file}\n${JSON.stringify([saved.body, cookieSaved.body])}`,
+      /only-017-operator|017-private-password|SESSION=/u)
+    const records = JSON.parse(file)
+    const plaintext = JSON.parse(decryptCookie(records[hotel017], secretKey, `pms-login:${hotel017}`))
+    assert.equal(plaintext.cookie, cookie)
+    assert.equal(plaintext.password, password)
+    assert.throws(() => decryptCookie(records[hotel017], secretKey, `pms-login:${hotel016}`))
+
+    await mkdir(`${secretPath(root)}.${app.child.pid}.tmp`)
+    const unsaved = await call(app, hotel017, endpoint, command('KEEP', { authMode: 'NONE' }))
+    assert.equal(unsaved.status, 500)
+    assert.equal(unsaved.body.code, 'PMS_LOGIN_CONFIG_PERSIST_FAILED')
+    assert.equal((await call(app, hotel017, endpoint)).body.data.authMode, 'COOKIE')
+    await rmdir(`${secretPath(root)}.${app.child.pid}.tmp`)
+
+    const paused = await call(app, hotel017, endpoint, command('KEEP', { authMode: 'NONE' }))
+    assert.equal(paused.body.data.configured, false)
+    assert.equal(paused.body.data.passwordConfigured, true)
+    assert.equal(paused.body.data.cookieConfigured, true)
+    await stop(app)
+    app = await start(root)
+    assert.equal((await call(app, hotel017, endpoint)).body.data.authMode, 'NONE')
+    const resumed = await call(app, hotel017, endpoint, command('KEEP', { authMode: 'PASSWORD' }))
+    assert.equal(resumed.body.data.configured, true)
+    const withoutCookie = await call(app, hotel017, endpoint, command('CLEAR', { authMode: 'COOKIE' }))
+    assert.equal(withoutCookie.body.data.authMode, 'PASSWORD')
+    assert.equal(withoutCookie.body.data.configured, true)
+    assert.equal(withoutCookie.body.data.cookieConfigured, false)
+    assert.equal((await call(app, hotel017, '/pms-system')).body.data.collectionEnabled, false)
+    assert.equal((await call(app, hotel016, endpoint)).body.data.portalUrl, null)
+  } finally {
+    await stop(app)
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('hotel onboarding permits missing credentials and accepts a Cookie-only PMS draft', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pms-auth-onboarding-'))
+  let app
+  try {
+    await seed(root)
+    app = await start(root)
+    const create = async (fields) => {
+      const response = await fetch(`${app.origin}/api/v1/ota/simulation/hotels`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${app.token}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hotelDisplayName: 'Fixture hotel', timezone: 'Asia/Shanghai',
+          reasonCode: 'CREATE_SPRINT1_SIMULATION_HOTEL', ...fields,
+        }),
+      })
+      return { status: response.status, body: await response.json() }
+    }
+    const optional = await create({ hotelCode: '020', pmsSystemCode: 'YILIAN_CLOUD', pmsAuthMode: 'NONE' })
+    assert.equal(optional.status, 201, JSON.stringify(optional.body))
+    assert.equal(optional.body.data.pmsCredentialsConfigured, false)
+    const optionalConfig = await call(app, optional.body.data.resourceId, '/pms-login-config')
+    assert.equal(optionalConfig.body.data.authMode, 'NONE')
+    assert.deepEqual(optionalConfig.body.data.availableAuthModes, ['PASSWORD'])
+
+    const other = { hotelCode: '021', pmsSystemCode: 'OTHER', pmsSystemName: 'Example PMS', pmsAuthMode: 'COOKIE' }
+    const rejected = await create({ ...other, pmsUsername: 'invalid-mixed-auth', pmsCookie: 'SID=example' })
+    assert.equal(rejected.status, 400)
+    const created = await create({ ...other, pmsCookie: 'SID=encrypted-fixture-cookie' })
+    assert.equal(created.status, 201, JSON.stringify(created.body))
+    const cookieConfig = await call(app, created.body.data.resourceId, '/pms-login-config')
+    assert.equal(cookieConfig.body.data.authMode, 'COOKIE')
+    assert.equal(cookieConfig.body.data.cookieConfigured, true)
+    assert.equal(cookieConfig.body.data.passwordConfigured, false)
+    assert.equal(cookieConfig.body.data.adapterReady, false)
+    assert.doesNotMatch(JSON.stringify([created.body, cookieConfig.body]), /encrypted-fixture-cookie/u)
   } finally {
     await stop(app)
     await rm(root, { recursive: true, force: true })

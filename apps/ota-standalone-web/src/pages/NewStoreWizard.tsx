@@ -18,6 +18,9 @@ import {
 import type { AuthSession } from '../auth/session'
 import { Icon, Status } from '../components/ConsoleUi'
 import { businessErrorMessage } from '../ui/businessDisplay'
+import {
+  emptyPmsAuthDraft, PmsAuthFields, pmsAuthCreationInput, pmsAuthDraftError, pmsAuthModes,
+} from '../components/PmsAuthFields'
 
 const STEPS = ['门店信息', '酒店系统', '渠道平台', '管理人员', '校验启用'] as const
 const PMS_OPTIONS: Array<{ code: PmsSystemCode; name: string; detail: string }> = [
@@ -58,22 +61,34 @@ export function NewStoreWizard({
   const [draft, setDraft] = useState({
     hotelDisplayName: '', ownershipType: 'DIRECT' as HotelOwnershipType,
     timezone: 'Asia/Shanghai', pmsSystemCode: 'MEITUAN_BIEYANGHONG' as PmsSystemCode,
-    pmsSystemName: '', pmsUsername: '', pmsPassword: '',
+    pmsSystemName: '',
   })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [progress, setProgress] = useState<string[]>([])
+  const [pmsAuth, setPmsAuth] = useState(emptyPmsAuthDraft)
+  const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
 
   useEffect(() => {
     listManagedAccounts(session).then(setAccounts).catch(() => setAccounts([]))
   }, [session])
 
+  useEffect(() => {
+    let cancelled = false
+    listSimulationHotels().then((directory) => {
+      if (!cancelled) setKnownManufacturers([...new Set(directory.hotels
+        .filter((hotel) => hotel.pmsSystemCode === 'OTHER')
+        .map((hotel) => hotel.pmsSystemName.trim()).filter(Boolean))])
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
+
   const canNext = useMemo(() => {
     if (step === 0) return Boolean(draft.hotelDisplayName.trim())
-    if (step === 1 && ['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(draft.pmsSystemCode)) return Boolean(draft.pmsUsername.trim() && draft.pmsPassword)
-    if (step === 1 && draft.pmsSystemCode === 'OTHER') return Boolean(draft.pmsSystemName.trim())
+    if (step === 1) return !pmsAuthDraftError(pmsAuth)
+      && (draft.pmsSystemCode !== 'OTHER' || Boolean(draft.pmsSystemName.trim()))
     return true
-  }, [draft, step])
+  }, [draft, pmsAuth, step])
 
   function toggleOta(code: OtaPlatformCode) {
     setSelectedOta((current) => current.includes(code) ? current.filter((item) => item !== code) : [...current, code])
@@ -109,10 +124,9 @@ export function NewStoreWizard({
           : {}),
         timezone: draft.timezone,
         reasonCode: 'CREATE_STORE_FROM_CONSOLE_WIZARD',
-        ...(['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(draft.pmsSystemCode)
-          ? { pmsUsername: draft.pmsUsername.trim(), pmsPassword: draft.pmsPassword }
-          : {}),
+        ...pmsAuthCreationInput(pmsAuth),
       })
+      setPmsAuth(emptyPmsAuthDraft())
       const directory = await listSimulationHotels()
       const created = directory.hotels.find((hotel) => hotel.hotelId === receipt.resourceId)
       if (!created) throw new Error('门店已创建，但目录回读未找到新门店。')
@@ -207,9 +221,20 @@ export function NewStoreWizard({
           <>
             <div className="section-heading"><div><h2>选择酒店系统厂家</h2><p>酒店系统厂家与采集方式分离，后续可以继续增加适配厂家。</p></div></div>
             <div className="choice-list">
-              {PMS_OPTIONS.map((option) => <button type="button" className={draft.pmsSystemCode === option.code ? 'selected' : ''} key={option.code} onClick={() => setDraft({ ...draft, pmsSystemCode: option.code, pmsUsername: '', pmsPassword: '' })}><span className="choice-radio" /><span><strong>{option.name}</strong><small>{option.detail}</small></span><Status tone={option.code === 'MEITUAN_BIEYANGHONG' ? 'ok' : option.code === 'OTHER' ? 'warning' : 'info'}>{option.code === 'MEITUAN_BIEYANGHONG' ? 'Cookie 直采' : option.code === 'OTHER' ? '可登记 · 待适配' : '已支持'}</Status></button>)}
+              {PMS_OPTIONS.map((option) => <button type="button" className={draft.pmsSystemCode === option.code ? 'selected' : ''} key={option.code} onClick={() => { setDraft({ ...draft, pmsSystemCode: option.code }); setPmsAuth(emptyPmsAuthDraft()) }}><span className="choice-radio" /><span><strong>{option.name}</strong><small>{option.detail}</small></span><Status tone={option.code === 'MEITUAN_BIEYANGHONG' ? 'ok' : option.code === 'OTHER' ? 'warning' : 'info'}>{option.code === 'MEITUAN_BIEYANGHONG' ? 'Cookie 直采' : option.code === 'OTHER' ? '可登记 · 待适配' : '已支持'}</Status></button>)}
             </div>
-            {['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(draft.pmsSystemCode) ? <div className="form-grid two compact-form"><label>{draft.pmsSystemCode === 'YILIAN_CLOUD' ? '驿联云登录账号' : '罗盘登录账号'}<input autoComplete="off" value={draft.pmsUsername} onChange={(event) => setDraft({ ...draft, pmsUsername: event.target.value })} /></label><label>{draft.pmsSystemCode === 'YILIAN_CLOUD' ? '驿联云登录密码' : '罗盘登录密码'}<input autoComplete="new-password" type="password" value={draft.pmsPassword} onChange={(event) => setDraft({ ...draft, pmsPassword: event.target.value })} /></label><p className="form-note">登录资料仅加密提交至受控服务端，不在页面回显；驿联云令牌失效时会用本店凭据自动重登。</p></div> : draft.pmsSystemCode === 'OTHER' ? <div className="form-grid two compact-form"><label>PMS 厂家名称<input maxLength={80} placeholder="请输入酒店正在使用的 PMS 厂家" value={draft.pmsSystemName} onChange={(event) => setDraft({ ...draft, pmsSystemName: event.target.value })} /></label><p className="form-note">厂家会保存到门店档案；完成适配前采集保持关闭，不会生成虚假经营数据。</p></div> : <div className="privacy-note"><Icon name="shield" /><span><strong>别样红采用云端 Cookie 直采</strong><small>建店后在本店“Cookie 修复”页粘贴并验证 Cookie，无需安装门店软件。</small></span></div>}
+            {draft.pmsSystemCode === 'OTHER' ? <label>PMS 厂家名称
+              <input list="new-store-pms-manufacturers" maxLength={80} placeholder="选择已有厂家或填写新厂家"
+                value={draft.pmsSystemName} onChange={(event) => {
+                  setDraft({ ...draft, pmsSystemName: event.target.value })
+                  setPmsAuth(emptyPmsAuthDraft())
+                }} />
+              <datalist id="new-store-pms-manufacturers">{knownManufacturers.map((name) => <option key={name} value={name} />)}</datalist>
+            </label> : null}
+            {draft.pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? <p className="form-note">建店后在本店“Cookie 修复”页粘贴并验证 Cookie。</p> : <PmsAuthFields
+              draft={pmsAuth} onChange={setPmsAuth} modes={pmsAuthModes(draft.pmsSystemCode)}
+              portalReadOnly={draft.pmsSystemCode !== 'OTHER'} />}
+            <p className="form-note">可先创建门店，之后补充登录资料。同厂家已有验证模板时会自动沿用报表接口，本店登录后独立验证。</p>
           </>
         ) : null}
 

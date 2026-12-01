@@ -241,14 +241,11 @@ test('Yilian repair UI stores credentials without echo and exposes explicit clou
   assert.match(client, /loadYilianCloudRepair/u)
   assert.match(client, /triggerYilianCloudRepair/u)
   assert.match(client, /TRIGGER_YILIAN_CLOUD_REAUTH/u)
-  assert.match(wizard, /\['LUOPAN_CLOUD', 'YILIAN_CLOUD'\]\.includes\(draft\.pmsSystemCode\)/u)
-  assert.match(wizard, /驿联云令牌失效时会用本店凭据自动重登/u)
-  assert.match(
-    contextBar,
-    /\['LUOPAN_CLOUD', 'YILIAN_CLOUD'\]\.includes\(draft\.pmsSystemCode\)/u,
-  )
-  assert.match(contextBar, /pmsUsername: draft\.pmsUsername\.trim\(\)/u)
-  assert.match(contextBar, /驿联云PMS账号/u)
+  for (const createForm of [wizard, contextBar]) {
+    assert.match(createForm, /<PmsAuthFields/u)
+    assert.match(createForm, /pmsAuthModes\(draft\.pmsSystemCode\)/u)
+    assert.match(createForm, /\.\.\.pmsAuthCreationInput\(pmsAuth\)/u)
+  }
 })
 
 test('Yilian recovery runtime and status state are included in release and rollback protection', async () => {

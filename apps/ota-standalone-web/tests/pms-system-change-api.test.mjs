@@ -323,6 +323,11 @@ test('partial PMS document writes remain blocked and recover from the journal be
     const journal = await readJson(root, 'pms-system-change-transaction.json')
     assert.equal(journal.nextHotel.pmsSystemCode, 'YILIAN_CLOUD')
     await stop(app)
+    // A prepared manufacturer template must survive recovery even when its
+    // source identifiers or labels differ from the current default template.
+    journal.nextReportSources[0].sourceId = randomUUID()
+    journal.nextReportSources[0].displayName = 'Pinned verified manufacturer report'
+    await jsonFile(root, 'pms-system-change-transaction.json', journal)
     app = await start(root, { expectFailure: true })
     assert.match(app.errors, /PMS_SYSTEM_CHANGE_RECOVERY_REQUIRED/)
     await rm(secretFile, { recursive: true })
@@ -338,6 +343,7 @@ test('partial PMS document writes remain blocked and recover from the journal be
     assert.equal((await readJson(root, 'luopan-session-secrets.json'))[hotelId], undefined)
     assert.deepEqual((await readJson(root, 'live-report-snapshots.json'))[hotelId], [])
     assert.equal((await call(app, '/report-sources')).body.data.length, 3)
+    assert.deepEqual((await readJson(root, 'report-sources.json'))[hotelId], journal.nextReportSources)
     assert.ok((await readJson(root, 'pms-login-secrets.json'))[otherHotelId])
     assert.equal((await readdir(root)).includes('pms-system-change-transaction.json'), false)
   } finally { await stop(app); await rm(root, { recursive: true, force: true }) }

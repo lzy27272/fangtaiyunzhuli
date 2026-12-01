@@ -182,10 +182,17 @@ export interface ReportSourceInput {
   rowVersion: number
 }
 
+export type PmsAuthMode = 'PASSWORD' | 'COOKIE' | 'NONE'
+
 export interface PmsLoginConfigView {
   configured: boolean
   updatedAt: string | null
   portalUrl?: string | null
+  authMode?: PmsAuthMode
+  availableAuthModes?: Array<Exclude<PmsAuthMode, 'NONE'>>
+  passwordConfigured?: boolean
+  cookieConfigured?: boolean
+  adapterReady?: boolean
   loginMode:
     | 'CONTROLLED_BROWSER'
     | 'CONTROLLED_BROWSER_CREDENTIALS_THEN_SMS_AUTHORIZATION'
@@ -281,9 +288,23 @@ export interface ZhuzheShadowRequestView {
 }
 
 export type PmsLoginCredentialUpdate =
-  | { action: 'KEEP' }
-  | { action: 'CLEAR' }
-  | { action: 'REPLACE'; username: string; password: string; portalUrl?: string }
+  | { action: 'KEEP'; authMode?: PmsAuthMode; portalUrl?: string }
+  | { action: 'CLEAR'; authMode?: PmsAuthMode }
+  | { action: 'REPLACE'; authMode?: 'PASSWORD'; username: string; password: string; portalUrl?: string }
+  | { action: 'REPLACE'; authMode: 'COOKIE'; cookie: string; portalUrl?: string }
+
+export interface PmsVendorTemplateView {
+  template: {
+    vendorKey: string
+    pmsSystemCode: PmsSystemCode
+    pmsSystemName: string
+    version: string
+    verifiedAt: string
+    portalUrl?: string
+    sources: Array<{ displayName: string }>
+  } | null
+  sourcesSignature: string
+}
 
 export interface PmsCookieValidationView {
   status: 'SUCCEEDED'
@@ -1634,6 +1655,22 @@ export function loadPmsLoginConfig(
   return authenticatedRequest(scopedPath(context, '/pms-login-config'))
 }
 
+export function loadPmsVendorTemplate(context: HotelContext): Promise<PmsVendorTemplateView> {
+  return authenticatedRequest(scopedPath(context, '/pms-vendor-template'))
+}
+
+export function applyPmsVendorTemplate(
+  context: HotelContext,
+  templateVersion: string,
+  sourcesSignature: string,
+): Promise<PmsVendorTemplateView> {
+  return postCommand(scopedPath(context, '/pms-vendor-template'), {
+    templateVersion,
+    sourcesSignature,
+    reasonCode: 'APPLY_PMS_VENDOR_TEMPLATE',
+  })
+}
+
 export function loadZhuzheShadowStatus(
   context: HotelContext,
   options: { signal?: AbortSignal } = {},
@@ -1993,6 +2030,9 @@ export function initializeSimulationHotel(input: {
   pmsSystemName?: string
   pmsUsername?: string
   pmsPassword?: string
+  pmsAuthMode?: PmsAuthMode
+  pmsPortalUrl?: string
+  pmsCookie?: string
   timezone: string
   reasonCode: string
 }): Promise<CommandReceipt> {

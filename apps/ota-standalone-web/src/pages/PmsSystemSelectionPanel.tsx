@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   changePmsSystem,
   loadPmsSystem,
+  listSimulationHotels,
   type HotelContext,
   type PmsSystemCode,
   type SimulationHotelView,
@@ -30,6 +31,17 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
+  const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
+
+  useEffect(() => {
+    let cancelled = false
+    listSimulationHotels().then((directory) => {
+      if (!cancelled) setKnownManufacturers([...new Set(directory.hotels
+        .filter((hotel) => hotel.pmsSystemCode === 'OTHER')
+        .map((hotel) => hotel.pmsSystemName.trim()).filter(Boolean))])
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -110,11 +122,12 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
       </label>
       {vendor === 'OTHER' ? <label>
         PMS 厂家名称
-        <input aria-label="PMS 厂家名称" value={vendorName} maxLength={80} disabled={!canConfigure || !current || busy} required onChange={(event) => {
+        <input aria-label="PMS 厂家名称" list="pms-system-manufacturers" value={vendorName} maxLength={80} disabled={!canConfigure || !current || busy} required onChange={(event) => {
           setVendorName(event.target.value)
           setConfirmed(false)
           setError('')
         }} placeholder="填写门店正在使用的 PMS 厂家" />
+        <datalist id="pms-system-manufacturers">{knownManufacturers.map((name) => <option key={name} value={name} />)}</datalist>
         <small>未适配厂家可登记配置，完成只读接口适配前保持停采集。</small>
       </label> : null}
     </div>

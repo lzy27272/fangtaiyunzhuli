@@ -81,6 +81,7 @@ $runtimeSourcePaths = @(
     'infra/ota-standalone-server/scripts/status-native.sh',
     'infra/ota-standalone-server/scripts/configure-ai-runtime.sh',
     'tools/uat/ota-standalone-review-api.mjs',
+    'tools/uat/pms-vendor-template.mjs',
     'tools/uat/zhuzhe-016-shadow-status.mjs',
     'tools/uat/zhuzhe-016-shadow-request.mjs',
     'tools/uat/zhuzhe-016-shadow-refresh.mjs',

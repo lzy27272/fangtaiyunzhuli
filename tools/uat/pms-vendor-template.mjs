@@ -1,0 +1,239 @@
+import { createHash, randomUUID } from 'node:crypto'
+
+const BIEYANGHONG = 'MEITUAN_BIEYANGHONG'
+const YILIAN = 'YILIAN_CLOUD'
+const ZHUZHE = 'OTHER:住哲'
+const BIEYANGHONG_LEGACY_REVENUE = 'https://pms.meituan.com/hotelpms/api/v2/report/jy09'
+const BIEYANGHONG_BUSINESS_OVERVIEW = 'https://pms.meituan.com/hotelpms/api/v1/report/home/workbench/businessOverview'
+const BIEYANGHONG_ROOM_FORECAST = 'https://pms.meituan.com/hotelpms/api/v2/report/roomState/batchSearchBaseRoomForcasting'
+
+const vendorPortals = {
+  [BIEYANGHONG]: 'https://pms.meituan.com/',
+  [YILIAN]: 'https://pms.ygjpms.com/',
+  [ZHUZHE]: 'https://sso.zhuzher.com/',
+}
+
+const definitions = new Map([
+  ['https://pms.meituan.com/hotelpms/api/v1/report/jd01',
+    [BIEYANGHONG, 'POST', '订单明细报表', 'REPORT_ORDER']],
+  [BIEYANGHONG_LEGACY_REVENUE,
+    [BIEYANGHONG, 'POST', '远期经营概览', 'REPORT_REVENUE']],
+  [BIEYANGHONG_BUSINESS_OVERVIEW,
+    [BIEYANGHONG, 'POST', '经营概览', 'REPORT_REVENUE']],
+  ['https://pms.meituan.com/hotelpms/api/v1/report/lion/manager/workbench/room',
+    [BIEYANGHONG, 'POST', '实体房型库存报表', 'REPORT_INVENTORY']],
+  [BIEYANGHONG_ROOM_FORECAST,
+    [BIEYANGHONG, 'POST', '分房型可售房态', 'REPORT_ROOM_FORECAST']],
+  ['https://pms.ygjpms.com/newPms/reportAPP/nowRoomStateReport',
+    [YILIAN, 'GET', '实时房态', 'YILIAN_REALTIME']],
+  ['https://pms.ygjpms.com/newPms/orderManage/selectAll',
+    [YILIAN, 'GET', '订单明细', 'YILIAN_ORDER']],
+  ['https://pms.ygjpms.com/newPms/reportAPP/rateCalendarReport',
+    [YILIAN, 'GET', '远期房态', 'YILIAN_FORECAST']],
+])
+
+// Shadow evidence only applies to the contracts actually exercised by the 016 worker.
+const zhuzheDefinitions = [
+  ['roomstate', 'SHADOW_ROOMSTATE_ONLY', '远期房态', 'PHYSICAL_INVENTORY',
+    '/pms-gateway/roomState/diagram/queryLaterRoomStateDetail'],
+  ['orders', 'SHADOW_READ_ONLY', '订单明细', 'ORDER_DETAIL',
+    '/pms-gateway/hotel/booking/page'],
+  ['liveKpi', 'SHADOW_LIVE_KPI', '实时经营指标', 'ROOM_REVENUE',
+    '/pms-report-gateway/dailyLive/kpiDetail'],
+  ['businessDaily', 'SHADOW_NIGHT_AUDIT_CONFIRMED', '夜审经营日报', 'ROOM_REVENUE',
+    '/pms-report-gateway/businessAnalysis/businessDaily'],
+]
+
+const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+
+export const pmsVendorKey = hotel => {
+  if (hotel?.pmsSystemCode !== 'OTHER') return hotel?.pmsSystemCode ?? null
+  const name = hotel.pmsSystemName?.normalize('NFKC').trim().replace(/\s+/gu, ' ').toLowerCase()
+  if (!name) return null
+  if (['住哲', '旅智云', '住哲(旅智云)', '住哲 pms', '旅智云 pms', '住哲(旅智云) pms'].includes(name)) {
+    return ZHUZHE
+  }
+  return `OTHER:${name}`
+}
+
+const sourceIdentity = value => {
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:' || url.username || url.password || url.hash) return null
+    return `${url.origin}${url.pathname}`
+  } catch {
+    return null
+  }
+}
+
+const sourceSignature = source => digest([
+  source.sourceId, source.endpointUrl, source.requestPayloadJson ?? '', source.displayName, source.reportType,
+  source.calculationRole, source.pollIntervalMinutes, source.rowVersion,
+])
+
+const nativeDefinition = (source, vendorKey) => {
+  const endpoint = sourceIdentity(source.endpointUrl)
+  const definition = definitions.get(endpoint)
+  if (definition?.[0] !== vendorKey) return null
+  const [, requestMethod, displayName, sourcePrefix] = definition
+  if (source.requestMethod && source.requestMethod !== requestMethod) return null
+  const url = new URL(source.endpointUrl)
+  const validQuery = sourcePrefix === 'YILIAN_ORDER'
+    ? ['pageNum', 'pageSize', 'recState']
+    : sourcePrefix === 'YILIAN_FORECAST' ? ['startDate', 'endDate'] : []
+  if ([...url.searchParams.keys()].some(key => !validQuery.includes(key)
+    || url.searchParams.getAll(key).length !== 1)) return null
+  const requiresStoreBinding = sourcePrefix === 'REPORT_ROOM_FORECAST'
+  let endpointUrl = endpoint
+  let requestPayloadJson = ''
+  if (sourcePrefix === 'YILIAN_ORDER') {
+    const pageSize = Number(url.searchParams.get('pageSize'))
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 200
+      || url.searchParams.get('recState') !== '2') return null
+    endpointUrl += `?pageNum=1&pageSize=${pageSize}&recState=2`
+  }
+  if (requiresStoreBinding && source.requestPayloadJson) {
+    try {
+      const beginHour = JSON.parse(source.requestPayloadJson)?.beginHour
+      if (typeof beginHour === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(beginHour)) {
+        requestPayloadJson = JSON.stringify({ beginHour })
+      }
+    } catch {
+      return null
+    }
+  }
+  return {
+    sourcePrefix,
+    definition: {
+      displayName, endpointUrl, requestMethod, reportType: source.reportType,
+      calculationRole: source.calculationRole, pollIntervalMinutes: source.pollIntervalMinutes,
+      credentialAlias: '', requestPayloadJson,
+      enabled: !requiresStoreBinding, requiresStoreBinding,
+    },
+  }
+}
+
+const successfulSource = (snapshot, source, prefix) => snapshot.sources?.some(result =>
+  result.sourceId === source.sourceId && result.reportType === source.reportType
+  && result.sourceCode === `${prefix}_${String(source.sourceId).slice(0, 8)}`
+  && result.completeness === 'COMPLETE' && !result.errorCode)
+
+const successfulSnapshot = snapshot => snapshot?.completeness === 'COMPLETE'
+  && snapshot.businessDateBasis === 'PMS_CONFIRMED'
+  && typeof snapshot.collectionRunId === 'string' && Boolean(snapshot.collectionRunId)
+  && Number.isFinite(Date.parse(snapshot.observedAt))
+
+export const pmsReportSourceProof = (sources, snapshot) => {
+  if (!successfulSnapshot(snapshot)) return null
+  const signatures = []
+  for (const source of sources) {
+    const native = nativeDefinition(source, snapshot.sourceSystem)
+    if (source.enabled && native && successfulSource(snapshot, source, native.sourcePrefix)) {
+      signatures.push({ sourceId: source.sourceId, signature: sourceSignature(source) })
+    }
+  }
+  return signatures.length ? {
+    tenantId: snapshot.tenantId, hotelId: snapshot.hotelId,
+    sourceSystem: snapshot.sourceSystem, observedAt: snapshot.observedAt,
+    definitions: signatures,
+  } : null
+}
+
+export const pmsVendorReportTemplate = ({
+  hotel, hotels, reportSourcesByHotel, sourceProofsFor = () => [],
+  legacySnapshotsFor = () => [], legacyDefinitionsFor = () => [], zhuzheShadowFor = () => null,
+}) => {
+  const vendorKey = pmsVendorKey(hotel)
+  if (!vendorKey || !hotel?.tenantId) return null
+  const verified = new Map()
+  const retain = (source, observedAt) => {
+    const key = sourceIdentity(source.endpointUrl)
+    if (!key || !Number.isFinite(Date.parse(observedAt))) return
+    if (verified.has(key) && Date.parse(verified.get(key).observedAt) >= Date.parse(observedAt)) return
+    verified.set(key, { source, observedAt })
+  }
+
+  for (const donor of hotels) {
+    if (donor.tenantId !== hotel.tenantId || donor.hotelId === hotel.hotelId
+      || pmsVendorKey(donor) !== vendorKey) continue
+    const inScope = proof => proof?.tenantId === donor.tenantId && proof.hotelId === donor.hotelId
+      && proof.sourceSystem === donor.pmsSystemCode
+      && (!donor.pmsChangedAt || Date.parse(proof.observedAt) >= Date.parse(donor.pmsChangedAt))
+
+    if (vendorKey === ZHUZHE && donor.hotelCode === '016') {
+      const shadow = zhuzheShadowFor(donor)
+      if (shadow?.state !== 'SHADOW_ONLY') continue
+      for (const [section, state, displayName, reportType, path] of zhuzheDefinitions) {
+        const item = shadow[section]
+        if (item?.state !== state || item.stale !== false || item.tenantId !== donor.tenantId
+          || item.hotelId !== donor.hotelId || item.hotelCode !== donor.hotelCode) continue
+        retain({
+          displayName, endpointUrl: `https://bapi.zktsoft.com${path}`, requestMethod: 'POST',
+          reportType, calculationRole: section === 'businessDaily' ? 'AUXILIARY_CALCULATION' : 'PRIMARY_CALCULATION',
+          pollIntervalMinutes: 60, credentialAlias: '', requestPayloadJson: '',
+          enabled: true, requiresStoreBinding: true,
+        }, item.observedAt)
+      }
+      continue
+    }
+
+    const proofs = sourceProofsFor(donor).filter(inScope)
+    const legacySnapshots = legacySnapshotsFor(donor).filter(snapshot =>
+      !snapshot.pmsReportSourceProof && inScope(snapshot) && successfulSnapshot(snapshot))
+    const legacyDefinitions = legacyDefinitionsFor(donor)
+    for (const source of reportSourcesByHotel.get(donor.hotelId) ?? []) {
+      if (!source.enabled) continue
+      const native = nativeDefinition(source, vendorKey)
+      if (!native) continue
+      const signature = sourceSignature(source)
+      let matchedPinned = false
+      for (const proof of proofs) {
+        if (!proof.definitions?.some(item => item.sourceId === source.sourceId && item.signature === signature)) continue
+        retain(native.definition, proof.observedAt)
+        matchedPinned = true
+      }
+      // Historic results only prove fixed built-ins whose collector code distinguishes the endpoint.
+      if (matchedPinned || native.sourcePrefix === 'REPORT_REVENUE') continue
+      const builtIn = legacyDefinitions.find(item => item.sourceId === source.sourceId
+        && item.endpointUrl === source.endpointUrl && item.reportType === source.reportType)
+      if (!builtIn) continue
+      const canonical = nativeDefinition(builtIn, vendorKey)
+      if (!canonical) continue
+      for (const snapshot of legacySnapshots) {
+        if (successfulSource(snapshot, builtIn, canonical.sourcePrefix)) {
+          retain(canonical.definition, snapshot.observedAt)
+        }
+      }
+    }
+  }
+
+  if (!verified.size) return null
+  const entries = [...verified.values()].sort((a, b) => a.source.endpointUrl.localeCompare(b.source.endpointUrl))
+  const sources = entries.map(entry => entry.source)
+  const verifiedAt = entries.reduce((latest, entry) =>
+    !latest || Date.parse(entry.observedAt) > Date.parse(latest) ? entry.observedAt : latest, null)
+  return {
+    vendorKey, pmsSystemCode: hotel.pmsSystemCode, pmsSystemName: hotel.pmsSystemName,
+    version: digest([vendorKey, sources]), verifiedAt,
+    ...(vendorPortals[vendorKey] ? { portalUrl: vendorPortals[vendorKey] } : {}),
+    sources,
+  }
+}
+
+export const applyPmsVendorReportTemplate = (current, template) => {
+  const existing = new Set(current.map(source => sourceIdentity(source.endpointUrl)))
+  // Native room-type discovery depends on the standard four-source contract.
+  const hasStandardForecast = existing.has(BIEYANGHONG_BUSINESS_OVERVIEW) && existing.has(BIEYANGHONG_ROOM_FORECAST)
+  const additions = []
+  for (const { requiresStoreBinding, ...source } of template.sources) {
+    const endpoint = sourceIdentity(source.endpointUrl)
+    if (!endpoint || existing.has(endpoint)) continue
+    if (hasStandardForecast && endpoint === BIEYANGHONG_LEGACY_REVENUE) continue
+    existing.add(endpoint)
+    additions.push({
+      ...source, sourceId: randomUUID(), validationStatus: 'FORMAT_VALID', rowVersion: 1,
+    })
+  }
+  if (current.length + additions.length > 20) throw new Error('PMS_VENDOR_TEMPLATE_SOURCE_LIMIT')
+  return additions.length ? [...current, ...additions] : current
+}

@@ -7,6 +7,9 @@ import {
   type HotelOwnershipType,
   type SimulationHotelView,
 } from '../api/business'
+import {
+  emptyPmsAuthDraft, PmsAuthFields, pmsAuthCreationInput, pmsAuthDraftError, pmsAuthModes,
+} from './PmsAuthFields'
 
 interface Props {
   context: HotelContext | null
@@ -57,13 +60,12 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
   const [directoryState, setDirectoryState] = useState('尚未载入目录')
   const [error, setError] = useState('')
   const [creating, setCreating] = useState(false)
+  const [pmsAuth, setPmsAuth] = useState(emptyPmsAuthDraft)
   const [draft, setDraft] = useState({
     hotelDisplayName: '',
     ownershipType: 'DIRECT' as HotelOwnershipType,
     pmsSystemCode: 'MEITUAN_BIEYANGHONG' as PmsSystemCode,
     pmsSystemName: '',
-    pmsUsername: '',
-    pmsPassword: '',
     timezone: 'Asia/Shanghai',
     reasonCode: 'CREATE_SPRINT1_SIMULATION_HOTEL',
   })
@@ -135,11 +137,9 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
       setError('请完整填写门店和时区信息。')
       return
     }
-    if (
-      ['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(draft.pmsSystemCode)
-      && (!draft.pmsUsername.trim() || !draft.pmsPassword)
-    ) {
-      setError('选择罗盘PMS或驿联云PMS时，必须填写该门店的PMS账号和密码。')
+    const authError = pmsAuthDraftError(pmsAuth)
+    if (authError) {
+      setError(authError)
       return
     }
     setCreating(true)
@@ -154,13 +154,9 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
           : {}),
         timezone: draft.timezone,
         reasonCode: draft.reasonCode,
-        ...(['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(draft.pmsSystemCode)
-          ? {
-              pmsUsername: draft.pmsUsername.trim(),
-              pmsPassword: draft.pmsPassword,
-            }
-          : {}),
+        ...pmsAuthCreationInput(pmsAuth),
       })
+      setPmsAuth(emptyPmsAuthDraft())
       const directory = await listSimulationHotels()
       setHotels(directory.hotels)
       const created = directory.hotels.find((hotel) => hotel.hotelId === receipt.resourceId)
@@ -172,8 +168,6 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
       setDraft({
         ...draft,
         hotelDisplayName: '',
-        pmsUsername: '',
-        pmsPassword: '',
       })
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : '新增模拟门店失败')
@@ -244,12 +238,10 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
               PMS系统
               <select
                 value={draft.pmsSystemCode}
-                onChange={(event) => setDraft({
-                  ...draft,
-                  pmsSystemCode: event.target.value as PmsSystemCode,
-                  pmsUsername: '',
-                  pmsPassword: '',
-                })}
+                onChange={(event) => {
+                  setDraft({ ...draft, pmsSystemCode: event.target.value as PmsSystemCode })
+                  setPmsAuth(emptyPmsAuthDraft())
+                }}
               >
                 <option value="MEITUAN_BIEYANGHONG">美团别样红</option>
                 <option value="LUOPAN_CLOUD">罗盘PMS</option>
@@ -261,32 +253,21 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
               <label>
                 PMS 厂家名称
                 <input
+                  list="context-pms-manufacturers"
                   value={draft.pmsSystemName}
-                  onChange={(event) => setDraft({ ...draft, pmsSystemName: event.target.value })}
+                  onChange={(event) => {
+                    setDraft({ ...draft, pmsSystemName: event.target.value })
+                    setPmsAuth(emptyPmsAuthDraft())
+                  }}
                 />
+                <datalist id="context-pms-manufacturers">{[...new Set(hotels
+                  .filter((hotel) => hotel.pmsSystemCode === 'OTHER')
+                  .map((hotel) => hotel.pmsSystemName))].map((name) => <option key={name} value={name} />)}</datalist>
               </label>
             ) : null}
-            {['LUOPAN_CLOUD', 'YILIAN_CLOUD'].includes(draft.pmsSystemCode) ? (
-              <>
-                <label>
-                  {draft.pmsSystemCode === 'YILIAN_CLOUD' ? '驿联云PMS账号' : '罗盘PMS账号'}
-                  <input
-                    autoComplete="off"
-                    value={draft.pmsUsername}
-                    onChange={(event) => setDraft({ ...draft, pmsUsername: event.target.value })}
-                  />
-                </label>
-                <label>
-                  {draft.pmsSystemCode === 'YILIAN_CLOUD' ? '驿联云PMS密码' : '罗盘PMS密码'}
-                  <input
-                    autoComplete="new-password"
-                    type="password"
-                    value={draft.pmsPassword}
-                    onChange={(event) => setDraft({ ...draft, pmsPassword: event.target.value })}
-                  />
-                </label>
-              </>
-            ) : null}
+            {draft.pmsSystemCode !== 'MEITUAN_BIEYANGHONG' ? <PmsAuthFields
+              draft={pmsAuth} onChange={setPmsAuth} modes={pmsAuthModes(draft.pmsSystemCode)}
+              disabled={creating} portalReadOnly={draft.pmsSystemCode !== 'OTHER'} /> : null}
             <label>
               时区
               <input

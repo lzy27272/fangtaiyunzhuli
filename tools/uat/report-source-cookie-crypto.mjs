@@ -7,7 +7,9 @@ import {
 const ALGORITHM = 'aes-256-gcm'
 const VERSION = 1
 const MAX_COOKIE_BYTES = 16 * 1024
+const MAX_PMS_LOGIN_BYTES = 128 * 1024
 const MAX_PMS_ARCHIVE_BYTES = 64 * 1024 * 1024
+const PMS_LOGIN_SCOPE = /^pms-login:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 const PMS_ARCHIVE_SCOPE = /^pms-system-archive:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}:[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
 
 const decodeKey = (encodedKey) => {
@@ -49,7 +51,9 @@ const valueLimit = (scope) => scope === 'wecom-repair-bot:v1'
   ? 4 * 1024 * 1024
   : typeof scope === 'string' && PMS_ARCHIVE_SCOPE.test(scope)
     ? MAX_PMS_ARCHIVE_BYTES
-    : MAX_COOKIE_BYTES
+    : typeof scope === 'string' && PMS_LOGIN_SCOPE.test(scope)
+      ? MAX_PMS_LOGIN_BYTES
+      : MAX_COOKIE_BYTES
 
 export const encryptCookie = (cookieValue, encodedKey, scope) => {
   validateSecretValue(cookieValue, valueLimit(scope))

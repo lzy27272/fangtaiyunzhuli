@@ -224,6 +224,7 @@ test('created review hotels are returned by the directory and survive restart', 
       true,
     )
     const updatedTemplateSourceId = templateReportBody.data[2].sourceId
+    const builtInSources = templateReportBody.data
     let templateSources = templateReportBody.data.map((source, index) =>
       index === 2
         ? { ...source, displayName: 'Canonical Revenue Report' }
@@ -621,7 +622,9 @@ test('created review hotels are returned by the directory and survive restart', 
     const clonedReportBody = await clonedReportResponse.json()
     assert.deepEqual(
       clonedReportBody.data.map(reportSourceDefinition),
-      templateSources.map(reportSourceDefinition),
+      builtInSources.map(source => reportSourceDefinition({ ...source,
+        enabled: source.endpointUrl.includes('/batchSearchBaseRoomForcasting') ? false : source.enabled,
+      })),
     )
     assert.equal(
       clonedReportBody.data.every(
@@ -659,6 +662,12 @@ test('created review hotels are returned by the directory and survive restart', 
     )
     assert.deepEqual(await createdLoginBeforeSave.json(), {
       data: {
+        portalUrl: null,
+        authMode: 'NONE',
+        availableAuthModes: ['COOKIE'],
+        passwordConfigured: false,
+        cookieConfigured: false,
+        adapterReady: true,
         configured: false,
         updatedAt: null,
         loginMode: 'SERVER_COOKIE',

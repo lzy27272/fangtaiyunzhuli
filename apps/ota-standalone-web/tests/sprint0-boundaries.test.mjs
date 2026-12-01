@@ -48,6 +48,9 @@ const hotelContextSource = await readFile(
   new URL('../src/components/HotelContextBar.tsx', import.meta.url),
   'utf8',
 )
+const pmsAuthFieldsSource = await readFile(
+  new URL('../src/components/PmsAuthFields.tsx', import.meta.url), 'utf8',
+)
 const reviewApiSource = await readFile(
   new URL('../../../tools/uat/ota-standalone-review-api.mjs', import.meta.url),
   'utf8',
@@ -387,8 +390,9 @@ test('business calls use the memory access token and idempotency keys', () => {
 test('new hotels use an explicit PMS template without copying store secrets or OTA configuration', () => {
   assert.match(hotelContextSource, /美团别样红/)
   assert.match(hotelContextSource, /罗盘PMS/)
-  assert.match(hotelContextSource, /pmsUsername/)
-  assert.match(hotelContextSource, /type="password"/)
+  assert.match(hotelContextSource, /PmsAuthFields/)
+  assert.match(pmsAuthFieldsSource, /pmsUsername/)
+  assert.match(pmsAuthFieldsSource, /type="password"/)
   assert.match(hotelContextSource, /Cookie与POST请求载荷保持为空/)
   assert.match(hotelContextSource, /所有 PMS 均不复制 OTA 配置/)
   assert.match(reviewApiSource, /MEITUAN_BIEYANGHONG/)
