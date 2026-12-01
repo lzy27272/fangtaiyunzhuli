@@ -11,6 +11,7 @@ const CAPTCHA_PATH = '/r-jte/verifycode/pic'
 const CHALLENGE_TTL_MS = 10 * 60 * 1000
 const LOGIN_RESULT_TIMEOUT_MS = 20_000
 const MAX_CAPTCHA_BYTES = 64 * 1024
+const MAX_LOGIN_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_TICKET_LENGTH = 16 * 1024
 const require = createRequire(import.meta.url)
 
@@ -145,28 +146,78 @@ const matchesGatewayTicket = (request, hotelCode, ticket) => {
     && headers.hotelcode === hotelCode && headers.ticket === ticket
 }
 
-const safeLoginResponseShape = (status, result) => ({
-  status,
+const nativeValueType = value => Array.isArray(value) ? 'array' : value === null ? 'null' : typeof value
+
+const safeLoginResponseShape = ({ status, contentType, result }) => ({
+  status, contentType, rootType: nativeValueType(result),
   vendorCode: typeof result?.code === 'number' && Number.isSafeInteger(result.code) && Math.abs(result.code) < 10_000
     ? result.code : typeof result?.code === 'string' && /^-?\d{1,4}$/u.test(result.code) ? Number(result.code) : null,
-  dataType: Array.isArray(result?.data) ? 'array' : result?.data === null ? 'null' : typeof result?.data,
+  dataType: nativeValueType(result?.data),
   dataFields: ['ticket', 'groupCode', 'hotels', 'referer', 'hotelCode', 'isadmin']
     .filter(key => result?.data && Object.hasOwn(result.data, key)),
 })
 
-function waitForNativeLoginResponse(page) {
-  // Start reading the XHR body at the response event. The native page may navigate as soon as it receives the result.
-  return page.waitForResponse(candidate => candidate.url() === LOGIN_ACTION
-    && candidate.request().method() === 'POST', { timeout: LOGIN_RESULT_TIMEOUT_MS }).then(async response => {
-    const status = response.status()
-    if (!response.ok()) return { status, stage: 'WAIT_LOGIN_RESPONSE', errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE' }
-    try {
-      return { status, result: await response.json() }
-    } catch (error) {
-      return { status, stage: 'READ_LOGIN_RESPONSE', errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID', errorType: safeErrorType(error) }
+const unavailableLoginResponse = (stage, errorType = 'Error') => ({
+  status: null, contentType: null, stage, errorType, errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE',
+})
+
+async function interceptNativeLoginResponse(context) {
+  let attempted = false
+  let resolveResult
+  const result = new Promise(resolve => { resolveResult = resolve })
+  const routeLogin = async route => {
+    if (route.request().method() !== 'POST') {
+      await route.continue().catch(() => {})
+      return
     }
-  }, error => ({ status: null, stage: 'WAIT_LOGIN_RESPONSE',
-    errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE', errorType: safeErrorType(error) }))
+    if (attempted) {
+      await route.abort().catch(() => {})
+      return
+    }
+    attempted = true
+    let response
+    let outcome
+    try {
+      response = await route.fetch({ maxRedirects: 0, maxRetries: 0, timeout: 15_000 })
+      const status = response.status()
+      const mediaType = response.headers()['content-type']?.split(';')[0].trim().toLowerCase()
+      const contentType = ['application/json', 'text/html', 'text/plain'].includes(mediaType) ? mediaType
+        : mediaType ? 'other' : null
+      if (!response.ok()) {
+        outcome = { ...unavailableLoginResponse('WAIT_LOGIN_RESPONSE'), status, contentType }
+      } else {
+        try {
+          // Keep the browser's native XHR paused until the upstream body is read.
+          // Otherwise its immediate vendor redirect can dispose the browser response.
+          const body = await response.body()
+          if (body.length > MAX_LOGIN_RESPONSE_BYTES) throw new Error('GOLDEN_SWAN_LOGIN_RESPONSE_TOO_LARGE')
+          outcome = { status, contentType, result: JSON.parse(body.toString('utf8')) }
+        } catch (error) {
+          outcome = { status, contentType, stage: 'READ_LOGIN_RESPONSE',
+            errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID', errorType: safeErrorType(error) }
+        }
+      }
+      await route.fulfill({ response })
+    } catch (error) {
+      outcome = unavailableLoginResponse(response ? 'RETURN_LOGIN_RESPONSE' : 'WAIT_LOGIN_RESPONSE', safeErrorType(error))
+      await route.abort().catch(() => {})
+    } finally {
+      resolveResult(outcome)
+      await response?.dispose().catch(() => {})
+    }
+  }
+  await context.route(LOGIN_ACTION, routeLogin)
+  return {
+    async read() {
+      let timeout
+      try {
+        return await Promise.race([result, new Promise(resolve => {
+          timeout = setTimeout(() => resolve(unavailableLoginResponse('WAIT_LOGIN_RESPONSE', 'TimeoutError')), LOGIN_RESULT_TIMEOUT_MS)
+        })])
+      } finally { clearTimeout(timeout) }
+    },
+    stop: () => context.unroute(LOGIN_ACTION, routeLogin).catch(() => {}),
+  }
 }
 
 async function finishNativeLogin(challenge, captcha, now) {
@@ -178,6 +229,7 @@ async function finishNativeLogin(challenge, captcha, now) {
     const url = new URL(request.url())
     if (requests.length < 80 && url.origin === GATEWAY && url.pathname.startsWith('/r-jte/')) requests.push(request)
   }
+  let nativeResponse
   context.on('request', capture)
   try {
     challenge.nativeStage = 'FILL_USERNAME'
@@ -191,12 +243,13 @@ async function finishNativeLogin(challenge, captcha, now) {
       throw new Error('GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED')
     }
     if (Number(now()) >= challenge.expiresAt) throw new Error('GOLDEN_SWAN_CAPTCHA_EXPIRED')
-    const response = waitForNativeLoginResponse(page)
+    challenge.nativeStage = 'WATCH_LOGIN_RESPONSE'
+    nativeResponse = await interceptNativeLoginResponse(context)
     challenge.nativeStage = 'CLICK_LOGIN_BUTTON'
     await controls.submit.click({ timeout: 5_000, noWaitAfter: true })
     challenge.nativeStage = 'WAIT_LOGIN_RESPONSE'
-    const login = await response
-    challenge.nativeResponse = safeLoginResponseShape(login.status, login.result)
+    const login = await nativeResponse.read()
+    challenge.nativeResponse = safeLoginResponseShape(login)
     if (login.errorCode) {
       challenge.nativeStage = login.stage
       challenge.nativeErrorType = login.errorType ?? 'Error'
@@ -218,6 +271,7 @@ async function finishNativeLogin(challenge, captcha, now) {
     }
     return { ticket, hotelCode: store.hotelCode, groupCode: store.groupCode }
   } finally {
+    await nativeResponse?.stop()
     context.off('request', capture)
   }
 }
@@ -234,8 +288,10 @@ const stageErrorCodes = new Map([
     .map(stage => [stage, 'GOLDEN_SWAN_LOGIN_FORM_UNAVAILABLE']),
   ['VERIFY_LOGIN_PAGE', 'GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED'],
   ['VERIFY_LOGIN_FORM', 'GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED'],
+  ['WATCH_LOGIN_RESPONSE', 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE'],
   ['WAIT_LOGIN_RESPONSE', 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE'],
   ['READ_LOGIN_RESPONSE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID'],
+  ['RETURN_LOGIN_RESPONSE', 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE'],
   ['VERIFY_VENDOR_SCOPE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID'],
   ['SELECT_NATIVE_HOTEL', 'GOLDEN_SWAN_STORE_SELECTION_UNAVAILABLE'],
   ['VERIFY_GATEWAY_SESSION', 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED'],

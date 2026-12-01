@@ -168,6 +168,13 @@ test('017 human authorization stores only scoped encrypted session and normal co
     assert.equal(run.body.data.sourceCount, 4)
     assert.equal(run.body.data.successfulSourceCount, 4)
     assert.equal(run.body.data.outboundDeliveryAttempted, false)
+    assert.equal(run.body.data.businessDate, '2026-12-01')
+    const [snapshot] = (await read(root, 'live-report-snapshots.json'))[targetId]
+    assert.equal(snapshot.businessDateBasis, 'PMS_CONFIRMED')
+    assert.equal(snapshot.businessDateSource, 'GOLDEN_SWAN_NATIVE_API')
+    assert.equal(snapshot.completeness, 'PARTIAL')
+    assert.equal(snapshot.futureDaily[0].occupancyRate, 0.4)
+    assert.equal(snapshot.futureDaily[0].roomFee, 420)
     const monitor = await storeRequest(app, '/monitor')
     assert.equal(monitor.body.data.metrics.totalRevenue.value, 420)
     assert.equal(monitor.body.data.metrics.sellProgress.value, 40)
@@ -179,8 +186,10 @@ test('017 human authorization stores only scoped encrypted session and normal co
     assert.equal(directory.find(row => row.hotelId === targetId).messageEnabled, false)
     assert.equal((await storeRequest(app, collectPath, {}, app.token, unknownId)).body.code, 'PMS_ADAPTER_NOT_READY')
     const external = (await readFile(join(root, 'network.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
-    assert.equal(external.length, 4)
+    assert.equal(external.length, 6)
     assert.ok(external.every(row => row.gateway && row.method === 'GET'))
+    assert.equal(external[0].path, '/r-jte/pms-biz/nightauditor/business-day')
+    assert.equal(external.at(-1).path, '/r-jte/pms-biz/nightauditor/business-day')
   } finally {
     if (app?.child.exitCode === null) {
       app.child.kill()

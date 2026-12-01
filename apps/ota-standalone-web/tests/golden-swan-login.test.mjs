@@ -15,28 +15,35 @@ const ssoResult = { code: 0, data: { ticket, groupCode: store.groupCode, hotels:
 
 function browserFixture({ result = ssoResult, requestHotel = store.hotelCode, requestTicket = ticket,
   imageUrl = 'https://g.tianehui.cn/r-jte/verifycode/pic', selectedSite = portalUrl, responseError = null } = {}) {
-  const calls = { launches: 0, closes: 0, screenshots: 0, submits: 0, earlyResponseReads: 0, fills: [] }
+  const calls = { launches: 0, closes: 0, screenshots: 0, submits: 0, exchanges: [], fills: [] }
   const launchBrowser = async () => {
     calls.launches += 1
     const context = new EventEmitter()
     let url = 'https://login.tianehui.cn/login?return=example'
-    let resolveResponse
-    let clickReturned = false
+    let routeHandler
+    context.route = async (pattern, handler) => {
+      assert.equal(pattern, nativeLoginUrl)
+      routeHandler = handler
+    }
+    context.unroute = async (pattern, handler) => {
+      assert.equal(pattern, nativeLoginUrl)
+      assert.equal(handler, routeHandler)
+      routeHandler = null
+    }
+    const response = {
+      status: () => 200,
+      headers: () => ({ 'content-type': 'application/json;charset=utf-8' }),
+      ok: () => true,
+      body: async () => {
+        calls.exchanges.push('read')
+        if (responseError) throw responseError
+        return Buffer.from(JSON.stringify(result))
+      },
+      dispose: async () => { calls.exchanges.push('dispose') },
+    }
     const page = {
       url: () => url,
       goto: async target => assert.equal(target, portalUrl),
-      waitForResponse: (matches) => new Promise(resolve => {
-        resolveResponse = () => {
-          const response = { url: () => nativeLoginUrl, request: () => ({ method: () => 'POST' }),
-            status: () => 200, ok: () => true, json: async () => {
-              if (!clickReturned) calls.earlyResponseReads += 1
-              if (responseError) throw responseError
-              return result
-            } }
-          assert.equal(matches(response), true)
-          resolve(response)
-        }
-      }),
       locator: (selector) => ({
         waitFor: async () => {
           if (selector === '#isShow') throw new Error('No hotel chooser in sample')
@@ -52,14 +59,25 @@ function browserFixture({ result = ssoResult, requestHotel = store.hotelCode, re
         click: async () => {
           assert.equal(selector, 'input#submit[type="button"]')
           calls.submits += 1
-          resolveResponse()
-          url = selectedSite
-          context.emit('request', {
-            url: () => 'https://g.tianehui.cn/r-jte/pms-biz/business-data/real-time-data',
-            headers: () => ({ hotelcode: requestHotel, ticket: requestTicket }),
+          await routeHandler({
+            request: () => ({ method: () => 'POST' }),
+            fetch: async options => {
+              assert.deepEqual(options, { maxRedirects: 0, maxRetries: 0, timeout: 15_000 })
+              calls.exchanges.push('fetch')
+              return response
+            },
+            fulfill: async options => {
+              assert.deepEqual(options, { response })
+              assert.deepEqual(calls.exchanges, ['fetch', 'read'])
+              calls.exchanges.push('fulfill')
+              url = selectedSite
+              context.emit('request', {
+                url: () => 'https://g.tianehui.cn/r-jte/pms-biz/business-data/real-time-data',
+                headers: () => ({ hotelcode: requestHotel, ticket: requestTicket }),
+              })
+            },
+            abort: async () => { calls.exchanges.push('abort') },
           })
-          await new Promise(resolve => setImmediate(resolve))
-          clickReturned = true
         },
       }),
     }
@@ -95,7 +113,7 @@ test('captures only the native CAPTCHA and consumes one session after scope-veri
   assert.equal(completed.state, 'AUTHENTICATED')
   assert.equal(completed.captchaImage, null)
   assert.equal(calls.submits, 1)
-  assert.equal(calls.earlyResponseReads, 1)
+  assert.deepEqual(calls.exchanges, ['fetch', 'read', 'fulfill', 'dispose'])
   assert.equal(calls.closes, 1)
   assert.deepEqual(calls.fills.map(({ value }) => value), [credentials.username, credentials.password, 'A1b2'])
   assert.doesNotMatch(JSON.stringify([challenge, completed]), /example-(?:user|password|vendor-session)/u)
@@ -171,7 +189,8 @@ test('records only fixed failure metadata when the native JSON body cannot be re
   assert.equal(calls.submits, 1)
   assert.deepEqual(logged, [{ event: 'GOLDEN_SWAN_NATIVE_LOGIN_FAILURE', stage: 'READ_LOGIN_RESPONSE',
     errorType: 'SyntaxError', code: 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID',
-    response: { status: 200, vendorCode: null, dataType: 'undefined', dataFields: [] } }])
+    response: { status: 200, contentType: 'application/json', rootType: 'undefined',
+      vendorCode: null, dataType: 'undefined', dataFields: [] } }])
   assert.doesNotMatch(JSON.stringify(logged), /example-private-original-response|example-password|A1b2/u)
 })
 

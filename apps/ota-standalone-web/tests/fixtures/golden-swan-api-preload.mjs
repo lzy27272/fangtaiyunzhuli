@@ -15,22 +15,27 @@ globalThis.fetch = async (input, options) => {
     throw new Error('GOLDEN_SWAN_TEST_NETWORK_BLOCKED')
   }
   const reply = data => Response.json({ code: 0, data })
+  if (url.pathname.endsWith('/nightauditor/business-day')) return reply('2026-12-01')
   if (url.pathname.endsWith('/real-time-data')) return reply({
     hotelCode: 'example-hotel', groupCode: 'example-group',
     summaryRow: { allRoomCount: 10, allCanResvNum: 6, allSoldRoomCount: 4 },
-    roomTypeBusinessAllMap: { expectrtroomFeeReceive: 420, expectavgRoomFee: 105, expectRevPAR: 42, expectocc: 40 },
+    roomTypeBusinessAllMap: { expectrtroomFeeReceive: 42000, expectavgRoomFee: 10500, expectRevPAR: 4200, expectocc: 4000 },
   })
   if (url.pathname.endsWith('/data-report')) return reply({
     todayBaseData: { todayCanResvNum: 6, soldRoomCount: 4 },
     expectData: { expectRevenueFee: 455, expectavgRoomFee: 105, expectRevPAR: 42, expectOcc: 40 },
   })
   if (url.pathname.endsWith('/roomstate-calendar')) {
+    if (url.searchParams.get('startDate') !== '2026-12-01' || url.searchParams.get('endDate') !== '2026-12-15') {
+      throw new Error('GOLDEN_SWAN_TEST_INVALID_NATIVE_CALENDAR_RANGE')
+    }
     const start = Date.parse(`${url.searchParams.get('startDate')}T00:00:00Z`)
     const dates = Array.from({ length: 15 }, (_, index) => new Date(start + 86_400_000 * index).toISOString().slice(0, 10))
     if (url.searchParams.get('isRoomTypeCount') === '0') return reply({
-      list: dates.map(date => ({ date, canBookNum: 6, canResvRate: 40 })),
+      list: dates.map(date => ({ date, canBookNum: 6, canResvRate: 4000 })),
     })
-    const total = { roomNums: 10, date: dates, canBookNum: dates.map(() => 6), canResvRate: dates.map(() => 40) }
+    const total = { roomNums: 10, date: dates, canBookNum: dates.map(() => 6), canResvRate: dates.map(() => 4000),
+      expectrtroomFeeReceive: dates.map(() => 42000), expectavgRoomFee: dates.map(() => 10500), expectRevPAR: dates.map(() => 4200) }
     return reply({ list: [{ ...total, roomTypeCode: 'example-room', roomTypeName: '示例房型' }, { ...total, roomTypeCode: '0' }] })
   }
   throw new Error('GOLDEN_SWAN_TEST_UNEXPECTED_GATEWAY_ROUTE')

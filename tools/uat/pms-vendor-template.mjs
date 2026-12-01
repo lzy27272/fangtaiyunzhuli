@@ -148,7 +148,8 @@ const successfulSource = (snapshot, source, prefix) => snapshot.sources?.some(re
 const successfulSnapshot = snapshot => (snapshot?.completeness === 'COMPLETE'
   && snapshot.businessDateBasis === 'PMS_CONFIRMED'
   || snapshot?.completeness === 'PARTIAL' && snapshot.sourceSystem === 'OTHER'
-  && snapshot.vendorKey === GOLDEN_SWAN_VENDOR_KEY && snapshot.businessDateBasis === 'CALENDAR_FALLBACK')
+  && snapshot.vendorKey === GOLDEN_SWAN_VENDOR_KEY
+  && ['CALENDAR_FALLBACK', 'PMS_CONFIRMED'].includes(snapshot.businessDateBasis))
   && typeof snapshot.collectionRunId === 'string' && Boolean(snapshot.collectionRunId)
   && Number.isFinite(Date.parse(snapshot.observedAt))
 

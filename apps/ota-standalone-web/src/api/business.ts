@@ -798,6 +798,7 @@ export interface BusinessDayControlView {
     | 'PMS_NIGHT_AUDIT_API'
     | 'LUOPAN_CLOUD'
     | 'YILIAN_RATE_CALENDAR'
+    | 'GOLDEN_SWAN_NATIVE_API'
     | 'MANUAL_SEED'
     | null
   businessDateStartedAt?: string | null

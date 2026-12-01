@@ -185,3 +185,29 @@ test('016 shadow data verifies only corresponding predeclared official endpoints
   assert.deepEqual(template.sources.map(item => item.endpointUrl), ['https://bapi.zktsoft.com/pms-report-gateway/dailyLive/kpiDetail'])
   assert.equal(catalog({ hotel: { ...hotel, pmsSystemName: '金天鹅' }, sourceDonor, zhuzheShadowFor: () => shadow }), null)
 })
+
+test('reuses only verified Golden Swan report definitions despite incomplete order coverage', () => {
+  const goldenHotel = { ...donor, pmsSystemCode: 'OTHER', pmsSystemName: '金天鹅' }
+  const goldenSource = {
+    ...orderSource, reportType: 'PHYSICAL_INVENTORY',
+    endpointUrl: 'https://g.tianehui.cn/r-jte/pms-biz/forward/roomstate-calendar?hotelCode=example-hotel&groupCode=example-group&startDate=2026-12-01&endDate=2026-12-15&isRoomTypeCount=1',
+    requestPayloadJson: '',
+  }
+  const goldenSnapshot = {
+    ...snapshot(goldenHotel, [result(goldenSource, 'GOLDEN_SWAN_CALENDAR')]),
+    vendorKey: 'OTHER:金天鹅', completeness: 'PARTIAL',
+  }
+  for (const basis of ['PMS_CONFIRMED', 'CALENDAR_FALLBACK']) {
+    const proof = pmsReportSourceProof([goldenSource], { ...goldenSnapshot, businessDateBasis: basis })
+    assert.ok(proof)
+    const template = catalog({ hotel: { ...goldenHotel, hotelId: 'hotel-017' }, sourceDonor: goldenHotel,
+      source: goldenSource, sourceProofsFor: () => [proof] })
+    assert.equal(template.sources[0].endpointUrl,
+      'https://g.tianehui.cn/r-jte/pms-biz/forward/roomstate-calendar?isRoomTypeCount=1')
+    assert.equal(template.sources[0].requiresStoreBinding, true)
+    assert.doesNotMatch(JSON.stringify(template), /example-hotel|example-group/u)
+  }
+  assert.equal(pmsReportSourceProof([goldenSource], { ...goldenSnapshot, businessDateBasis: 'SIMULATION' }), null)
+  assert.equal(pmsReportSourceProof([goldenSource], { ...goldenSnapshot,
+    sources: [result(goldenSource, 'GOLDEN_SWAN_CALENDAR', 'UNAVAILABLE')] }), null)
+})

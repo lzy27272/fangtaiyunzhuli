@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  collectGoldenSwanReports, GOLDEN_SWAN_REPORT_ORIGIN, GOLDEN_SWAN_REPORT_PATHS, GOLDEN_SWAN_VENDOR_KEY,
+  collectGoldenSwanReports, GOLDEN_SWAN_BUSINESS_DAY_PATH, GOLDEN_SWAN_REPORT_ORIGIN, GOLDEN_SWAN_REPORT_PATHS, GOLDEN_SWAN_VENDOR_KEY,
   goldenSwanStoreFor, isGoldenSwanHotel, normalizeGoldenSwanTicket,
 } from '../../../tools/uat/golden-swan-collector.mjs'
 import {
@@ -29,10 +29,10 @@ const dates = Array.from({ length: 15 }, (_, index) => `2027-01-${String(index +
 const repeat = value => dates.map(() => value)
 const groupedRow = (roomTypeCode, roomTypeName, roomNums, left) => ({
   roomTypeCode, roomTypeName, roomNums, date: dates, canBookNum: repeat(left),
-  canResvRate: repeat(20), expectrtroomFeeReceive: repeat(180), expectavgRoomFee: repeat(90), expectRevPAR: repeat(18),
+  canResvRate: repeat(2000), expectrtroomFeeReceive: repeat(18000), expectavgRoomFee: repeat(9000), expectRevPAR: repeat(1800),
 })
 const grouped = { list: [groupedRow('ROOM_A', '大床房', 6, 4), groupedRow('ROOM_B', '双床房', 4, 2), groupedRow('0', '合计', 10, 6)] }
-const flat = { list: dates.map(date => ({ date, canBookNum: 6, canResvRate: 20 })) }
+const flat = { list: dates.map(date => ({ date, canBookNum: 6, canResvRate: 2000 })) }
 const dataReport = {
   todayBaseData: { todayCanResvNum: 5, soldRoomCount: 3 },
   expectData: { expectRevenueFee: 9999, expectavgRoomFee: 80, expectRevPAR: 16, expectOcc: 20 },
@@ -40,12 +40,13 @@ const dataReport = {
 const realtime = {
   summaryRow: { allRoomCount: 10, allAvailableRoomCount: 9, allCanResvNum: 0, allSoldRoomCount: 9 },
   roomTypeBusinessAllMap: {
-    expectrtroomFeeReceive: 0, expectavgRoomFee: '112.5', expectRevPAR: 1.8, expectocc: '1.2',
+    expectrtroomFeeReceive: 0, expectavgRoomFee: '11250', expectRevPAR: 180, expectocc: '120',
     rtroomFeeReceive: 1234, avgRoomFee: 9876,
   },
 }
 const response = data => Response.json({ code: 0, data })
 const fixtureFetch = (url) => {
+  if (url.pathname === GOLDEN_SWAN_BUSINESS_DAY_PATH) return response(today)
   if (url.pathname === GOLDEN_SWAN_REPORT_PATHS.calendar) {
     return response(url.searchParams.get('isRoomTypeCount') === '1' ? grouped : flat)
   }
@@ -93,19 +94,26 @@ test('uses native ticket/header and refreshes the complete calendar range in Sha
     }
     return fixtureFetch(url)
   } })
-  assert.equal(requests.length, 4)
+  assert.equal(requests.length, 6)
+  assert.equal(requests[0].pathname, GOLDEN_SWAN_BUSINESS_DAY_PATH)
+  assert.equal(requests.at(-1).pathname, GOLDEN_SWAN_BUSINESS_DAY_PATH)
   assert.equal(result.run.status, 'PARTIAL')
   assert.equal(result.run.sourceCount, 4)
   assert.equal(result.run.successfulSourceCount, 4)
   assert.equal(result.run.outboundDeliveryAttempted, false)
   assert.equal(result.snapshot.observedAt, '2027-01-01T01:20:00+08:00')
-  assert.equal(result.snapshot.businessDateBasis, 'CALENDAR_FALLBACK')
+  assert.equal(result.snapshot.businessDateBasis, 'PMS_CONFIRMED')
+  assert.equal(result.snapshot.businessDateSource, 'GOLDEN_SWAN_NATIVE_API')
   assert.equal(result.snapshot.vendorKey, GOLDEN_SWAN_VENDOR_KEY)
   assert.deepEqual(result.snapshot.overview, {
     roomCount: 10, roomNights: null, soldRooms: 9, availableRooms: 0,
     roomFee: 0, adr: 112.5, revPar: 1.8, occupancyRate: 0.012,
   })
   assert.equal(result.snapshot.futureDaily.length, 14)
+  assert.equal(result.snapshot.futureDaily[0].roomFee, 180)
+  assert.equal(result.snapshot.futureDaily[0].adr, 90)
+  assert.equal(result.snapshot.futureDaily[0].revPar, 18)
+  assert.equal(result.snapshot.futureDaily[0].occupancyRate, 0.2)
   assert.equal(result.snapshot.physicalInventory.length, 2)
   assert.equal(result.snapshot.dailyOrderSummary, null)
   assert.equal(result.snapshot.hourlyDelta.totals, null)
@@ -113,6 +121,55 @@ test('uses native ticket/header and refreshes the complete calendar range in Sha
   assert.equal(result.monitor.metrics.totalRevenue.value, 0)
   assert.equal(result.monitor.metrics.soldRooms.state, 'UNAVAILABLE')
   assert.doesNotMatch(JSON.stringify(result), /TEST_NATIVE_TICKET_ONLY|VENDOR_(HOTEL|GROUP)_TEST|ROOM_[AB]/u)
+})
+
+test('normalizes the realtime financial units independently from the report-summary units', async () => {
+  const nativeRealtime = {
+    summaryRow: { allRoomCount: 51, allCanResvNum: 20, allSoldRoomCount: 31 },
+    roomTypeBusinessAllMap: { expectrtroomFeeReceive: 368891, expectavgRoomFee: 11900, expectRevPAR: 7233, expectocc: 6078 },
+  }
+  const nativeReport = {
+    todayBaseData: { todayCanResvNum: 20, soldRoomCount: 31 },
+    expectData: { expectRevenueFee: 3703.91, expectavgRoomFee: 119, expectRevPAR: 72.33, expectOcc: 60.78 },
+  }
+  const result = await collect({ fetchImpl: url => {
+    if (url.pathname === GOLDEN_SWAN_REPORT_PATHS.realtime) return response(nativeRealtime)
+    if (url.pathname === GOLDEN_SWAN_REPORT_PATHS.dataReport) return response(nativeReport)
+    return fixtureFetch(url)
+  } })
+  assert.deepEqual(result.snapshot.overview, {
+    roomFee: 3688.91, adr: 119, revPar: 72.33, occupancyRate: 0.6078,
+    roomCount: 51, availableRooms: 20, soldRooms: 31, roomNights: null,
+  })
+  assert.equal(result.monitor.metrics.sellProgress.value, 60.78)
+})
+
+test('anchors the report window to the prior PMS business date past calendar midnight', async () => {
+  const nativeDay = '2026-12-31'
+  const nativeDates = [nativeDay, ...dates.slice(0, -1)]
+  const result = await collect({ fetchImpl: url => {
+    if (url.pathname === GOLDEN_SWAN_BUSINESS_DAY_PATH) return response(nativeDay)
+    if (url.pathname !== GOLDEN_SWAN_REPORT_PATHS.calendar) return fixtureFetch(url)
+    assert.equal(url.searchParams.get('startDate'), nativeDay)
+    assert.equal(url.searchParams.get('endDate'), '2027-01-14')
+    return response(url.searchParams.get('isRoomTypeCount') === '1'
+      ? { list: grouped.list.map(row => ({ ...row, date: nativeDates })) }
+      : { list: flat.list.map((row, index) => ({ ...row, date: nativeDates[index] })) })
+  } })
+  assert.equal(result.snapshot.businessDate, nativeDay)
+  assert.equal(result.snapshot.businessDateBasis, 'PMS_CONFIRMED')
+  assert.equal(result.snapshot.futureDaily[0].stayDate, today)
+  assert.equal(result.snapshot.futureDaily.at(-1).stayDate, '2027-01-14')
+  assert.equal(result.run.status, 'PARTIAL')
+})
+
+test('rejects mismatched or unverifiable business dates around a collection', async () => {
+  let probes = 0
+  await assert.rejects(collect({ fetchImpl: url => url.pathname === GOLDEN_SWAN_BUSINESS_DAY_PATH
+    ? response(probes++ === 0 ? today : '2027-01-02') : fixtureFetch(url) }), /GOLDEN_SWAN_BUSINESS_DATE_CHANGED/)
+  probes = 0
+  await assert.rejects(collect({ fetchImpl: url => url.pathname === GOLDEN_SWAN_BUSINESS_DAY_PATH
+    ? response(probes++ === 0 ? today : { businessDate: today }) : fixtureFetch(url) }), /GOLDEN_SWAN_BUSINESS_DATE_UNAVAILABLE/)
 })
 
 test('keeps report availability separate and never maps expected total revenue into room fees', async () => {
@@ -127,6 +184,18 @@ test('keeps report availability separate and never maps expected total revenue i
   assert.equal(result.monitor.metrics.totalRevenue.state, 'UNAVAILABLE')
   assert.equal(result.snapshot.sources.filter(source => source.completeness === 'UNAVAILABLE').length, 3)
   assert.doesNotMatch(JSON.stringify(result), /9999/u)
+  assert.equal(result.snapshot.businessDateBasis, 'CALENDAR_FALLBACK')
+})
+
+test('keeps unconfirmed report families separate in calendar fallback', async () => {
+  const result = await collect({ fetchImpl: url => url.pathname === GOLDEN_SWAN_BUSINESS_DAY_PATH
+    ? response({ businessDate: today }) : url.pathname === GOLDEN_SWAN_REPORT_PATHS.realtime
+      ? response({ summaryRow: realtime.summaryRow }) : fixtureFetch(url) })
+  assert.equal(result.snapshot.businessDateBasis, 'CALENDAR_FALLBACK')
+  assert.equal(result.snapshot.businessDateSource, null)
+  assert.equal(result.snapshot.overview.availableRooms, 0)
+  assert.equal(result.snapshot.overview.roomFee, null)
+  assert.equal(result.snapshot.overview.adr, null)
 })
 
 test('requires parallel dated columns to have actual arrays of the same size', async () => {
@@ -148,7 +217,8 @@ test('fails closed on an expired session or a different native store', async () 
 })
 
 test('reuses only individually verified reports and preserves both calendar selectors', async () => {
-  const { snapshot } = await collect()
+  const { snapshot } = await collect({ fetchImpl: url => url.pathname === GOLDEN_SWAN_BUSINESS_DAY_PATH
+    ? response(null) : fixtureFetch(url) })
   const pmsReportProof = pmsReportSourceProof(sources, snapshot)
   const target = { ...hotel, hotelCode: '018', hotelId: 'test-local-018' }
   const argumentsFor = (reportSources = sources, proof = pmsReportProof) => ({

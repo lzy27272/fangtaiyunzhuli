@@ -3,6 +3,7 @@ import { monitorFromSnapshot } from './live-report-collector.mjs'
 
 export const GOLDEN_SWAN_VENDOR_KEY = 'OTHER:金天鹅'
 export const GOLDEN_SWAN_REPORT_ORIGIN = 'https://g.tianehui.cn'
+export const GOLDEN_SWAN_BUSINESS_DAY_PATH = '/r-jte/pms-biz/nightauditor/business-day'
 export const GOLDEN_SWAN_REPORT_PATHS = Object.freeze({
   calendar: '/r-jte/pms-biz/forward/roomstate-calendar',
   dataReport: '/r-jte/pms-biz/data-report/data-report',
@@ -98,6 +99,15 @@ const rate = value => {
   const pct = number(value, { maximum: 200 })
   return pct === null ? null : pct / 100
 }
+// 金天鹅的实时经营表和远期房态用 moneyDecimal 将原值除以 100。
+const minorMoney = value => {
+  const minor = number(value, { maximum: 100_000_000_000, integer: true })
+  return minor === null ? null : minor / 100
+}
+const basisPointRate = value => {
+  const points = number(value, { maximum: 20_000, integer: true })
+  return points === null ? null : points / 10_000
+}
 const coverage = object => {
   const values = Object.values(object)
   if (values.every(value => value === null)) fail('REPORT_DATA_INVALID')
@@ -114,10 +124,10 @@ const realTime = data => {
     roomCount,
     soldRooms: roomCount !== null && sold > roomCount ? null : sold,
     availableRooms: roomCount !== null && available > roomCount ? null : available,
-    roomFee: number(financials?.expectrtroomFeeReceive),
-    adr: number(financials?.expectavgRoomFee),
-    revPar: number(financials?.expectRevPAR),
-    occupancyRate: rate(financials?.expectocc),
+    roomFee: minorMoney(financials?.expectrtroomFeeReceive),
+    adr: minorMoney(financials?.expectavgRoomFee),
+    revPar: minorMoney(financials?.expectRevPAR),
+    occupancyRate: basisPointRate(financials?.expectocc),
   }
   return { values, completeness: coverage(values) }
 }
@@ -156,8 +166,8 @@ const calendarRows = (list, grouped, today) => {
     const stayDate = day(row?.date)
     if (!stayDate || daily.has(stayDate) || stayDate < today || stayDate > plusDays(today, forecastDays - 1)) fail('REPORT_DATA_INVALID')
     const values = {
-      availableRooms: remaining(row.canBookNum), occupancyRate: rate(row.canResvRate),
-      roomFee: number(row.expectrtroomFeeReceive), adr: number(row.expectavgRoomFee), revPar: number(row.expectRevPAR),
+      availableRooms: remaining(row.canBookNum), occupancyRate: basisPointRate(row.canResvRate),
+      roomFee: minorMoney(row.expectrtroomFeeReceive), adr: minorMoney(row.expectavgRoomFee), revPar: minorMoney(row.expectRevPAR),
     }
     coverage(values)
     daily.set(stayDate, { ...values, roomCount: count(total?.roomNums) || null, stayDate })
@@ -230,7 +240,7 @@ const boundedBody = async response => {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { fail('REPORT_DATA_INVALID') }
 }
 
-const readReport = async ({ url, store, ticket, fetchImpl }) => {
+const readNative = async ({ url, store, ticket, fetchImpl, scalar = false }) => {
   const signal = AbortSignal.timeout(15_000)
   try {
     const response = await fetchImpl(url, {
@@ -241,8 +251,10 @@ const readReport = async ({ url, store, ticket, fetchImpl }) => {
     if (!response.ok) fail('REPORT_HTTP_ERROR')
     const root = await boundedBody(response)
     if (['-800', '-801'].includes(String(root?.code))) fail('SESSION_EXPIRED')
-    if (![0, '0'].includes(root?.code) || !plain(root?.data)) fail('REPORT_DATA_INVALID')
-    for (const value of [root, root.data]) {
+    if (![0, '0'].includes(root?.code) || !(scalar ? typeof root?.data === 'string' : plain(root?.data))) {
+      fail('REPORT_DATA_INVALID')
+    }
+    for (const value of scalar ? [root] : [root, root.data]) {
       if ((value.hotelCode != null && String(value.hotelCode) !== store.hotelCode)
         || (value.groupCode != null && String(value.groupCode) !== store.groupCode)) fail('STORE_SCOPE_INVALID')
     }
@@ -254,6 +266,18 @@ const readReport = async ({ url, store, ticket, fetchImpl }) => {
   }
 }
 
+const readBusinessDate = async ({ store, ticket, fetchImpl }) => {
+  const url = new URL(GOLDEN_SWAN_BUSINESS_DAY_PATH, GOLDEN_SWAN_REPORT_ORIGIN)
+  url.searchParams.set('hotelCode', store.hotelCode)
+  url.searchParams.set('groupCode', store.groupCode)
+  try {
+    return day(await readNative({ url, store, ticket, fetchImpl, scalar: true }))
+  } catch (error) {
+    if (error.message === 'GOLDEN_SWAN_STORE_SCOPE_INVALID' || error.message === 'GOLDEN_SWAN_SESSION_EXPIRED') throw error
+    return null
+  }
+}
+
 export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, now = new Date(), fetchImpl = fetch }) => {
   if (!isGoldenSwanHotel(hotel) || !hotel.tenantId || !hotel.hotelId
     || !storeCode.test(store?.hotelCode ?? '') || !storeCode.test(store?.groupCode ?? '')) fail('STORE_SCOPE_INVALID')
@@ -261,11 +285,13 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
   const contracts = reportContracts(sources)
   if (contracts.some(item => item.hotelCode && (item.hotelCode !== store.hotelCode
     || item.groupCode !== store.groupCode))) fail('STORE_SCOPE_INVALID')
-  const businessDate = dateInShanghai.format(now)
+  const nativeContext = { store, ticket: nativeTicket, fetchImpl }
+  const dateBefore = await readBusinessDate(nativeContext)
+  const businessDate = dateBefore ?? dateInShanghai.format(now)
   const requests = new Map()
   const reports = await Promise.all(contracts.map(async contract => {
     const url = requestUrl(contract, store, businessDate)
-    if (!requests.has(url.href)) requests.set(url.href, readReport({ url, store, ticket: nativeTicket, fetchImpl }))
+    if (!requests.has(url.href)) requests.set(url.href, readNative({ url, ...nativeContext }))
     try {
       const data = await requests.get(url.href)
       const parsed = contract.kind === 'calendar' ? calendar(data, contract, businessDate, hotel)
@@ -283,14 +309,20 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
     if (reports.some(report => report.errorCode === 'GOLDEN_SWAN_SESSION_EXPIRED')) fail('SESSION_EXPIRED')
     fail('REPORTS_UNAVAILABLE')
   }
+  const dateAfter = await readBusinessDate(nativeContext)
+  if (dateBefore && dateAfter && dateBefore !== dateAfter) fail('BUSINESS_DATE_CHANGED')
+  if (Boolean(dateBefore) !== Boolean(dateAfter)) fail('BUSINESS_DATE_UNAVAILABLE')
+  const businessDateSource = dateBefore ? 'GOLDEN_SWAN_NATIVE_API' : null
   const realtime = usable.find(report => report.kind === 'realtime')
   const report = usable.find(item => item.kind === 'dataReport')
   const groupedCalendar = usable.find(item => item.kind === 'calendar' && item.isRoomTypeCount === '1')
   const forecast = groupedCalendar ?? usable.find(item => item.kind === 'calendar')
+  const overviewSources = dateBefore ? [realtime, report, forecast] : [realtime ?? report ?? forecast]
   const overview = {
     ...Object.fromEntries(
-      ['roomFee', 'adr', 'revPar', 'soldRooms', 'availableRooms', 'roomCount', 'occupancyRate'].map(key => [key,
-        realtime?.values[key] ?? report?.values[key] ?? forecast?.values[key] ?? null]),
+      ['roomFee', 'adr', 'revPar', 'soldRooms', 'availableRooms', 'roomCount', 'occupancyRate'].map(key => [
+        key, overviewSources.find(source => source?.values[key] != null)?.values[key] ?? null,
+      ]),
     ),
     roomNights: null,
   }
@@ -299,7 +331,7 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
   const snapshot = {
     schemaVersion: 1, sourceSystem: 'OTHER', vendorKey: GOLDEN_SWAN_VENDOR_KEY,
     tenantId: hotel.tenantId, hotelId: hotel.hotelId, collectionRunId, businessDate,
-    businessDateBasis: 'CALENDAR_FALLBACK', businessDateSource: null, observedAt,
+    businessDateBasis: dateBefore ? 'PMS_CONFIRMED' : 'CALENDAR_FALLBACK', businessDateSource, observedAt,
     completeness: 'PARTIAL', overview,
     sources: reports.map(({ source, kind, completeness, errorCode }) => ({
       sourceId: source.sourceId, sourceCode: `GOLDEN_SWAN_${kind.toUpperCase()}_${source.sourceId.slice(0, 8)}`,
@@ -316,7 +348,7 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
   return {
     run: {
       runId: collectionRunId, status: 'PARTIAL', requestedAt: observedAt, completedAt: observedAt,
-      businessDate, sourceCount: reports.length,
+      businessDate, businessDateSource, sourceCount: reports.length,
       successfulSourceCount: reports.filter(item => item.completeness === 'COMPLETE').length,
       outboundDeliveryAttempted: false,
     },
