@@ -13,12 +13,15 @@ import {
   type ReportSourceView,
 } from '../api/business'
 import { businessCodeLabel, businessErrorMessage } from '../ui/businessDisplay'
+import { hasGoldenSwanSnapshot, isGoldenSwanVendor } from '../domain/goldenSwan'
 
 interface Props {
   context: HotelContext
   onOpenOtaConfiguration: () => void
   onOpenPmsConfiguration: () => void
   pmsSystemCode: PmsSystemCode
+  pmsSystemName?: string
+  pmsAdapterReady?: boolean
   pmsLoginConfigured: boolean
   refreshVersion: number
   reportSources: ReportSourceView[]
@@ -66,6 +69,8 @@ export function DataAccessOverviewPanel({
   onOpenOtaConfiguration,
   onOpenPmsConfiguration,
   pmsSystemCode,
+  pmsSystemName = '',
+  pmsAdapterReady = false,
   pmsLoginConfigured,
   refreshVersion,
   reportSources,
@@ -137,6 +142,8 @@ export function DataAccessOverviewPanel({
   const isLuopan = pmsSystemCode === 'LUOPAN_CLOUD'
   const isYilian = pmsSystemCode === 'YILIAN_CLOUD'
   const isOtherPms = pmsSystemCode === 'OTHER'
+  const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
+  const nativeSnapshot = hasGoldenSwanSnapshot({ ...context, pmsSystemCode, pmsSystemName }, monitor ?? null)
   const isBieyanghong = pmsSystemCode === 'MEITUAN_BIEYANGHONG'
   const serverCookieReady =
     reportStatus.enabledCount > 0
@@ -173,20 +180,28 @@ export function DataAccessOverviewPanel({
               : '尚未启用'}
           </strong>
           <small>
-            {isYilian ? '接口授权' : '登录凭据'} {reportStatus.cookieCount}/{reportStatus.enabledCount}
+            {goldenSwan && pmsAdapterReady
+              ? `本店登录${pmsLoginConfigured ? '已配置' : '待配置'}`
+              : <>{isYilian ? '接口授权' : '登录凭据'} {reportStatus.cookieCount}/{reportStatus.enabledCount}</>}
             {' · '}
             格式有效 {reportStatus.validCount}/{reportStatus.enabledCount}
             {' · '}
-            {isYilian
+            {goldenSwan && pmsAdapterReady
+              ? '厂家验证码按本店验证'
+              : isYilian
               ? `自动重登账号密码${pmsLoginConfigured ? '已配置' : '未配置'}`
               : `PMS登录${pmsLoginConfigured ? '已配置' : '未配置'}`}
           </small>
         </article>
 
         <article className={luopan?.lastErrorCode ? 'status-warning' : ''}>
-          <span>{isOtherPms ? '其他 PMS 厂家接入' : isLuopan ? '罗盘酒店系统采集' : isYilian ? '驿联云酒店系统采集' : '美团别样红采集'}</span>
+          <span>{goldenSwan ? '金天鹅酒店系统采集' : isOtherPms ? '其他 PMS 厂家接入' : isLuopan ? '罗盘酒店系统采集' : isYilian ? '驿联云酒店系统采集' : '美团别样红采集'}</span>
           <strong>
-            {isOtherPms
+            {goldenSwan && nativeSnapshot
+              ? `本店采集${completenessText(monitor?.completeness)}`
+              : goldenSwan && pmsAdapterReady
+                ? '等待本店登录与采集验证'
+              : isOtherPms
               ? '厂家已登记，等待适配'
               : isLuopan
               ? luopan?.enabled
@@ -207,7 +222,9 @@ export function DataAccessOverviewPanel({
                   : '登录尚未配置'}
           </strong>
           <small>
-            {isOtherPms
+            {goldenSwan && pmsAdapterReady
+              ? '完成本店验证码登录后读取报表，采集结果在门店概览展示'
+              : isOtherPms
               ? '完成接口适配和单店数据校验前，采集与播报保持关闭'
               : isLuopan
               ? <>最近采集 {businessCodeLabel(luopan?.lastCollectionStatus, '尚未采集')} · 营业日 {luopan?.lastBusinessDate ?? '—'}{luopan?.lastErrorCode ? ' · 需要检查' : ''}</>

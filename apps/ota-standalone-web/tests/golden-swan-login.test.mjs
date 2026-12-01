@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
+import test from 'node:test'
+import { createGoldenSwanLoginManager } from '../../../tools/uat/golden-swan-login.mjs'
+
+const hotel = { tenantId: 'tenant-example', hotelId: 'hotel-example', pmsSystemCode: 'OTHER', pmsSystemName: '金天鹅' }
+const store = { hotelCode: 'vendor-hotel-example', groupCode: 'vendor-group-example' }
+const credentials = { username: 'example-user', password: 'example-password' }
+const configSignature = 'example-config-version'
+const portalUrl = 'https://pms.tianehui.cn/pms/'
+const ticket = ['example', 'vendor', 'session'].join('-')
+const nativeLoginUrl = 'https://login.tianehui.cn/pms-login'
+const imageFixture = Buffer.from([137, 80, 78, 71])
+const ssoResult = { code: 0, data: { ticket, groupCode: store.groupCode, hotels: [{ hotelcode: store.hotelCode }] } }
+
+function browserFixture({ result = ssoResult, requestHotel = store.hotelCode, requestTicket = ticket,
+  imageUrl = 'https://g.tianehui.cn/r-jte/verifycode/pic', selectedSite = portalUrl } = {}) {
+  const calls = { launches: 0, closes: 0, screenshots: 0, submits: 0, fills: [] }
+  const launchBrowser = async () => {
+    calls.launches += 1
+    const context = new EventEmitter()
+    let url = 'https://login.tianehui.cn/login?return=example'
+    let resolveResponse
+    const page = {
+      url: () => url,
+      goto: async target => assert.equal(target, portalUrl),
+      waitForResponse: (matches) => new Promise(resolve => {
+        resolveResponse = () => {
+          const response = { url: () => nativeLoginUrl, request: () => ({ method: () => 'POST' }), ok: () => true, json: async () => result }
+          assert.equal(matches(response), true)
+          resolve(response)
+        }
+      }),
+      locator: (selector) => ({
+        waitFor: async () => {
+          if (selector === '#isShow') throw new Error('No hotel chooser in sample')
+        },
+        evaluate: async fn => fn(selector === 'form#loginForm'
+          ? { action: nativeLoginUrl } : { src: imageUrl, decode: async () => {} }),
+        screenshot: async () => {
+          assert.equal(selector, 'img#imageValidate')
+          calls.screenshots += 1
+          return imageFixture
+        },
+        fill: async value => { calls.fills.push({ selector, value }) },
+        click: async () => {
+          assert.equal(selector, 'input#submit[type="button"]')
+          calls.submits += 1
+          resolveResponse()
+          url = selectedSite
+          context.emit('request', {
+            url: () => 'https://g.tianehui.cn/r-jte/pms-biz/business-data/real-time-data',
+            headers: () => ({ hotelcode: requestHotel, ticket: requestTicket }),
+          })
+        },
+      }),
+    }
+    context.newPage = async () => page
+    context.waitForEvent = async () => { throw new Error('No more native requests') }
+    return { newContext: async () => context, close: async () => { calls.closes += 1 } }
+  }
+  return { launchBrowser, calls }
+}
+
+const prepare = manager => manager.prepare({ hotel, credentials, portalUrl, store, configSignature })
+const challengeInput = challenge => ({ hotel, challengeId: challenge.challengeId, configSignature })
+
+test('captures only the native CAPTCHA and consumes one session after scope-verified vendor traffic', async () => {
+  const { launchBrowser, calls } = browserFixture()
+  const manager = createGoldenSwanLoginManager({ launchBrowser, now: () => 1_800_000_000_000 })
+  const challenge = await prepare(manager)
+  assert.equal(challenge.state, 'WAITING_FOR_CAPTCHA')
+  assert.equal(challenge.captchaImage, `data:image/png;base64,${imageFixture.toString('base64')}`)
+  assert.equal(Date.parse(challenge.expiresAt), 1_800_000_600_000)
+  assert.equal(calls.submits, 0)
+  assert.equal(calls.fills.length, 0)
+  assert.deepEqual(await prepare(manager), challenge)
+  assert.equal(calls.launches, 1)
+  assert.equal(manager.status({ hotel: { ...hotel, hotelId: 'different-store' }, challengeId: challenge.challengeId }), null)
+
+  const input = challengeInput(challenge)
+  await assert.rejects(manager.submit({ ...input, configSignature: 'newer-config', captcha: 'A1b2' }), /CHALLENGE_CHANGED/u)
+  await assert.rejects(manager.submit({ ...input, captcha: 'invalid\ninput' }), /CAPTCHA_INVALID/u)
+  assert.equal(calls.submits, 0)
+
+  const completed = await manager.submit({ ...input, captcha: 'A1b2' })
+  assert.equal(completed.state, 'AUTHENTICATED')
+  assert.equal(completed.captchaImage, null)
+  assert.equal(calls.submits, 1)
+  assert.equal(calls.closes, 1)
+  assert.deepEqual(calls.fills.map(({ value }) => value), [credentials.username, credentials.password, 'A1b2'])
+  assert.doesNotMatch(JSON.stringify([challenge, completed]), /example-(?:user|password|vendor-session)/u)
+  assert.equal(manager.takeSession({ ...input, configSignature: 'newer-config' }), null)
+  assert.deepEqual(manager.takeSession(input), { ...store, ticket })
+  assert.equal(manager.takeSession(input), null)
+  assert.equal((await manager.submit({ ...input, captcha: 'Z9c3' })).state, 'AUTHENTICATED')
+  assert.equal(calls.submits, 1)
+})
+
+test('expires the challenge without filling or submitting credentials', async () => {
+  const { launchBrowser, calls } = browserFixture()
+  let now = 1_800_000_000_000
+  const manager = createGoldenSwanLoginManager({ launchBrowser, now: () => now })
+  const challenge = await prepare(manager)
+  now += 600_001
+  const state = manager.status(challengeInput(challenge))
+  assert.equal(state.state, 'EXPIRED')
+  assert.equal(state.captchaImage, null)
+  assert.equal(state.errorCode, 'GOLDEN_SWAN_CAPTCHA_EXPIRED')
+  assert.equal((await manager.submit({ ...challengeInput(challenge), captcha: 'A1b2' })).state, 'EXPIRED')
+  assert.equal(calls.fills.length, 0)
+  assert.equal(calls.submits, 0)
+  assert.equal(calls.closes, 1)
+})
+
+test('does not reuse a rejected CAPTCHA or expose an unverified store session', async () => {
+  for (const [fixture, safeError] of [
+    [{ result: { code: -1, msg: '验证码错误' } }, 'GOLDEN_SWAN_CAPTCHA_REJECTED'],
+    [{ result: { ...ssoResult, data: { ...ssoResult.data, groupCode: 'other-group' } } }, 'GOLDEN_SWAN_STORE_SCOPE_MISMATCH'],
+    [{ requestHotel: 'other-store' }, 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED'],
+    [{ requestTicket: 'different-observed-value' }, 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED'],
+  ]) {
+    const { launchBrowser, calls } = browserFixture(fixture)
+    const manager = createGoldenSwanLoginManager({ launchBrowser })
+    const challenge = await prepare(manager)
+    const input = challengeInput(challenge)
+    const failed = await manager.submit({ ...input, captcha: 'A1b2' })
+    assert.equal(failed.state, 'FAILED')
+    assert.equal(failed.errorCode, safeError)
+    assert.equal(failed.captchaImage, null)
+    assert.equal(manager.takeSession(input), null)
+    assert.equal((await manager.submit({ ...input, captcha: 'Z9c3' })).state, 'FAILED')
+    assert.equal(calls.submits, 1)
+    const replacement = await prepare(manager)
+    assert.notEqual(replacement.challengeId, challenge.challengeId)
+    assert.equal(calls.submits, 1)
+  }
+})
+
+test('never screenshots an unexpected image origin', async () => {
+  const { launchBrowser, calls } = browserFixture({ imageUrl: 'https://example.invalid/untrusted-image' })
+  const manager = createGoldenSwanLoginManager({ launchBrowser })
+  const challenge = await prepare(manager)
+  assert.equal(challenge.state, 'FAILED')
+  assert.equal(challenge.errorCode, 'GOLDEN_SWAN_CAPTCHA_IMAGE_UNVERIFIED')
+  assert.equal(calls.screenshots, 0)
+  assert.equal(calls.submits, 0)
+})

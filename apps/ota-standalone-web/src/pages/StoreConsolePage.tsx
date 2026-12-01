@@ -39,6 +39,7 @@ import {
   type PmsRepairReason,
 } from '../domain/pmsRepair'
 import { isZhuzhePilotStore, zhuzheReportStatus } from '../domain/zhuzhePilot'
+import { hasGoldenSwanSnapshot } from '../domain/goldenSwan'
 import { isHourlyForecastPilot } from '../api/hourlyForecast'
 import {
   loadTrustedDeviceStatus,
@@ -138,7 +139,7 @@ function otaState(source: (OtaSourceView & { platformState?: OtaOperatingStateVi
 }
 
 function pmsRepairState(summary: HotelSummary) {
-  if (summary.hotel.pmsSystemCode === 'OTHER') {
+  if (summary.hotel.pmsSystemCode === 'OTHER' && !hasGoldenSwanSnapshot(summary.hotel, summary.monitor)) {
     return { required: false, reasons: [] as PmsRepairReason[] }
   }
   const evaluated = evaluatePmsRepair({
@@ -161,8 +162,18 @@ function pmsState(summary: HotelSummary): { tone: Tone; label: string } {
   if (isZhuzhePilotStore(summary.hotel)) {
     return zhuzheReportStatus(summary.monitor?.pmsReadOnlyHealth)
   }
-  if (summary.hotel.pmsSystemCode === 'OTHER') {
+  if (summary.hotel.pmsSystemCode === 'OTHER' && !hasGoldenSwanSnapshot(summary.hotel, summary.monitor)) {
     return { tone: 'warning', label: '待接入' }
+  }
+  if (hasGoldenSwanSnapshot(summary.hotel, summary.monitor)
+    && summary.monitor?.completeness === 'PARTIAL'
+    && !pmsRepairState(summary).reasons.includes('PMS_DATA_STALE')) {
+    return { tone: 'warning', label: '部分数据可用' }
+  }
+  if (hasGoldenSwanSnapshot(summary.hotel, summary.monitor)
+    && summary.monitor?.completeness === 'COMPLETE'
+    && summary.monitor.businessDateBasis !== 'PMS_CONFIRMED') {
+    return { tone: 'warning', label: '营业日待核验' }
   }
   if (pmsRepairState(summary).required) {
     return { tone: 'error', label: '需要修复处理' }
@@ -223,7 +234,7 @@ function directTarget(summary: HotelSummary): {
     if (state === 'FAILED' || state === 'STALE') {
       return { tab: 'overview', label: '检查住哲采集' }
     }
-  } else if (summary.hotel.pmsSystemCode === 'OTHER') {
+  } else if (summary.hotel.pmsSystemCode === 'OTHER' && !hasGoldenSwanSnapshot(summary.hotel, summary.monitor)) {
     return {
       tab: 'collection',
       label: '完善PMS接入',
@@ -921,7 +932,7 @@ export function StoreDetailPage({
               </div>
               <Status tone={pms.tone}>{pms.label}</Status>
             </section>
-          ) : <StoreRepairPanel context={context} hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} canConfigure={canConfigure} onStatusChanged={() => void refresh()} onConfigurePms={() => openCollection('pms')} />}
+          ) : <StoreRepairPanel context={context} hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} pmsSystemName={hotel.pmsSystemName} canConfigure={canConfigure} onStatusChanged={() => void refresh()} onConfigurePms={() => openCollection('pms')} />}
         </div>
       ) : null}
       {!loading && tab === 'occupancy' ? <Suspense fallback={<LoadingState label="正在打开出租率复盘…" />}><OccupancyReviewPanel key={hotel.hotelId} context={context} canConfigure={canRevenueConfigure} /></Suspense> : null}

@@ -151,6 +151,8 @@ test('017 login repair opens the PMS credential configuration for administrators
       },
       './TrustedDevicePanel': {},
       './BieyanghongCookieRepairPanel': {},
+      './GoldenSwanLoginPanel': {},
+      '../domain/goldenSwan': { isGoldenSwanVendor: () => false },
       '../ui/businessDisplay': {},
     })
     return StoreRepairPanel({ context, hotelCode: '017', pmsSystemCode: 'OTHER',

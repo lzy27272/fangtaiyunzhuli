@@ -41,6 +41,13 @@ import {
   zhuzhe016WeComSnapshot,
 } from './zhuzhe-016-wecom-brief.mjs'
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
+import { createGoldenSwanLoginManager } from './golden-swan-login.mjs'
+import {
+  collectGoldenSwanReports,
+  goldenSwanStoreFor,
+  isGoldenSwanHotel,
+  normalizeGoldenSwanTicket,
+} from './golden-swan-collector.mjs'
 import {
   applyPmsVendorReportTemplate,
   pmsReportSourceProof,
@@ -1631,6 +1638,76 @@ const pmsLoginSecretFor = (hotelId) => {
   return record ? readPmsLoginSecret(hotelId, record) : null
 }
 
+const goldenSwanLoginManager = createGoldenSwanLoginManager()
+const goldenSwanSavedChallenges = new Map()
+
+const goldenSwanConfigSignature = hotel => createHash('sha256').update(JSON.stringify({
+  tenantId: hotel.tenantId,
+  hotelId: hotel.hotelId,
+  pmsSystemName: hotel.pmsSystemName,
+  credentials: pmsLoginSecretsByHotel.get(hotel.hotelId) ?? null,
+  sources: reportSourcesByHotel.get(hotel.hotelId) ?? [],
+})).digest('hex')
+
+const prepareGoldenSwanLogin = async hotel => {
+  const credentials = pmsLoginSecretFor(hotel.hotelId)
+  if (credentials?.authMode !== 'PASSWORD' || !credentials.password) {
+    throw new Error('PMS_LOGIN_CREDENTIALS_MISSING')
+  }
+  return goldenSwanLoginManager.prepare({
+    hotel,
+    credentials: credentials.password,
+    portalUrl: credentials.portalUrl ?? 'https://pms.tianehui.cn/pms/',
+    store: goldenSwanStoreFor(reportSourcesByHotel.get(hotel.hotelId) ?? []),
+    configSignature: goldenSwanConfigSignature(hotel),
+  })
+}
+
+const goldenSwanTicketFor = (hotel, sources, store) => {
+  const credentials = pmsLoginSecretFor(hotel.hotelId)
+  if (credentials?.authMode === 'COOKIE') {
+    return normalizeGoldenSwanTicket(credentials.cookie)
+  }
+  if (credentials?.authMode !== 'PASSWORD') return null
+  for (const source of sources) {
+    const record = secretsForHotel(hotel.hotelId)[source.sourceId]
+    if (!record) continue
+    const plaintext = decryptCookie(record, cookieSecretKey, cookieScope(hotel.hotelId, source.sourceId))
+    if (!plaintext.startsWith('{')) return plaintext
+    let session
+    try { session = JSON.parse(plaintext) } catch {
+      throw new Error('GOLDEN_SWAN_CREDENTIAL_INVALID')
+    }
+    if (session.version === 1 && session.vendorKey === 'OTHER:金天鹅'
+      && session.tenantId === hotel.tenantId && session.hotelId === hotel.hotelId
+      && session.hotelCode === store.hotelCode && session.groupCode === store.groupCode
+      && typeof session.ticket === 'string') return session.ticket
+  }
+  return null
+}
+
+const saveGoldenSwanSession = (hotel, session) => {
+  const sources = reportSourcesByHotel.get(hotel.hotelId) ?? []
+  const store = goldenSwanStoreFor(sources)
+  if (session.hotelCode !== store.hotelCode || session.groupCode !== store.groupCode) {
+    throw new Error('GOLDEN_SWAN_STORE_SCOPE_MISMATCH')
+  }
+  const previous = cookieSecretsByHotel.get(hotel.hotelId)
+  const next = { ...secretsForHotel(hotel.hotelId) }
+  const value = JSON.stringify({ version: 1, vendorKey: 'OTHER:金天鹅',
+    tenantId: hotel.tenantId, hotelId: hotel.hotelId,
+    ticket: session.ticket, hotelCode: session.hotelCode, groupCode: session.groupCode })
+  for (const source of sources.filter(source => source.enabled)) {
+    next[source.sourceId] = encryptCookie(value, cookieSecretKey, cookieScope(hotel.hotelId, source.sourceId))
+  }
+  cookieSecretsByHotel.set(hotel.hotelId, next)
+  try { persistCookieSecrets() } catch (error) {
+    if (previous) cookieSecretsByHotel.set(hotel.hotelId, previous)
+    else cookieSecretsByHotel.delete(hotel.hotelId)
+    throw error
+  }
+}
+
 const applyPmsLoginUpdate = (hotel, secret, update) => {
   const { action } = update
   const requestedMode = update.authMode ?? (action === 'REPLACE' ? 'PASSWORD' : null)
@@ -1731,7 +1808,7 @@ const pmsLoginConfigFor = (hotelId) => {
     availableAuthModes: pmsAuthModesFor(hotel),
     passwordConfigured,
     cookieConfigured,
-    adapterReady: hotel?.pmsSystemCode !== 'OTHER' || isZhuzhe016ShadowScope(hotel),
+    adapterReady: hotel?.pmsSystemCode !== 'OTHER' || isZhuzhe016ShadowScope(hotel) || isGoldenSwanHotel(hotel),
     configured: !trustedDeviceMode && (authMode === 'PASSWORD' && passwordConfigured
       || authMode === 'COOKIE' && cookieConfigured),
     updatedAt: serverCookieMode
@@ -6735,6 +6812,60 @@ const collectLuopanLiveFor = async (
   }
 }
 
+const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDueOnly }) => {
+  const hotel = selectedHotel(hotelId)
+  const sources = reportSourcesByHotel.get(hotelId) ?? []
+  const store = goldenSwanStoreFor(sources)
+  const signature = goldenSwanConfigSignature(hotel)
+  const credentials = pmsLoginSecretFor(hotelId)
+  const ticket = goldenSwanTicketFor(hotel, sources, store)
+  const requireLogin = async () => {
+    if (credentials?.authMode === 'PASSWORD') {
+      const state = await prepareGoldenSwanLogin(hotel)
+      if (state.state !== 'WAITING_FOR_CAPTCHA') {
+        throw new Error(state.errorCode ?? 'GOLDEN_SWAN_LOGIN_NOT_COMPLETED')
+      }
+      throw new Error('GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED')
+    }
+    throw new Error('GOLDEN_SWAN_SESSION_REAUTH_REQUIRED')
+  }
+  if (!ticket) return requireLogin()
+  let result
+  try {
+    result = await collectGoldenSwanReports({ hotel, sources, ticket, store,
+      previousSnapshots: liveSnapshotStore[hotelId] ?? [] })
+  } catch (error) {
+    if (['GOLDEN_SWAN_SESSION_REAUTH_REQUIRED', 'GOLDEN_SWAN_SESSION_EXPIRED'].includes(error.message)) return requireLogin()
+    throw error
+  }
+  if (goldenSwanConfigSignature(selectedHotel(hotelId)) !== signature) {
+    throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
+  }
+  if (publishSnapshot) {
+    result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
+    appendAndPersistSnapshot(liveSnapshotStore, liveSnapshotPath, result.snapshot)
+    recordAnalyticsSnapshot(result.snapshot)
+    if (result.snapshot.businessDateBasis === 'PMS_CONFIRMED') {
+      businessDayControlsByHotel.set(hotelId, { businessDate: result.snapshot.businessDate,
+        mode: 'PMS_CONFIRMED', source: 'GOLDEN_SWAN_NATIVE_API', businessDateStartedAt: null,
+        updatedAt: new Date().toISOString() })
+      persistBusinessDayControls()
+    }
+    if (result.snapshot.completeness === 'COMPLETE' && !hotel.collectionEnabled) {
+      hotel.collectionEnabled = true
+      hotel.rowVersion += 1
+      try { persistSimulationHotels() } catch (error) {
+        hotel.collectionEnabled = false
+        hotel.rowVersion -= 1
+        throw error
+      }
+    }
+  }
+  const otaRefreshes = publishSnapshot
+    ? await refreshEnabledOtaSourcesFor(hotelId, { dueOnly: otaRefreshDueOnly }) : []
+  return { ...result, otaRefreshes }
+}
+
 const collectLiveFor = async (
   hotelId,
   { otaRefreshDueOnly = false, publishSnapshot = true, forecastRepairOnly = false } = {},
@@ -6756,6 +6887,9 @@ const collectLiveFor = async (
 
   const operation = (async () => {
     const hotel = selectedHotel(hotelId)
+    if (isGoldenSwanHotel(hotel)) {
+      return collectGoldenSwanLiveFor(hotelId, { publishSnapshot, otaRefreshDueOnly })
+    }
     if (hotel.pmsSystemCode === 'OTHER') {
       throw new Error('PMS_ADAPTER_NOT_READY')
     }
@@ -7163,6 +7297,11 @@ const deliverWeComSnapshot = async ({
   beforeNetwork = null,
 }) => {
   assertCurrentPmsSnapshot(hotelId, snapshot)
+  if (isGoldenSwanHotel(selectedHotel(hotelId))
+    && (snapshot?.vendorKey !== 'OTHER:金天鹅' || snapshot.completeness !== 'COMPLETE'
+      || snapshot.businessDateBasis !== 'PMS_CONFIRMED')) {
+    throw new Error('GOLDEN_SWAN_BRIEF_NOT_READY')
+  }
   if (selectedHotel(hotelId).pmsChangedAt
     && ['FUTURE_14D', 'FUTURE_14D_TEST'].includes(deliveryType)
     && !(isZhuzhe016ShadowScope(selectedHotel(hotelId))
@@ -12932,6 +13071,9 @@ const briefFor = (hotelId, { forecast = false } = {}) => {
     ? forecast ? zhuzhe016ForecastSnapshotFor(hotel) : zhuzhe016BroadcastSnapshotFor(hotel)
     : (liveSnapshotStore[hotelId] ?? []).at(-1)
   if (!snapshot) return null
+  if (isGoldenSwanHotel(hotel)
+    && (snapshot.vendorKey !== 'OTHER:金天鹅' || snapshot.completeness !== 'COMPLETE'
+      || snapshot.businessDateBasis !== 'PMS_CONFIRMED')) return null
   const payloads = zhuzheRealtime
     ? (forecast ? createZhuzhe016FutureWeComPayloads : createZhuzhe016WeComPayloads)({ hotel, snapshot })
     : createReportMonitorWeComPayloads(
@@ -15881,6 +16023,40 @@ const server = createServer(async (request, response) => {
         json(response, 200, { data: status })
         return
       }
+      if (suffix === '/golden-swan-login' && ['GET', 'POST'].includes(request.method)) {
+        if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
+        if (!isGoldenSwanHotel(selected)) throw new Error('GOLDEN_SWAN_SCOPE_INVALID')
+        if (request.method === 'GET') {
+          json(response, 200, { data: goldenSwanLoginManager.status({ hotel: selected }) ?? { state: 'NOT_STARTED' } })
+          return
+        }
+        const body = await readBody(request)
+        if (body.action === 'PREPARE' && body.reasonCode === 'PREPARE_GOLDEN_SWAN_LOGIN') {
+          json(response, 200, { data: await prepareGoldenSwanLogin(selected) })
+          return
+        }
+        if (body.action !== 'SUBMIT' || body.reasonCode !== 'SUBMIT_GOLDEN_SWAN_LOGIN') {
+          throw new Error('GOLDEN_SWAN_LOGIN_REQUEST_INVALID')
+        }
+        const signature = goldenSwanConfigSignature(selected)
+        const state = await goldenSwanLoginManager.submit({ hotel: selected,
+          challengeId: body.challengeId, captcha: body.captcha, configSignature: signature })
+        if (goldenSwanConfigSignature(selectedHotel(hotelId)) !== signature) {
+          throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
+        }
+        if (state.state === 'AUTHENTICATED') {
+          const session = goldenSwanLoginManager.takeSession({ hotel: selected,
+            challengeId: body.challengeId, configSignature: signature })
+          if (session) {
+            saveGoldenSwanSession(selected, session)
+            goldenSwanSavedChallenges.set(hotelId, body.challengeId)
+          } else if (goldenSwanSavedChallenges.get(hotelId) !== body.challengeId) {
+            throw new Error('GOLDEN_SWAN_LOGIN_CHALLENGE_CHANGED')
+          }
+        }
+        json(response, 200, { data: state })
+        return
+      }
       if (suffix === '/pms-vendor-template' && ['GET', 'POST'].includes(request.method)) {
         if (!canConfigureHotels(requestPrincipal)) {
           rejectForbidden(response)
@@ -16589,6 +16765,8 @@ const server = createServer(async (request, response) => {
                     || error.message.startsWith('PMS_SYSTEM_')
                     || error.message === 'PMS_FUTURE_DATA_NOT_READY'
                     || error.message.startsWith('PMS_LOGIN_')
+                    || error.message.startsWith('PMS_VENDOR_')
+                    || error.message.startsWith('GOLDEN_SWAN_')
                     || error.message.startsWith('PMS_BUSINESS_DATE_')
                     || error.message.startsWith('PMS_COOKIE_')
                     || error.message.startsWith('REPORT_SOURCE_')

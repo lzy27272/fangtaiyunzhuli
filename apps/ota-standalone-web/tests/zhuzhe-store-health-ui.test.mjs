@@ -16,6 +16,7 @@ function loadModule(file, imports = {}, expose = []) {
 
 const zhuzhe = loadModule('domain/zhuzhePilot.ts')
 const repair = loadModule('domain/pmsRepair.ts')
+const goldenSwan = loadModule('domain/goldenSwan.ts')
 const hotel = {
   tenantId: '10000000-0000-4000-8000-000000000001',
   hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
@@ -41,6 +42,7 @@ test('the 016 badge and repair destination use monitored read-only health', () =
     react: { lazy: () => null },
     '../domain/pmsRepair': repair,
     '../domain/zhuzhePilot': zhuzhe,
+    '../domain/goldenSwan': goldenSwan,
     './otaOperatingData': { groupOtaOperatingSources: () => [] },
   }, ['pmsState', 'directTarget'])
   const summary = { hotel, monitor: monitorFor('READY'), incidents: [], otaSources: [], briefs: [] }

@@ -16,6 +16,8 @@ import { loadTrustedDeviceStatus } from '../api/trustedDevice'
 import { Icon, LoadingState, Status } from '../components/ConsoleUi'
 import { TrustedDevicePanel } from './TrustedDevicePanel'
 import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
+import { GoldenSwanLoginPanel } from './GoldenSwanLoginPanel'
+import { isGoldenSwanVendor } from '../domain/goldenSwan'
 import {
   businessCodeLabel,
   businessErrorMessage,
@@ -26,6 +28,7 @@ interface Props {
   context: HotelContext
   hotelCode: string
   pmsSystemCode: PmsSystemCode
+  pmsSystemName?: string
   canConfigure: boolean
   onStatusChanged: () => void
   onConfigurePms?: () => void
@@ -70,6 +73,7 @@ export function StoreRepairPanel({
   context,
   hotelCode,
   pmsSystemCode,
+  pmsSystemName = '',
   canConfigure,
   onStatusChanged,
   onConfigurePms,
@@ -318,6 +322,7 @@ export function StoreRepairPanel({
 
   if (pmsSystemCode === 'OTHER') {
     return (
+      <div className="repair-access-layout">
       <section className="content-panel repair-access-intro">
         <span className="role-icon"><Icon name="settings" /></span>
         <div>
@@ -327,8 +332,12 @@ export function StoreRepairPanel({
             : '请联系平台管理员配置本店登录网址、账号密码或 Cookie，并完成报表采集验证。'}</p>
           {canConfigure && onConfigurePms ? <button className="text-link" type="button" onClick={onConfigurePms}>配置登录网址 / 账号密码 / Cookie</button> : null}
         </div>
-        <Status tone="warning">待适配</Status>
+        <Status tone="warning">{isGoldenSwanVendor({ pmsSystemCode, pmsSystemName }) ? '等待登录验证' : '待适配'}</Status>
       </section>
+      {canConfigure && isGoldenSwanVendor({ pmsSystemCode, pmsSystemName }) ? <GoldenSwanLoginPanel
+        key={`${context.tenantId}:${context.hotelId}`} context={context} canConfigure={canConfigure} onStatusChanged={onStatusChanged}
+      /> : null}
+      </div>
     )
   }
 

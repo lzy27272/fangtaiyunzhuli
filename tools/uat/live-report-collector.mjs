@@ -1357,6 +1357,7 @@ export const monitorFromSnapshot = (
     hotelId: hotel.hotelId,
     hotelName: hotel.hotelName,
     businessDate: snapshot.businessDate,
+    ...(snapshot.vendorKey ? { sourceSystem: snapshot.sourceSystem, vendorKey: snapshot.vendorKey } : {}),
     cutoffAt: snapshot.observedAt,
     completeness: snapshot.completeness,
     simulationMode: false,

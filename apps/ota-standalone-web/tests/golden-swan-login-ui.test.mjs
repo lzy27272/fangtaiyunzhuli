@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
+import test from 'node:test'
+import * as React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
+
+const require = createRequire(import.meta.url)
+const source = name => readFileSync(new URL(`../src/${name}`, import.meta.url), 'utf8')
+function component(name, imports = {}, expose = []) {
+  const { outputText } = ts.transpileModule(`${source(name)}\nexport { ${expose.join(', ')} }`, {
+    compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  })
+  const exports = {}
+  runInNewContext(outputText, { exports, Error, URL, Date,
+    require: id => imports[id] ?? require(id) })
+  return exports
+}
+const context = { tenantId: 'synthetic-tenant', hotelId: 'synthetic-017' }
+const challenge = { state: 'WAITING_FOR_CAPTCHA', challengeId: 'synthetic-challenge',
+  expiresAt: '2030-01-01T00:00:00.000Z', captchaImage: 'data:image/png;base64,c3ludGhldGlj' }
+
+function find(element, predicate) {
+  if (!React.isValidElement(element)) return null
+  if (predicate(element)) return element
+  for (const child of React.Children.toArray(element.props.children)) {
+    const match = find(child, predicate)
+    if (match) return match
+  }
+  return null
+}
+function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submitResult = { state: 'AUTHENTICATED' } } = {}) {
+  const state = [initial, '', false, '', ''], calls = []
+  let index = 0, changed = 0
+  const ref = { current: 0 }
+  const { GoldenSwanLoginPanel } = component('pages/GoldenSwanLoginPanel.tsx', {
+    react: { ...React, useEffect() {}, useRef: () => ref, useState(initial) {
+      const position = index++
+      if (!(position in state)) state[position] = initial
+      return [state[position], value => {
+        state[position] = typeof value === 'function' ? value(state[position]) : value
+      }]
+    } },
+    '../api/business': {
+      prepareGoldenSwanLogin: async scope => { calls.push({ action: 'PREPARE', scope }); return challenge },
+      submitGoldenSwanLogin: async (scope, challengeId, captcha) => {
+        calls.push({ action: 'SUBMIT', scope, challengeId, captcha }); return submitResult
+      },
+      triggerLiveCollection: async scope => {
+        calls.push({ action: 'COLLECT', scope }); return { status: 'SUCCEEDED', successfulSourceCount: 3, sourceCount: 3 }
+      },
+    },
+    '../ui/businessDisplay': { businessErrorMessage: () => '需要重新验证' },
+  })
+  const render = () => {
+    index = 0
+    return GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged: () => { changed += 1 } })
+  }
+  const click = async name => {
+    const button = find(render(), element => element.type === 'button' && element.props.children === name)
+    assert.ok(button, `missing ${name}`)
+    button.props.onClick()
+    await new Promise(resolve => setImmediate(resolve))
+  }
+  return { state, calls, render, click, changed: () => changed }
+}
+
+test('Golden Swan submits the user-entered scoped CAPTCHA and collects only on explicit action', async () => {
+  const view = panel()
+  await view.click('连接并验证')
+  assert.equal(view.calls.length, 1)
+  assert.equal(view.calls[0].scope.hotelId, context.hotelId)
+  let tree = view.render()
+  assert.ok(find(tree, element => element.type === 'img' && element.props.src === challenge.captchaImage))
+  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '完成验证').props.disabled, true)
+  find(tree, element => element.type === 'input').props.onChange({ target: { value: 'aB12' } })
+  await view.click('完成验证')
+  assert.equal(view.calls[1].challengeId, challenge.challengeId)
+  assert.equal(view.calls[1].captcha, 'aB12')
+  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 0)
+  tree = view.render()
+  assert.doesNotMatch(renderToStaticMarkup(tree), /aB12/u)
+  assert.match(renderToStaticMarkup(tree), /登录验证已完成/u)
+  await view.click('立即采集')
+  assert.equal(view.calls.filter(call => call.action === 'COLLECT').length, 1)
+  assert.match(renderToStaticMarkup(view.render()), /3\/3 个来源可用/u)
+})
+
+test('failed, expired and missing CAPTCHA states require a new manual connection', async () => {
+  const view = panel({ initial: challenge, submitResult: { state: 'FAILED', errorCode: 'GOLDEN_SWAN_CAPTCHA_INVALID' } })
+  find(view.render(), element => element.type === 'input').props.onChange({ target: { value: 'bad1' } })
+  await view.click('完成验证')
+  assert.equal(view.calls.length, 1)
+  assert.match(renderToStaticMarkup(view.render()), /需要重新验证/u)
+  assert.equal(find(view.render(), element => element.type === 'input'), null)
+  const expired = panel({ initial: { state: 'EXPIRED' } })
+  assert.match(renderToStaticMarkup(expired.render()), /验证码已过期/u)
+  assert.equal(find(expired.render(), element => element.type === 'button' && element.props.children === '完成验证'), null)
+  const invalidImage = panel({ initial: { ...challenge, captchaImage: 'https://external.example/captcha.png' } })
+  assert.equal(find(invalidImage.render(), element => element.type === 'img'), null)
+  assert.equal(find(invalidImage.render(), element => element.type === 'button' && element.props.children === '完成验证').props.disabled, true)
+})
+
+test('read-only users have no authentication or collection actions', () => {
+  const view = panel({ initial: challenge, canConfigure: false })
+  assert.equal(find(view.render(), element => element.type === 'button'), null)
+  assert.equal(find(view.render(), element => element.type === 'input').props.disabled, true)
+  assert.equal(view.calls.length, 0)
+})
+
+test('Golden Swan readiness requires real current-store provenance and preserves incomplete or stale states', () => {
+  const golden = component('domain/goldenSwan.ts')
+  const repair = component('domain/pmsRepair.ts')
+  const { pmsState } = component('pages/StoreConsolePage.tsx', {
+    react: { lazy: () => null },
+    '../domain/goldenSwan': golden,
+    '../domain/zhuzhePilot': { isZhuzhePilotStore: () => false },
+    '../domain/pmsRepair': repair,
+    './otaOperatingData': {}, '../api/business': {}, '../api/hourlyForecast': {},
+    '../api/trustedDevice': {}, '../components/ConsoleUi': {}, '../ui/businessDisplay': {},
+    './HistoryPage': {}, './HotSellingRoomConfigPanel': {}, './MappingTargetPage': {},
+    './MeituanCloudPilotSummary': {}, './OtaOperatingDataPanel': {}, './ReportSourceConfigPage': {},
+    './OtaSourceConfigPanel': {}, './StoreRepairPanel': {}, './ZhuzheShadowStatusPanel': {},
+  }, ['pmsState'])
+  const hotel = { ...context, pmsSystemCode: 'OTHER', pmsSystemName: '金天鹅' }
+  const monitor = { ...context, sourceSystem: 'OTHER', vendorKey: 'OTHER:金天鹅',
+    simulationMode: false, businessDateBasis: 'PMS_CONFIRMED', collectionRunId: 'synthetic-run',
+    completeness: 'COMPLETE', cutoffAt: new Date().toISOString() }
+  const summary = { hotel, monitor, incidents: [], trustedDeviceStatus: { eligible: false } }
+  assert.equal(pmsState(summary).label, '正常')
+  assert.equal(pmsState({ ...summary, monitor: { ...monitor, completeness: 'PARTIAL' } }).label, '部分数据可用')
+  assert.equal(pmsState({ ...summary, monitor: { ...monitor, completeness: 'PARTIAL', businessDateBasis: 'CALENDAR_FALLBACK' } }).label, '部分数据可用')
+  assert.equal(pmsState({ ...summary, monitor: { ...monitor, businessDateBasis: 'CALENDAR_FALLBACK' } }).label, '营业日待核验')
+  assert.equal(pmsState({ ...summary, monitor: { ...monitor, cutoffAt: '2020-01-01T00:00:00.000Z' } }).tone, 'error')
+  assert.equal(pmsState({ ...summary, monitor: { ...monitor, cutoffAt: '2020-01-01T00:00:00.000Z', completeness: 'PARTIAL' } }).tone, 'error')
+  for (const change of [{ hotelId: 'another-hotel' }, { simulationMode: true }, { vendorKey: 'OTHER:另一家' }, { collectionRunId: '' }]) {
+    assert.equal(golden.hasGoldenSwanSnapshot(hotel, { ...monitor, ...change }), false)
+    assert.equal(pmsState({ ...summary, monitor: { ...monitor, ...change } }).label, '待接入')
+  }
+})

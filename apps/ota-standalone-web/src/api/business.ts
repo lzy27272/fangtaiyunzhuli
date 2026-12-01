@@ -202,6 +202,14 @@ export interface PmsLoginConfigView {
   loginExecutionEnabled: boolean
 }
 
+export interface GoldenSwanLoginView {
+  state: 'NOT_STARTED' | 'WAITING_FOR_CAPTCHA' | 'AUTHENTICATED' | 'FAILED' | 'EXPIRED'
+  challengeId?: string
+  expiresAt?: string
+  captchaImage?: string
+  errorCode?: string
+}
+
 export interface ZhuzheShadowStatusView {
   state: 'NOT_RUN' | 'INVALID' | 'SHADOW_ONLY'
   request?: ZhuzheShadowRequestView | null
@@ -727,6 +735,8 @@ export interface MonitorView {
   cutoffAt?: string
   completeness: 'COMPLETE' | 'PARTIAL' | 'UNAVAILABLE'
   simulationMode: boolean
+  sourceSystem?: PmsSystemCode
+  vendorKey?: string
   sources: SourceHealth[]
   metrics: Record<string, MetricValue>
   inventory: InventoryLine[]
@@ -1653,6 +1663,26 @@ export function loadPmsLoginConfig(
   context: HotelContext,
 ): Promise<PmsLoginConfigView> {
   return authenticatedRequest(scopedPath(context, '/pms-login-config'))
+}
+
+export function loadGoldenSwanLogin(context: HotelContext): Promise<GoldenSwanLoginView> {
+  return authenticatedRequest(scopedPath(context, '/golden-swan-login'))
+}
+
+export function prepareGoldenSwanLogin(context: HotelContext): Promise<GoldenSwanLoginView> {
+  return postCommand(scopedPath(context, '/golden-swan-login'), {
+    action: 'PREPARE', reasonCode: 'PREPARE_GOLDEN_SWAN_LOGIN',
+  })
+}
+
+export function submitGoldenSwanLogin(
+  context: HotelContext,
+  challengeId: string,
+  captcha: string,
+): Promise<GoldenSwanLoginView> {
+  return postCommand(scopedPath(context, '/golden-swan-login'), {
+    action: 'SUBMIT', challengeId, captcha, reasonCode: 'SUBMIT_GOLDEN_SWAN_LOGIN',
+  })
 }
 
 export function loadPmsVendorTemplate(context: HotelContext): Promise<PmsVendorTemplateView> {

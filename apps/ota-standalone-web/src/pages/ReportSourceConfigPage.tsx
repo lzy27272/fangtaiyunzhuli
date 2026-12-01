@@ -31,6 +31,8 @@ import { ZhuzhePmsLoginConfigPanel } from './ZhuzhePmsLoginConfigPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 import { PmsLoginConfigPanel } from './PmsLoginConfigPanel'
 import { PmsVendorTemplatePanel } from './PmsVendorTemplatePanel'
+import { GoldenSwanLoginPanel } from './GoldenSwanLoginPanel'
+import { isGoldenSwanVendor } from '../domain/goldenSwan'
 
 interface Props {
   context: HotelContext | null
@@ -168,6 +170,8 @@ export function ReportSourceConfigPage({
   const selectedPmsVendorLabel = pmsSystemCode === 'OTHER'
     ? pmsSystemName.trim() || PMS_VENDOR_LABELS.OTHER
     : PMS_VENDOR_LABELS[pmsSystemCode]
+  const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
+  const nativeAdapterReady = goldenSwan && pmsLoginConfig?.adapterReady === true
   const isZhuzhePilot = context?.tenantId === '10000000-0000-4000-8000-000000000001'
     && context.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
     && hotelCode === '016'
@@ -407,7 +411,7 @@ export function ReportSourceConfigPage({
       setSources(savedSources)
       setCookieDrafts({})
       setCookieClears({})
-      if (pmsSystemCode === 'OTHER') {
+      if (pmsSystemCode === 'OTHER' && !nativeAdapterReady) {
         setOverviewVersion((current) => current + 1)
         setNotice(
           '当前门店的接口名称、地址和登录凭据已独立保存；厂家适配完成前不会启动采集或播报。',
@@ -486,6 +490,8 @@ export function ReportSourceConfigPage({
               onOpenOtaConfiguration={() => openCollectionSection('ota')}
               onOpenPmsConfiguration={() => openCollectionSection('pms')}
               pmsSystemCode={pmsSystemCode}
+              pmsSystemName={pmsSystemName}
+              pmsAdapterReady={pmsLoginConfig?.adapterReady ?? false}
               pmsLoginConfigured={pmsLoginConfig?.configured ?? false}
               refreshVersion={overviewVersion}
               reportSources={sources}
@@ -511,7 +517,9 @@ export function ReportSourceConfigPage({
                 {pmsSystemCode === 'OTHER'
                   ? isZhuzhePilot
                     ? '在下方查看本店住哲报表的真实校验结果。登录资料和报表接口可单独维护。'
-                    : '该厂家尚未内置适配，可在下方录入厂家提供的数据入口；保存内容只属于当前门店。'
+                    : nativeAdapterReady
+                      ? '金天鹅已接入原生登录验证。请完成验证码验证后采集本店经营数据。'
+                      : '该厂家尚未内置适配，可在下方录入厂家提供的数据入口；保存内容只属于当前门店。'
                   : '厂家链接和报表入口由系统根据门店档案自动生成或加载，无需再次输入。页面只要求处理该厂家必要的登录或授权。'}
               </p>
               <div className="pms-endpoint-list">
@@ -540,9 +548,10 @@ export function ReportSourceConfigPage({
                       <span className={`endpoint-state ${source.enabled ? 'enabled' : 'disabled'}`}>
                         {source.enabled ? '已启用' : '已停用'}
                       </span>
-                      <span className={`endpoint-state ${source.cookieConfigured && !isZhuzhePilot ? 'enabled' : 'disabled'}`}>
+                      <span className={`endpoint-state ${(source.cookieConfigured || (nativeAdapterReady && pmsLoginConfig?.configured)) && !isZhuzhePilot ? 'enabled' : 'disabled'}`}>
                         {isZhuzhePilot
                           ? '接口定义'
+                          : nativeAdapterReady ? pmsLoginConfig?.configured ? '本店登录已配置' : '本店登录待配置'
                           : source.cookieConfigured
                             ? pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权已配置' : 'Cookie 已配置'
                             : pmsSystemCode === 'YILIAN_CLOUD' ? '云端授权未配置' : 'Cookie 未配置'}
@@ -620,6 +629,11 @@ export function ReportSourceConfigPage({
                 </ul>
               </section>
             ) : null}
+            {goldenSwan ? <GoldenSwanLoginPanel
+              key={`${context.tenantId}:${context.hotelId}`}
+              context={context} canConfigure={canConfigure}
+              onStatusChanged={() => setOverviewVersion((current) => current + 1)}
+            /> : null}
             {pmsSystemCode !== 'MEITUAN_BIEYANGHONG' && !isZhuzhePilot ? (
               <PmsLoginConfigPanel
                 key={`${context.tenantId}:${context.hotelId}:${pmsSystemCode}`}
@@ -694,9 +708,11 @@ export function ReportSourceConfigPage({
               <article className="report-source-card">
                 <header>
                   <div><span>酒店系统厂家</span><strong>{selectedPmsVendorLabel}接入配置</strong></div>
-                  <span className="mode-chip">待适配</span>
+                  <span className="mode-chip">{nativeAdapterReady ? '原生登录与采集' : '待适配'}</span>
                 </header>
-                <p>厂家名称已保存到门店档案。请先完成该厂家的只读数据接口适配、字段映射和单店校验；通过前不会启用采集或播报。</p>
+                <p>{nativeAdapterReady
+                  ? '请使用本店登录资料完成验证码验证，再发起采集。实际经营数据与采集时间可在门店概览查看。'
+                  : '厂家名称已保存到门店档案。请先完成该厂家的只读数据接口适配、字段映射和单店校验；通过前不会启用采集或播报。'}</p>
               </article>
             )}
             {pmsSystemCode === 'MEITUAN_BIEYANGHONG'
@@ -732,7 +748,9 @@ export function ReportSourceConfigPage({
           <div className="security-note report-source-note">
             {isZhuzhePilot
               ? '以下是本店保存的接口定义。查看实际读取结果，请以上方报表校验为准。登录凭据在本店加密保存。'
-              : '该 PMS 厂家尚未内置适配。仅在厂家提供或更换数据入口时填写；登录凭据会按门店加密保存，保存后不再显示原文。'}
+              : nativeAdapterReady
+                ? '金天鹅登录与报表按当前门店验证。以下接口定义可按厂家提供的资料维护。'
+                : '该 PMS 厂家尚未内置适配。仅在厂家提供或更换数据入口时填写；登录凭据会按门店加密保存，保存后不再显示原文。'}
           </div>
           <div className="security-note report-source-note" role="status">
             当前门店独立配置：报表名称、接口地址、请求内容和 Cookie 均不会同步或覆盖其他门店。
@@ -1007,8 +1025,8 @@ export function ReportSourceConfigPage({
               </button>
               <button disabled={saving} type="button" onClick={save}>
                 {saving
-                  ? pmsSystemCode === 'OTHER' ? '正在保存…' : '正在保存并采集…'
-                  : pmsSystemCode === 'OTHER'
+                  ? pmsSystemCode === 'OTHER' && !nativeAdapterReady ? '正在保存…' : '正在保存并采集…'
+                  : pmsSystemCode === 'OTHER' && !nativeAdapterReady
                     ? '保存本店配置'
                     : '保存本店配置并自动采集一次'}
               </button>

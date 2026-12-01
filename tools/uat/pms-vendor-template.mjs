@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
+import {
+  GOLDEN_SWAN_REPORT_ORIGIN, GOLDEN_SWAN_REPORT_PATHS, GOLDEN_SWAN_VENDOR_KEY, goldenSwanReportContract,
+} from './golden-swan-collector.mjs'
 
 const BIEYANGHONG = 'MEITUAN_BIEYANGHONG'
 const YILIAN = 'YILIAN_CLOUD'
@@ -6,6 +9,7 @@ const ZHUZHE = 'OTHER:住哲'
 const BIEYANGHONG_LEGACY_REVENUE = 'https://pms.meituan.com/hotelpms/api/v2/report/jy09'
 const BIEYANGHONG_BUSINESS_OVERVIEW = 'https://pms.meituan.com/hotelpms/api/v1/report/home/workbench/businessOverview'
 const BIEYANGHONG_ROOM_FORECAST = 'https://pms.meituan.com/hotelpms/api/v2/report/roomState/batchSearchBaseRoomForcasting'
+const GOLDEN_SWAN_CALENDAR = `${GOLDEN_SWAN_REPORT_ORIGIN}${GOLDEN_SWAN_REPORT_PATHS.calendar}`
 
 const vendorPortals = {
   [BIEYANGHONG]: 'https://pms.meituan.com/',
@@ -66,12 +70,35 @@ const sourceIdentity = value => {
   }
 }
 
+const reusableEndpointIdentity = value => {
+  const endpoint = sourceIdentity(value)
+  if (endpoint !== GOLDEN_SWAN_CALENDAR) return endpoint
+  return `${endpoint}?isRoomTypeCount=${new URL(value).searchParams.get('isRoomTypeCount')}`
+}
+
 const sourceSignature = source => digest([
   source.sourceId, source.endpointUrl, source.requestPayloadJson ?? '', source.displayName, source.reportType,
   source.calculationRole, source.pollIntervalMinutes, source.rowVersion,
 ])
 
 const nativeDefinition = (source, vendorKey) => {
+  if (vendorKey === GOLDEN_SWAN_VENDOR_KEY) {
+    try {
+      const { kind, endpoint, isRoomTypeCount } = goldenSwanReportContract(source)
+      const displayName = kind === 'calendar'
+        ? isRoomTypeCount === '1' ? '远期房态（分房型）' : '远期房态（汇总）'
+        : kind === 'realtime' ? '实时营业数据' : '数据汇报'
+      return {
+        sourcePrefix: `GOLDEN_SWAN_${kind.toUpperCase()}`,
+        definition: {
+          displayName, endpointUrl: kind === 'calendar' ? `${endpoint}?isRoomTypeCount=${isRoomTypeCount}` : endpoint,
+          requestMethod: 'GET', reportType: source.reportType, calculationRole: source.calculationRole,
+          pollIntervalMinutes: source.pollIntervalMinutes, credentialAlias: '', requestPayloadJson: '',
+          enabled: true, requiresStoreBinding: true,
+        },
+      }
+    } catch { return null }
+  }
   const endpoint = sourceIdentity(source.endpointUrl)
   const definition = definitions.get(endpoint)
   if (definition?.[0] !== vendorKey) return null
@@ -118,8 +145,10 @@ const successfulSource = (snapshot, source, prefix) => snapshot.sources?.some(re
   && result.sourceCode === `${prefix}_${String(source.sourceId).slice(0, 8)}`
   && result.completeness === 'COMPLETE' && !result.errorCode)
 
-const successfulSnapshot = snapshot => snapshot?.completeness === 'COMPLETE'
+const successfulSnapshot = snapshot => (snapshot?.completeness === 'COMPLETE'
   && snapshot.businessDateBasis === 'PMS_CONFIRMED'
+  || snapshot?.completeness === 'PARTIAL' && snapshot.sourceSystem === 'OTHER'
+  && snapshot.vendorKey === GOLDEN_SWAN_VENDOR_KEY && snapshot.businessDateBasis === 'CALENDAR_FALLBACK')
   && typeof snapshot.collectionRunId === 'string' && Boolean(snapshot.collectionRunId)
   && Number.isFinite(Date.parse(snapshot.observedAt))
 
@@ -127,7 +156,7 @@ export const pmsReportSourceProof = (sources, snapshot) => {
   if (!successfulSnapshot(snapshot)) return null
   const signatures = []
   for (const source of sources) {
-    const native = nativeDefinition(source, snapshot.sourceSystem)
+    const native = nativeDefinition(source, snapshot.vendorKey ?? snapshot.sourceSystem)
     if (source.enabled && native && successfulSource(snapshot, source, native.sourcePrefix)) {
       signatures.push({ sourceId: source.sourceId, signature: sourceSignature(source) })
     }
@@ -135,6 +164,7 @@ export const pmsReportSourceProof = (sources, snapshot) => {
   return signatures.length ? {
     tenantId: snapshot.tenantId, hotelId: snapshot.hotelId,
     sourceSystem: snapshot.sourceSystem, observedAt: snapshot.observedAt,
+    ...(snapshot.vendorKey ? { vendorKey: snapshot.vendorKey } : {}),
     definitions: signatures,
   } : null
 }
@@ -147,7 +177,7 @@ export const pmsVendorReportTemplate = ({
   if (!vendorKey || !hotel?.tenantId) return null
   const verified = new Map()
   const retain = (source, observedAt) => {
-    const key = sourceIdentity(source.endpointUrl)
+    const key = reusableEndpointIdentity(source.endpointUrl)
     if (!key || !Number.isFinite(Date.parse(observedAt))) return
     if (verified.has(key) && Date.parse(verified.get(key).observedAt) >= Date.parse(observedAt)) return
     verified.set(key, { source, observedAt })
@@ -158,6 +188,7 @@ export const pmsVendorReportTemplate = ({
       || pmsVendorKey(donor) !== vendorKey) continue
     const inScope = proof => proof?.tenantId === donor.tenantId && proof.hotelId === donor.hotelId
       && proof.sourceSystem === donor.pmsSystemCode
+      && (donor.pmsSystemCode !== 'OTHER' || proof.vendorKey === vendorKey)
       && (!donor.pmsChangedAt || Date.parse(proof.observedAt) >= Date.parse(donor.pmsChangedAt))
 
     if (vendorKey === ZHUZHE && donor.hotelCode === '016') {
@@ -221,12 +252,12 @@ export const pmsVendorReportTemplate = ({
 }
 
 export const applyPmsVendorReportTemplate = (current, template) => {
-  const existing = new Set(current.map(source => sourceIdentity(source.endpointUrl)))
+  const existing = new Set(current.map(source => reusableEndpointIdentity(source.endpointUrl)))
   // Native room-type discovery depends on the standard four-source contract.
   const hasStandardForecast = existing.has(BIEYANGHONG_BUSINESS_OVERVIEW) && existing.has(BIEYANGHONG_ROOM_FORECAST)
   const additions = []
   for (const { requiresStoreBinding, ...source } of template.sources) {
-    const endpoint = sourceIdentity(source.endpointUrl)
+    const endpoint = reusableEndpointIdentity(source.endpointUrl)
     if (!endpoint || existing.has(endpoint)) continue
     if (hasStandardForecast && endpoint === BIEYANGHONG_LEGACY_REVENUE) continue
     existing.add(endpoint)
