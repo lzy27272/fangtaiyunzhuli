@@ -60,6 +60,13 @@ const scopeKey = hotel => {
 }
 
 const validLoginPortal = value => value === PMS_PORTAL || value === PMS_PORTAL.slice(0, -1)
+const nativeStoreCode = value => typeof value === 'string' ? value
+  : Number.isSafeInteger(value) ? String(value) : null
+
+const safeErrorType = error => ['Error', 'TimeoutError', 'TypeError', 'SyntaxError', 'AbortError'].includes(error?.name)
+  ? error.name : 'OtherError'
+
+const defaultLogNativeFailure = event => process.stderr.write(`${JSON.stringify(event)}\n`)
 
 const publicChallenge = challenge => ({
   state: challenge.state,
@@ -97,15 +104,18 @@ async function readLoginCaptcha(page) {
 }
 
 function readAuthenticatedStore(result, store) {
+  if (!result || typeof result !== 'object' || Array.isArray(result) || !Object.hasOwn(result, 'code')) {
+    throw new Error('GOLDEN_SWAN_LOGIN_RESPONSE_INVALID')
+  }
   if (![0, '0'].includes(result?.code)) {
     const message = `${typeof result?.msg === 'string' ? result.msg : ''} ${typeof result?.message === 'string' ? result.message : ''}`
-    if (/验证码|图形校验/u.test(message)) throw new Error('GOLDEN_SWAN_CAPTCHA_REJECTED')
+    if (/验证码|校验码|图形校验/u.test(message)) throw new Error('GOLDEN_SWAN_CAPTCHA_REJECTED')
     if (/账号|帐号|密码|用户/u.test(message)) throw new Error('GOLDEN_SWAN_LOGIN_CREDENTIALS_REJECTED')
     throw new Error('GOLDEN_SWAN_LOGIN_REJECTED')
   }
   const { groupCode, hotels, ticket } = result.data ?? {}
-  if (groupCode !== store.groupCode || !Array.isArray(hotels)
-    || hotels.filter(candidate => candidate?.hotelcode === store.hotelCode).length !== 1) {
+  if (nativeStoreCode(groupCode) !== store.groupCode || !Array.isArray(hotels)
+    || hotels.filter(candidate => nativeStoreCode(candidate?.hotelcode) === store.hotelCode).length !== 1) {
     throw new Error('GOLDEN_SWAN_STORE_SCOPE_MISMATCH')
   }
   if (!validTicket(ticket)) throw new Error('GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED')
@@ -135,8 +145,33 @@ const matchesGatewayTicket = (request, hotelCode, ticket) => {
     && headers.hotelcode === hotelCode && headers.ticket === ticket
 }
 
+const safeLoginResponseShape = (status, result) => ({
+  status,
+  vendorCode: typeof result?.code === 'number' && Number.isSafeInteger(result.code) && Math.abs(result.code) < 10_000
+    ? result.code : typeof result?.code === 'string' && /^-?\d{1,4}$/u.test(result.code) ? Number(result.code) : null,
+  dataType: Array.isArray(result?.data) ? 'array' : result?.data === null ? 'null' : typeof result?.data,
+  dataFields: ['ticket', 'groupCode', 'hotels', 'referer', 'hotelCode', 'isadmin']
+    .filter(key => result?.data && Object.hasOwn(result.data, key)),
+})
+
+function waitForNativeLoginResponse(page) {
+  // Start reading the XHR body at the response event. The native page may navigate as soon as it receives the result.
+  return page.waitForResponse(candidate => candidate.url() === LOGIN_ACTION
+    && candidate.request().method() === 'POST', { timeout: LOGIN_RESULT_TIMEOUT_MS }).then(async response => {
+    const status = response.status()
+    if (!response.ok()) return { status, stage: 'WAIT_LOGIN_RESPONSE', errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE' }
+    try {
+      return { status, result: await response.json() }
+    } catch (error) {
+      return { status, stage: 'READ_LOGIN_RESPONSE', errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID', errorType: safeErrorType(error) }
+    }
+  }, error => ({ status: null, stage: 'WAIT_LOGIN_RESPONSE',
+    errorCode: 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE', errorType: safeErrorType(error) }))
+}
+
 async function finishNativeLogin(challenge, captcha, now) {
   const { page, context, controls, credentials, store } = challenge
+  challenge.nativeStage = 'VERIFY_LOGIN_PAGE'
   if (!currentLoginPage(page)) throw new Error('GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED')
   const requests = []
   const capture = request => {
@@ -145,20 +180,33 @@ async function finishNativeLogin(challenge, captcha, now) {
   }
   context.on('request', capture)
   try {
+    challenge.nativeStage = 'FILL_USERNAME'
     await controls.username.fill(credentials.username)
+    challenge.nativeStage = 'FILL_PASSWORD'
     await controls.password.fill(credentials.password)
+    challenge.nativeStage = 'FILL_CAPTCHA'
     await controls.captchaInput.fill(captcha)
+    challenge.nativeStage = 'VERIFY_LOGIN_FORM'
     if (!currentLoginPage(page) || await controls.form.evaluate(element => element.action) !== LOGIN_ACTION) {
       throw new Error('GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED')
     }
     if (Number(now()) >= challenge.expiresAt) throw new Error('GOLDEN_SWAN_CAPTCHA_EXPIRED')
-    const response = page.waitForResponse(candidate => candidate.url() === LOGIN_ACTION
-      && candidate.request().method() === 'POST', { timeout: LOGIN_RESULT_TIMEOUT_MS }).catch(() => null)
-    await controls.submit.click({ timeout: 5_000 })
+    const response = waitForNativeLoginResponse(page)
+    challenge.nativeStage = 'CLICK_LOGIN_BUTTON'
+    await controls.submit.click({ timeout: 5_000, noWaitAfter: true })
+    challenge.nativeStage = 'WAIT_LOGIN_RESPONSE'
     const login = await response
-    if (!login?.ok()) throw new Error('GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE')
-    const ticket = readAuthenticatedStore(await login.json(), store)
+    challenge.nativeResponse = safeLoginResponseShape(login.status, login.result)
+    if (login.errorCode) {
+      challenge.nativeStage = login.stage
+      challenge.nativeErrorType = login.errorType ?? 'Error'
+      throw new Error(login.errorCode)
+    }
+    challenge.nativeStage = 'VERIFY_VENDOR_SCOPE'
+    const ticket = readAuthenticatedStore(login.result, store)
+    challenge.nativeStage = 'SELECT_NATIVE_HOTEL'
     await selectNativeHotel(page, store.hotelCode)
+    challenge.nativeStage = 'VERIFY_GATEWAY_SESSION'
     const matches = request => matchesGatewayTicket(request, store.hotelCode, ticket)
     if (!requests.some(matches)) {
       const observed = await context.waitForEvent('request', {
@@ -176,12 +224,26 @@ async function finishNativeLogin(challenge, captcha, now) {
 
 const safeErrorCodes = new Set([
   'GOLDEN_SWAN_CAPTCHA_IMAGE_UNVERIFIED', 'GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED',
-  'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE', 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED',
+  'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID', 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED',
   'GOLDEN_SWAN_CAPTCHA_REJECTED', 'GOLDEN_SWAN_LOGIN_CREDENTIALS_REJECTED',
   'GOLDEN_SWAN_LOGIN_REJECTED', 'GOLDEN_SWAN_STORE_SCOPE_MISMATCH',
 ])
 
-export function createGoldenSwanLoginManager({ launchBrowser = defaultLaunchBrowser, now = Date.now } = {}) {
+const stageErrorCodes = new Map([
+  ...['FILL_USERNAME', 'FILL_PASSWORD', 'FILL_CAPTCHA', 'CLICK_LOGIN_BUTTON']
+    .map(stage => [stage, 'GOLDEN_SWAN_LOGIN_FORM_UNAVAILABLE']),
+  ['VERIFY_LOGIN_PAGE', 'GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED'],
+  ['VERIFY_LOGIN_FORM', 'GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED'],
+  ['WAIT_LOGIN_RESPONSE', 'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE'],
+  ['READ_LOGIN_RESPONSE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID'],
+  ['VERIFY_VENDOR_SCOPE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID'],
+  ['SELECT_NATIVE_HOTEL', 'GOLDEN_SWAN_STORE_SELECTION_UNAVAILABLE'],
+  ['VERIFY_GATEWAY_SESSION', 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED'],
+])
+
+export function createGoldenSwanLoginManager({
+  launchBrowser = defaultLaunchBrowser, now = Date.now, logNativeFailure = defaultLogNativeFailure,
+} = {}) {
   const challenges = new Map()
 
   async function closeBrowser(challenge) {
@@ -280,7 +342,11 @@ export function createGoldenSwanLoginManager({ launchBrowser = defaultLaunchBrow
       expire(challenge)
       if (challenge.state !== 'EXPIRED') {
         challenge.state = 'FAILED'
-        challenge.errorCode = safeErrorCodes.has(error.message) ? error.message : 'GOLDEN_SWAN_LOGIN_FAILED'
+        challenge.errorCode = safeErrorCodes.has(error.message) ? error.message
+          : stageErrorCodes.get(challenge.nativeStage) ?? 'GOLDEN_SWAN_LOGIN_FAILED'
+        logNativeFailure({ event: 'GOLDEN_SWAN_NATIVE_LOGIN_FAILURE',
+          stage: challenge.nativeStage ?? 'UNKNOWN', errorType: challenge.nativeErrorType ?? safeErrorType(error),
+          code: challenge.errorCode, response: challenge.nativeResponse ?? null })
       }
     } finally {
       challenge.submitting = false

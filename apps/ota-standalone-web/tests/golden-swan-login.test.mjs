@@ -14,19 +14,25 @@ const imageFixture = Buffer.from([137, 80, 78, 71])
 const ssoResult = { code: 0, data: { ticket, groupCode: store.groupCode, hotels: [{ hotelcode: store.hotelCode }] } }
 
 function browserFixture({ result = ssoResult, requestHotel = store.hotelCode, requestTicket = ticket,
-  imageUrl = 'https://g.tianehui.cn/r-jte/verifycode/pic', selectedSite = portalUrl } = {}) {
-  const calls = { launches: 0, closes: 0, screenshots: 0, submits: 0, fills: [] }
+  imageUrl = 'https://g.tianehui.cn/r-jte/verifycode/pic', selectedSite = portalUrl, responseError = null } = {}) {
+  const calls = { launches: 0, closes: 0, screenshots: 0, submits: 0, earlyResponseReads: 0, fills: [] }
   const launchBrowser = async () => {
     calls.launches += 1
     const context = new EventEmitter()
     let url = 'https://login.tianehui.cn/login?return=example'
     let resolveResponse
+    let clickReturned = false
     const page = {
       url: () => url,
       goto: async target => assert.equal(target, portalUrl),
       waitForResponse: (matches) => new Promise(resolve => {
         resolveResponse = () => {
-          const response = { url: () => nativeLoginUrl, request: () => ({ method: () => 'POST' }), ok: () => true, json: async () => result }
+          const response = { url: () => nativeLoginUrl, request: () => ({ method: () => 'POST' }),
+            status: () => 200, ok: () => true, json: async () => {
+              if (!clickReturned) calls.earlyResponseReads += 1
+              if (responseError) throw responseError
+              return result
+            } }
           assert.equal(matches(response), true)
           resolve(response)
         }
@@ -52,6 +58,8 @@ function browserFixture({ result = ssoResult, requestHotel = store.hotelCode, re
             url: () => 'https://g.tianehui.cn/r-jte/pms-biz/business-data/real-time-data',
             headers: () => ({ hotelcode: requestHotel, ticket: requestTicket }),
           })
+          await new Promise(resolve => setImmediate(resolve))
+          clickReturned = true
         },
       }),
     }
@@ -87,6 +95,7 @@ test('captures only the native CAPTCHA and consumes one session after scope-veri
   assert.equal(completed.state, 'AUTHENTICATED')
   assert.equal(completed.captchaImage, null)
   assert.equal(calls.submits, 1)
+  assert.equal(calls.earlyResponseReads, 1)
   assert.equal(calls.closes, 1)
   assert.deepEqual(calls.fills.map(({ value }) => value), [credentials.username, credentials.password, 'A1b2'])
   assert.doesNotMatch(JSON.stringify([challenge, completed]), /example-(?:user|password|vendor-session)/u)
@@ -121,7 +130,7 @@ test('does not reuse a rejected CAPTCHA or expose an unverified store session', 
     [{ requestTicket: 'different-observed-value' }, 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED'],
   ]) {
     const { launchBrowser, calls } = browserFixture(fixture)
-    const manager = createGoldenSwanLoginManager({ launchBrowser })
+    const manager = createGoldenSwanLoginManager({ launchBrowser, logNativeFailure: () => {} })
     const challenge = await prepare(manager)
     const input = challengeInput(challenge)
     const failed = await manager.submit({ ...input, captcha: 'A1b2' })
@@ -135,6 +144,35 @@ test('does not reuse a rejected CAPTCHA or expose an unverified store session', 
     assert.notEqual(replacement.challengeId, challenge.challengeId)
     assert.equal(calls.submits, 1)
   }
+})
+
+test('converts safe native numeric identities without weakening exact report store comparison', async () => {
+  const numeric = { groupCode: '25', hotelCode: '71' }
+  const { launchBrowser } = browserFixture({
+    result: { code: '0', data: { ticket, groupCode: 25, hotels: [{ hotelcode: 71 }] } },
+    requestHotel: numeric.hotelCode,
+  })
+  const manager = createGoldenSwanLoginManager({ launchBrowser })
+  const challenge = await manager.prepare({ hotel, credentials, portalUrl, store: numeric, configSignature })
+  const input = challengeInput(challenge)
+  const accepted = await manager.submit({ ...input, captcha: 'A1b2' })
+  assert.equal(accepted.state, 'AUTHENTICATED')
+  assert.deepEqual(manager.takeSession(input), { ...numeric, ticket })
+})
+
+test('records only fixed failure metadata when the native JSON body cannot be read', async () => {
+  const logged = []
+  const { launchBrowser, calls } = browserFixture({ responseError: new SyntaxError('example-private-original-response') })
+  const manager = createGoldenSwanLoginManager({ launchBrowser, logNativeFailure: event => logged.push(event) })
+  const challenge = await prepare(manager)
+  const failed = await manager.submit({ ...challengeInput(challenge), captcha: 'A1b2' })
+  assert.equal(failed.state, 'FAILED')
+  assert.equal(failed.errorCode, 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID')
+  assert.equal(calls.submits, 1)
+  assert.deepEqual(logged, [{ event: 'GOLDEN_SWAN_NATIVE_LOGIN_FAILURE', stage: 'READ_LOGIN_RESPONSE',
+    errorType: 'SyntaxError', code: 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID',
+    response: { status: 200, vendorCode: null, dataType: 'undefined', dataFields: [] } }])
+  assert.doesNotMatch(JSON.stringify(logged), /example-private-original-response|example-password|A1b2/u)
 })
 
 test('never screenshots an unexpected image origin', async () => {

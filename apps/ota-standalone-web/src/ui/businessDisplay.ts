@@ -56,7 +56,7 @@ const BUSINESS_CODE_LABELS: Record<string, string> = {
   GOLDEN_SWAN_CAPTCHA_INVALID: '验证码未通过，请重新连接后填写新验证码',
   GOLDEN_SWAN_CHALLENGE_EXPIRED: '金天鹅验证码已过期，请重新连接获取新验证码',
   GOLDEN_SWAN_CHALLENGE_INVALID: '金天鹅验证码会话已变化，请重新连接',
-  GOLDEN_SWAN_LOGIN_FAILED: '金天鹅登录未完成，请检查账号密码并重新连接',
+  GOLDEN_SWAN_LOGIN_FAILED: '金天鹅登录流程未完成，请重新获取验证码后再试',
   GOLDEN_SWAN_SESSION_EXPIRED: '金天鹅登录已失效，请重新连接并完成验证码验证',
   GOLDEN_SWAN_HOTEL_SCOPE_MISMATCH: '金天鹅当前登录门店与本店不一致，请核对后重新登录',
   GOLDEN_SWAN_REPORT_INVALID: '金天鹅报表未通过数据校验，请查看本店采集详情',
