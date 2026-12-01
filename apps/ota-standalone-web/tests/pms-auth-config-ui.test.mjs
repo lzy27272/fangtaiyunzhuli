@@ -78,10 +78,10 @@ test('create authentication is optional, and selected vendor modes only send the
   assert.deepEqual(copy(fields.pmsAuthCreationInput(empty)), { pmsAuthMode: 'NONE' })
   assert.match(fields.pmsAuthDraftError({ ...empty, authMode: 'PASSWORD' }), /账号和密码/u)
   const password = { ...empty, authMode: 'PASSWORD', portalUrl: 'https://pms.example/',
-    username: 'synthetic-user', password: 'synthetic-password', cookie: 'old-ignored=value' }
+    username: 'synthetic-user', password: 'example-synthetic-password', cookie: 'old-ignored=value' }
   const passwordInput = fields.pmsAuthCreationInput(password)
   assert.equal(passwordInput.pmsUsername, 'synthetic-user')
-  assert.equal(passwordInput.pmsPassword, 'synthetic-password')
+  assert.equal(passwordInput.pmsPassword, 'example-synthetic-password')
   assert.equal(passwordInput.pmsCookie, undefined)
   const cookieInput = fields.pmsAuthCreationInput({ ...password, authMode: 'COOKIE', cookie: 'sid=synthetic-cookie' })
   assert.equal(cookieInput.pmsCookie, 'sid=synthetic-cookie')
@@ -91,7 +91,7 @@ test('create authentication is optional, and selected vendor modes only send the
 
 test('017 password and Cookie saves use the current hotel and clear sensitive fields', async () => {
   for (const draft of [
-    { authMode: 'PASSWORD', portalUrl: 'https://pms.example/', username: 'synthetic-user', password: 'synthetic-secret' },
+    { authMode: 'PASSWORD', portalUrl: 'https://pms.example/', username: 'synthetic-user', password: 'example-synthetic-secret' },
     { authMode: 'COOKIE', cookie: 'sid=synthetic-secret' },
   ]) {
     const view = panel()
