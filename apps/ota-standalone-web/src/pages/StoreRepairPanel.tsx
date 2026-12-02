@@ -321,6 +321,7 @@ export function StoreRepairPanel({
   if (loading) return <LoadingState label="正在读取登录修复状态…" />
 
   if (pmsSystemCode === 'OTHER') {
+    const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
     return (
       <div className="repair-access-layout">
       <section className="content-panel repair-access-intro">
@@ -332,9 +333,11 @@ export function StoreRepairPanel({
             : '请联系平台管理员配置本店登录网址、账号密码或 Cookie，并完成报表采集验证。'}</p>
           {canConfigure && onConfigurePms ? <button className="text-link" type="button" onClick={onConfigurePms}>配置登录网址 / 账号密码 / Cookie</button> : null}
         </div>
-        <Status tone="warning">{isGoldenSwanVendor({ pmsSystemCode, pmsSystemName }) ? '等待登录验证' : '待适配'}</Status>
+        <Status tone={goldenSwan ? 'info' : 'warning'}>{goldenSwan
+          ? canConfigure ? '登录状态见下方' : '请联系管理员核对登录状态'
+          : '待适配'}</Status>
       </section>
-      {canConfigure && isGoldenSwanVendor({ pmsSystemCode, pmsSystemName }) ? <GoldenSwanLoginPanel
+      {canConfigure && goldenSwan ? <GoldenSwanLoginPanel
         key={`${context.tenantId}:${context.hotelId}`} context={context} canConfigure={canConfigure} onStatusChanged={onStatusChanged}
       /> : null}
       </div>

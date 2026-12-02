@@ -743,6 +743,7 @@ export interface GoldenSwanOrdersView {
     createdOrders: number
     createdByChannel: Record<string, number>
     activeRoomOrders: number | null
+    hourlyRoomOrders?: number | null
     canceledRoomOrders: number | null
     plannedTodayRoomOrders: number | null
     plannedFutureRoomOrders: number | null
@@ -754,6 +755,7 @@ export interface GoldenSwanOrdersView {
     newByChannel: Record<string, number>
     roomOrdersByChannel: Record<string, {
       active: number
+      hourly?: number
       canceled: number
       today: number | null
       future: number | null

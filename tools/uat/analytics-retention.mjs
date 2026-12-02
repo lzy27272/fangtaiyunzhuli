@@ -85,7 +85,7 @@ const goldenSwanNightFields = [
   'plannedRoomNights', 'todayPlannedRoomNights', 'futurePlannedRoomNights', 'newPlannedRoomNightsInWindow',
 ]
 const goldenSwanReservationCounts = [
-  'createdOrders', 'newOrdersInWindow', 'activeRoomOrders', 'canceledRoomOrders',
+  'createdOrders', 'newOrdersInWindow', 'activeRoomOrders', 'hourlyRoomOrders', 'canceledRoomOrders',
   'plannedTodayRoomOrders', 'plannedFutureRoomOrders', ...goldenSwanNightFields,
 ]
 
@@ -123,7 +123,7 @@ const safeGoldenSwanOrderSummary = (value, businessDate) => {
       createdByChannel: safeGoldenSwanChannels(reservations.createdByChannel),
       newByChannel: safeGoldenSwanChannels(reservations.newByChannel),
       roomOrdersByChannel: safeGoldenSwanChannels(reservations.roomOrdersByChannel,
-        channel => safeCounts(channel, ['active', 'canceled', 'today', 'future', ...goldenSwanNightFields])),
+        channel => safeCounts(channel, ['active', 'hourly', 'canceled', 'today', 'future', ...goldenSwanNightFields])),
     } : null,
     arrivals: plainObject(arrivals) ? {
       registeredRoomOrders: safeCount(arrivals.registeredRoomOrders),

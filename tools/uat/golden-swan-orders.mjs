@@ -198,15 +198,23 @@ const reserveRequest = (scope, page) => ({
   preCheckinTimeEnd: `${scope.coverage.plannedThrough} 23:59:59`,
 })
 
-const plannedRoomNights = child => {
-  if (timestamp(child.preCheckinTime) === null || timestamp(child.preCheckoutTime) === null
+const plannedRoomNights = (child, checkinType) => {
+  const checkinAt = timestamp(child.preCheckinTime)
+  const checkoutAt = timestamp(child.preCheckoutTime)
+  if (checkinAt === null || checkoutAt === null || checkoutAt <= checkinAt
     || !Array.isArray(child.priceList) || child.priceList.length > 186) return null
-  const start = Date.parse(`${child.preCheckinTime.slice(0, 10)}T00:00:00Z`)
-  const end = Date.parse(`${child.preCheckoutTime.slice(0, 10)}T00:00:00Z`)
-  const count = (end - start) / 86_400_000
-  if (count <= 0 || child.priceList.length !== count) return null
   if (child.priceList.some(price => !plain(price) || price.resvRoomCode !== child.resvRoomCode
     || !Number.isSafeInteger(price.price))) return null
+  const startDate = child.preCheckinTime.slice(0, 10)
+  const endDate = child.preCheckoutTime.slice(0, 10)
+  // A same-day hourly booking has one price date and contributes zero overnight stays.
+  if (checkinType === '5') return startDate === endDate && child.priceList.length === 1
+    && child.priceList[0].priceDate === startDate ? 0 : null
+  if (checkinType !== '0') return null
+  const start = Date.parse(`${startDate}T00:00:00Z`)
+  const end = Date.parse(`${endDate}T00:00:00Z`)
+  const count = (end - start) / 86_400_000
+  if (count <= 0 || child.priceList.length !== count) return null
   const prices = new Set(child.priceList.map(price => price.priceDate))
   for (let at = start; at < end; at += 86_400_000) {
     if (!prices.has(new Date(at).toISOString().slice(0, 10))) return null
@@ -232,7 +240,8 @@ const reservationRow = (row, scope) => {
       return {
         key: scope.hash('reserve-room', child.resvRoomCode), state: String(child.state),
         plannedDay: timestamp(child.preCheckinTime) === null || !day(arrivalDate) ? null : arrivalDate,
-        plannedNights: row.checkinType === '0' ? plannedRoomNights(child) : null,
+        hourly: row.checkinType === '5',
+        plannedNights: plannedRoomNights(child, row.checkinType),
       }
     })
   }
@@ -252,6 +261,7 @@ const collectReservations = async scope => {
   let plansComplete = true
   let nightsComplete = true
   let activeRoomOrders = 0
+  let hourlyRoomOrders = 0
   let canceledRoomOrders = 0
   let plannedTodayRoomOrders = 0
   let plannedFutureRoomOrders = 0
@@ -268,12 +278,13 @@ const collectReservations = async scope => {
       if (childKeys.has(child.key)) { roomsComplete = false; continue }
       childKeys.add(child.key)
       const channel = roomOrdersByChannel[row.channel] ??= {
-        active: 0, canceled: 0, today: 0, future: 0,
+        active: 0, hourly: 0, canceled: 0, today: 0, future: 0,
         plannedRoomNights: 0, todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0,
       }
       if (child.state === '2') { channel.canceled += 1; canceledRoomOrders += 1; continue }
       channel.active += 1
       activeRoomOrders += 1
+      if (child.hourly) { channel.hourly += 1; hourlyRoomOrders += 1 }
       if (child.plannedNights === null) nightsComplete = false
       else {
         channel.plannedRoomNights += child.plannedNights
@@ -301,6 +312,7 @@ const collectReservations = async scope => {
   return {
     createdOrders: rows.length, createdByChannel, newOrdersInWindow, newByChannel,
     activeRoomOrders: roomsComplete ? activeRoomOrders : null,
+    hourlyRoomOrders: roomsComplete ? hourlyRoomOrders : null,
     canceledRoomOrders: roomsComplete ? canceledRoomOrders : null,
     plannedTodayRoomOrders: showPlans ? plannedTodayRoomOrders : null,
     plannedFutureRoomOrders: showPlans ? plannedFutureRoomOrders : null,

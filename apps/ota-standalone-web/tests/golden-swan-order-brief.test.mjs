@@ -66,6 +66,17 @@ test('renders the same time, scope and native groups in the existing today and c
   }
 })
 
+test('both native briefs label hourly rooms separately without turning them into overnight nights', () => {
+  const sample = structuredClone(snapshot)
+  sample.nativeOrders.reservations.hourlyRoomOrders = 1
+  sample.nativeOrders.reservations.plannedRoomNights = 45
+  for (const payload of payloadsFor(sample)) {
+    assert.match(payload.text.content, /有效41房单｜计划45间夜/u)
+    assert.match(payload.text.content, /时租1房单另计，不计过夜间夜/u)
+    assert.ok(Buffer.byteLength(payload.text.content, 'utf8') <= 1900)
+  }
+})
+
 test('keeps unproved native orders pending independently from verified zero values', () => {
   const zeroReservations = {
     createdOrders: 0, activeRoomOrders: 0, plannedRoomNights: null,

@@ -18,7 +18,7 @@ const reserve = (index, options = {}) => {
   const starts = options.starts ?? '2026-12-01 15:00:00'
   const ends = options.ends ?? '2026-12-02 12:00:00'
   return { ...store, resvOrderCode, createTime: options.createdAt ?? '2026-12-01 20:00:00',
-    preCheckinTime: starts, preCheckoutTime: ends, state: options.state ?? '1', checkinType: '0',
+    preCheckinTime: starts, preCheckoutTime: ends, state: options.state ?? '1', checkinType: options.checkinType ?? '0',
     channel: options.channel ?? 'MEITUAN', orderSource: options.orderSource, roomCount: 1,
     resvPerson: 'PRIVATE_PERSON', phone: 'PRIVATE_PHONE',
     reserveRoomList: [{ resvOrderCode, resvRoomCode: `PRIVATE-CHILD-${index}`, state: options.roomState ?? '3',
@@ -110,12 +110,12 @@ test('collects full scoped booking pages, native room-key states, actual registr
   assert.deepEqual(summary.reservations, {
     createdOrders: 21, createdByChannel: { MEITUAN: 19, FEIZHU: 1, UNCLASSIFIED: 1 },
     newOrdersInWindow: 2, newByChannel: { FEIZHU: 1, UNCLASSIFIED: 1 },
-    activeRoomOrders: 20, canceledRoomOrders: 1, plannedTodayRoomOrders: 19, plannedFutureRoomOrders: 1,
+    activeRoomOrders: 20, hourlyRoomOrders: 0, canceledRoomOrders: 1, plannedTodayRoomOrders: 19, plannedFutureRoomOrders: 1,
     plannedRoomNights: 21, todayPlannedRoomNights: 19, futurePlannedRoomNights: 2, newPlannedRoomNightsInWindow: 2,
     roomOrdersByChannel: {
-      MEITUAN: { active: 19, canceled: 0, today: 19, future: 0, plannedRoomNights: 19, todayPlannedRoomNights: 19, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 },
-      FEIZHU: { active: 1, canceled: 0, today: 0, future: 1, plannedRoomNights: 2, todayPlannedRoomNights: 0, futurePlannedRoomNights: 2, newPlannedRoomNightsInWindow: 2 },
-      UNCLASSIFIED: { active: 0, canceled: 1, today: 0, future: 0, plannedRoomNights: 0, todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 },
+      MEITUAN: { active: 19, hourly: 0, canceled: 0, today: 19, future: 0, plannedRoomNights: 19, todayPlannedRoomNights: 19, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 },
+      FEIZHU: { active: 1, hourly: 0, canceled: 0, today: 0, future: 1, plannedRoomNights: 2, todayPlannedRoomNights: 0, futurePlannedRoomNights: 2, newPlannedRoomNightsInWindow: 2 },
+      UNCLASSIFIED: { active: 0, hourly: 0, canceled: 1, today: 0, future: 0, plannedRoomNights: 0, todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 },
     },
   })
   assert.deepEqual(summary.arrivals, { registeredRoomOrders: 3, byChannel: { DOUYIN: 1, CTRIP: 1, UNCLASSIFIED: 1 } })
@@ -133,6 +133,7 @@ test('keeps requested dates pinned and returns audited zeroes only for complete 
     return success({ total: 0, [url.pathname === GOLDEN_SWAN_ORDER_PATHS.arrivals ? 'objList' : 'list']: null })
   } })
   assert.equal(result.reservations.createdOrders, 0)
+  assert.equal(result.reservations.hourlyRoomOrders, 0)
   assert.equal(result.reservations.plannedRoomNights, 0)
   assert.equal(result.arrivals.registeredRoomOrders, 0)
   assert.equal(result.cancellations.events, 0)
@@ -179,6 +180,53 @@ test('keeps proved counts while planned nights remain unknown on partial room pr
   assert.equal(result.reservations.plannedRoomNights, null)
   assert.equal(result.reservations.roomOrdersByChannel.MEITUAN.plannedRoomNights, null)
   assert.equal(result.reservations.roomOrdersByChannel.MEITUAN.todayPlannedRoomNights, null)
+})
+
+test('counts verified same-day hourly reservations as room orders and zero overnight stays', async () => {
+  const hourly = { checkinType: '5', starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00',
+    createdAt: '2026-12-01 23:15:00', roomState: '1', channel: 'CTRIP' }
+  const rows = [
+    reserve(0),
+    reservations[19],
+    reserve(1, hourly),
+    reserve(2, { ...hourly, roomState: '2', state: '4' }),
+  ]
+  const result = await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
+    ? success({ total: rows.length, list: rows }) : fixture(url, request) })
+  const summary = result.reservations
+  assert.equal(summary.createdOrders, 4)
+  assert.equal(summary.activeRoomOrders, 3)
+  assert.equal(summary.hourlyRoomOrders, 1)
+  assert.equal(summary.canceledRoomOrders, 1)
+  assert.equal(summary.plannedTodayRoomOrders, 2)
+  assert.equal(summary.todayPlannedRoomNights, 1)
+  assert.equal(summary.futurePlannedRoomNights, 2)
+  assert.equal(summary.plannedRoomNights, 3)
+  assert.equal(summary.newPlannedRoomNightsInWindow, 2)
+  assert.deepEqual(summary.roomOrdersByChannel.CTRIP, { active: 1, hourly: 1, canceled: 1, today: 1, future: 0,
+    plannedRoomNights: 0, todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 })
+})
+
+test('keeps overnight counts unknown for unsupported or unverified hourly reservations', async () => {
+  const hourly = { checkinType: '5', starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00' }
+  const wrongRoom = reserve(1, hourly)
+  wrongRoom.reserveRoomList[0].priceList[0].resvRoomCode = 'OTHER-ROOM'
+  for (const row of [
+    reserve(1, { ...hourly, checkinType: '4' }),
+    reserve(1, { ...hourly, checkinType: '6' }),
+    reserve(1, { ...hourly, checkinType: '0' }),
+    reserve(1, { ...hourly, ends: '2026-12-02 00:00:00' }),
+    reserve(1, { ...hourly, ends: hourly.starts }),
+    reserve(1, { ...hourly, priceDates: ['2026-12-02'] }),
+    wrongRoom,
+  ]) {
+    const result = await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
+      ? success({ total: 2, list: [reserve(0), row] }) : fixture(url, request) })
+    assert.equal(result.reservations.activeRoomOrders, 2)
+    assert.equal(result.reservations.hourlyRoomOrders, row.checkinType === '5' ? 1 : 0)
+    assert.equal(result.reservations.plannedRoomNights, null)
+    assert.equal(result.reservations.roomOrdersByChannel.MEITUAN.plannedRoomNights, null)
+  }
 })
 
 test('rejects cross-store and expired read data and prevents NOSHOW from becoming a cancellation event', async () => {

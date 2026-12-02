@@ -147,14 +147,14 @@ test('Golden Swan archives only qualified native order aggregates and coverage',
       observedAt: '2026-09-14T16:00:00.000Z',
       coverage: { ...coverage, guestName: 'example-injected-value' },
       reservations: {
-        createdOrders: 37, newOrdersInWindow: 1, activeRoomOrders: 41, canceledRoomOrders: 2,
+        createdOrders: 37, newOrdersInWindow: 1, activeRoomOrders: 41, hourlyRoomOrders: 1, canceledRoomOrders: 2,
         plannedTodayRoomOrders: 25, plannedFutureRoomOrders: 16, plannedRoomNights: 46,
         todayPlannedRoomNights: 28, futurePlannedRoomNights: 18, newPlannedRoomNightsInWindow: 1,
         createdByChannel: { CTRIP: 21, MEITUAN: 16, guestName: 'example-injected-value' },
         newByChannel: { CTRIP: 1, MEITUAN: 0 },
         roomOrdersByChannel: {
           CTRIP: {
-            active: 23, canceled: 0, today: 14, future: 9, plannedRoomNights: 25,
+            active: 23, hourly: 1, canceled: 0, today: 14, future: 9, plannedRoomNights: 25,
             todayPlannedRoomNights: 15, futurePlannedRoomNights: 10, newPlannedRoomNightsInWindow: 1,
             orderId: 'example-injected-value',
           },
@@ -174,8 +174,10 @@ test('Golden Swan archives only qualified native order aggregates and coverage',
     assert.deepEqual(summary.coverage, coverage)
     assert.deepEqual(summary.reservations.createdByChannel, { CTRIP: 21, MEITUAN: 16 })
     assert.equal(summary.reservations.activeRoomOrders, 41)
+    assert.equal(summary.reservations.hourlyRoomOrders, 1)
     assert.equal(summary.reservations.plannedRoomNights, 46)
     assert.equal(summary.reservations.roomOrdersByChannel.CTRIP.plannedRoomNights, 25)
+    assert.equal(summary.reservations.roomOrdersByChannel.CTRIP.hourly, 1)
     assert.deepEqual(summary.reservations.newByChannel, { CTRIP: 1, MEITUAN: 0 })
     assert.deepEqual(summary.arrivals, nativeOrders.arrivals)
     assert.deepEqual(summary.cancellations, nativeOrders.cancellations)

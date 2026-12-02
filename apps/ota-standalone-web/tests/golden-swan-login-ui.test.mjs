@@ -136,6 +136,43 @@ test('a saved session can collect without starting a new CAPTCHA challenge', asy
   assert.match(renderToStaticMarkup(view.render()), /本次采集部分完成/u)
 })
 
+test('the repair introduction defers to the real Golden Swan session state', () => {
+  function repairView(sessionState, canConfigure = true, pmsSystemName = '金天鹅') {
+    let index = 0
+    const login = panel({ initial: { state: sessionState }, canConfigure })
+    const { StoreRepairPanel } = component('pages/StoreRepairPanel.tsx', {
+      react: { ...React, useEffect() {}, useCallback: callback => callback, useState(initial) {
+        const position = index++
+        return [position === 6 ? false : initial, () => {}]
+      } },
+      '../api/business': {}, '../api/trustedDevice': {},
+      '../domain/goldenSwan': component('domain/goldenSwan.ts'),
+      '../components/ConsoleUi': {
+        Icon: () => null, LoadingState: () => null,
+        Status: ({ children }) => React.createElement('span', null, children),
+      },
+      './TrustedDevicePanel': {}, './BieyanghongCookieRepairPanel': {},
+      './GoldenSwanLoginPanel': { GoldenSwanLoginPanel: () => login.render() },
+      '../ui/businessDisplay': {},
+    })
+    return renderToStaticMarkup(StoreRepairPanel({ context, hotelCode: '017',
+      pmsSystemCode: 'OTHER', pmsSystemName, canConfigure, onStatusChanged() {} }))
+  }
+  for (const [state, expected] of [
+    ['SESSION_SAVED', '登录会话已保存'], ['AUTHENTICATED', '登录已验证'],
+    ['WAITING_FOR_CAPTCHA', '等待填写验证码'], ['FAILED', '本次验证未完成'],
+  ]) {
+    const html = repairView(state)
+    assert.match(html, /登录状态见下方/u)
+    assert.ok(html.includes(expected), `missing actual state ${state}`)
+    assert.doesNotMatch(html, /等待登录验证/u)
+  }
+  const readOnly = repairView('SESSION_SAVED', false)
+  assert.match(readOnly, /请联系管理员核对登录状态/u)
+  assert.doesNotMatch(readOnly, /登录状态见下方|登录已验证/u)
+  assert.match(repairView('SESSION_SAVED', true, '其他厂家'), /待适配/u)
+})
+
 test('native room counts retain their room label without changing room-night metrics', () => {
   const { metricLabel } = component('ui/businessDisplay.ts')
   assert.equal(metricLabel('soldRooms', 'ROOM'), '当日已售房间')
@@ -155,11 +192,32 @@ test('native order panels keep failed date coverage unknown and preserve verifie
   const tree = GoldenSwanOrdersPanel({ summary })
   const row = find(tree, element => element.type === 'tr' && React.Children.toArray(element.props.children)[0]?.props?.children === '携程')
   const cells = React.Children.toArray(row.props.children).map(cell => cell.props.children)
-  assert.deepEqual(cells, ['携程', 1, 1, '—', '—', '—', 0, '—'])
+  assert.deepEqual(cells, ['携程', 1, 1, '—', '—', '—', '—', 0, '—'])
   const text = renderToStaticMarkup(tree)
   assert.match(text, /2027-06-01/u)
   assert.match(text, /不等同于已执行间夜/u)
   assert.match(text, /登记入住：本次来源读取未完成/u)
+})
+
+test('verified hourly rooms stay visible separately from planned overnight nights', () => {
+  const { GoldenSwanOrdersPanel } = component('pages/GoldenSwanOrdersPanel.tsx')
+  const summary = { businessDate: '2026-12-02', coverage: {
+    createdThrough: '2026-12-02 11:28:58', plannedFrom: '2026-12-02', plannedThrough: '2027-06-02',
+    hourFrom: '2026-12-02 10:28:59', hourThrough: '2026-12-02 11:28:58',
+  }, reservations: { createdOrders: 6, activeRoomOrders: 9, hourlyRoomOrders: 1,
+    createdByChannel: { CTRIP: 4, MEITUAN: 2 }, plannedRoomNights: 8,
+    plannedTodayRoomOrders: 6, plannedFutureRoomOrders: 3,
+    todayPlannedRoomNights: 5, futurePlannedRoomNights: 3,
+    roomOrdersByChannel: { CTRIP: { active: 7, hourly: 1, plannedRoomNights: 6, today: 4, future: 3, canceled: 0 } },
+  }, failures: {} }
+  const tree = GoldenSwanOrdersPanel({ summary })
+  const row = find(tree, element => element.type === 'tr' && React.Children.toArray(element.props.children)[0]?.props?.children === '携程')
+  const cells = React.Children.toArray(row.props.children).map(cell => cell.props.children)
+  assert.deepEqual(cells.slice(0, 5), ['携程', 4, 7, 1, 6])
+  const text = renderToStaticMarkup(tree)
+  assert.match(text, /含时租 1 房单/u)
+  assert.match(text, /8 间夜/u)
+  assert.match(text, /不计过夜间夜/u)
 })
 
 test('Golden Swan readiness requires real current-store provenance and preserves incomplete or stale states', () => {

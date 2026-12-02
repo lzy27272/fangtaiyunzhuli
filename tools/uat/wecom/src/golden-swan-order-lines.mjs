@@ -63,6 +63,8 @@ export const goldenSwanOrderLines = (snapshot, { maxBytes = Infinity } = {}) => 
   const dailyTotals = [
     `自然日${businessDate}截至${cutoff}｜预订单预抵${coverage.plannedFrom}至${coverage.plannedThrough}`,
     `预订单${text(reservations?.createdOrders)}单｜有效${text(reservations?.activeRoomOrders)}房单｜计划${text(reservations?.plannedRoomNights)}间夜`,
+    ...(count(reservations?.hourlyRoomOrders) > 0
+      ? [`时租${text(reservations.hourlyRoomOrders)}房单另计，不计过夜间夜`] : []),
     `登记入住${text(arrivals?.registeredRoomOrders)}房单｜取消事件${text(cancellations?.events)}次，涉及${text(cancellations?.affectedOrders)}母单`,
   ]
   const hourly = checkedHours ? [
