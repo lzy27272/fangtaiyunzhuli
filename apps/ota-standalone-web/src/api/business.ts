@@ -203,11 +203,18 @@ export interface PmsLoginConfigView {
 }
 
 export interface GoldenSwanLoginView {
-  state: 'NOT_STARTED' | 'SESSION_SAVED' | 'WAITING_FOR_CAPTCHA' | 'AUTHENTICATED' | 'FAILED' | 'EXPIRED'
+  state: 'NOT_STARTED' | 'SESSION_SAVED' | 'PREPARING' | 'WAITING_FOR_CAPTCHA' | 'VERIFYING' | 'AUTHENTICATED' | 'FAILED' | 'EXPIRED'
   challengeId?: string
   expiresAt?: string
-  captchaImage?: string
-  errorCode?: string
+  captchaImage?: string | null
+  errorCode?: string | null
+}
+
+export interface GoldenSwanMobileRepairLinkView {
+  path: string
+  expiresAt: string
+  hotelCode: string
+  hotelName: string
 }
 
 export interface ZhuzheShadowStatusView {
@@ -1729,9 +1736,16 @@ export function loadGoldenSwanLogin(context: HotelContext): Promise<GoldenSwanLo
   return authenticatedRequest(scopedPath(context, '/golden-swan-login'))
 }
 
-export function prepareGoldenSwanLogin(context: HotelContext): Promise<GoldenSwanLoginView> {
+export function issueGoldenSwanMobileRepairLink(context: HotelContext): Promise<GoldenSwanMobileRepairLinkView> {
+  return postCommand(scopedPath(context, '/golden-swan-login'), {
+    action: 'ISSUE_MOBILE_LINK', reasonCode: 'ISSUE_GOLDEN_SWAN_MOBILE_REPAIR',
+  })
+}
+
+export function prepareGoldenSwanLogin(context: HotelContext, expectedChallengeId?: string): Promise<GoldenSwanLoginView> {
   return postCommand(scopedPath(context, '/golden-swan-login'), {
     action: 'PREPARE', reasonCode: 'PREPARE_GOLDEN_SWAN_LOGIN',
+    ...(expectedChallengeId ? { refresh: true, expectedChallengeId } : {}),
   })
 }
 

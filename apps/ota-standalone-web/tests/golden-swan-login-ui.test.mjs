@@ -32,12 +32,12 @@ function find(element, predicate) {
   return null
 }
 function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submitResult = { state: 'AUTHENTICATED' },
+  loadLogin = async () => initial, prepareLogin = async () => challenge,
   collectionResult = { status: 'SUCCEEDED', successfulSourceCount: 3, sourceCount: 3 } } = {}) {
-  const state = [initial, '', false, '', ''], calls = []
-  let index = 0, changed = 0
-  const ref = { current: 0 }
+  const state = [initial, '', false, '', ''], calls = [], effects = []
+  let index = 0, changed = 0, ref
   const { GoldenSwanLoginPanel } = component('pages/GoldenSwanLoginPanel.tsx', {
-    react: { ...React, useEffect() {}, useRef: () => ref, useState(initial) {
+    react: { ...React, useEffect: effect => effects.push(effect), useRef: value => ref ??= { current: value }, useState(initial) {
       const position = index++
       if (!(position in state)) state[position] = initial
       return [state[position], value => {
@@ -45,7 +45,11 @@ function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submit
       }]
     } },
     '../api/business': {
-      prepareGoldenSwanLogin: async scope => { calls.push({ action: 'PREPARE', scope }); return challenge },
+      loadGoldenSwanLogin: loadLogin,
+      prepareGoldenSwanLogin: async (scope, expectedChallengeId) => {
+        calls.push({ action: 'PREPARE', scope, expectedChallengeId })
+        return prepareLogin(scope, expectedChallengeId)
+      },
       submitGoldenSwanLogin: async (scope, challengeId, captcha) => {
         calls.push({ action: 'SUBMIT', scope, challengeId, captcha }); return submitResult
       },
@@ -55,9 +59,10 @@ function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submit
     },
     '../ui/businessDisplay': { businessErrorMessage: () => '需要重新验证' },
   })
-  const render = () => {
+  const render = (scope = context) => {
     index = 0
-    return GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged: () => { changed += 1 } })
+    effects.length = 0
+    return GoldenSwanLoginPanel({ context: scope, canConfigure, onStatusChanged: () => { changed += 1 } })
   }
   const click = async name => {
     const button = find(render(), element => element.type === 'button' && element.props.children === name)
@@ -65,7 +70,11 @@ function panel({ initial = { state: 'NOT_STARTED' }, canConfigure = true, submit
     button.props.onClick()
     await new Promise(resolve => setImmediate(resolve))
   }
-  return { state, calls, render, click, changed: () => changed }
+  const mount = scope => {
+    render(scope)
+    return effects[0]()
+  }
+  return { state, calls, render, click, mount, changed: () => changed }
 }
 
 test('Golden Swan CAPTCHA step has one action that submits the code and collects once', async () => {
@@ -77,7 +86,7 @@ test('Golden Swan CAPTCHA step has one action that submits the code and collects
   assert.ok(find(tree, element => element.type === 'img' && element.props.src === challenge.captchaImage))
   assert.equal(find(tree, element => element.type === 'button' && element.props.children === '验证并采集').props.disabled, true)
   assert.equal(find(tree, element => element.type === 'button' && element.props.children === '获取验证码'), null)
-  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '重新获取验证码'), null)
+  assert.equal(find(tree, element => element.type === 'button' && element.props.children === '重新获取验证码').props.className, 'secondary')
   find(tree, element => element.type === 'input').props.onChange({ target: { value: 'aB12' } })
   await view.click('验证并采集')
   assert.equal(view.calls[1].challengeId, challenge.challengeId)
@@ -106,6 +115,52 @@ test('failed, expired and missing CAPTCHA states require a new manual connection
   const invalidImage = panel({ initial: { ...challenge, captchaImage: 'https://external.example/captcha.png' } })
   assert.equal(find(invalidImage.render(), element => element.type === 'img'), null)
   assert.equal(find(invalidImage.render(), element => element.type === 'button' && element.props.children === '验证并采集').props.disabled, true)
+  await invalidImage.click('重新获取验证码')
+  assert.equal(invalidImage.calls[0].expectedChallengeId, challenge.challengeId)
+})
+
+test('refreshes the current CAPTCHA and drops the answer for the previous image', async () => {
+  const next = { ...challenge, challengeId: 'replacement-challenge' }
+  const view = panel({ initial: challenge, prepareLogin: async () => next })
+  find(view.render(), element => element.type === 'input').props.onChange({ target: { value: 'aB12' } })
+  await view.click('重新获取验证码')
+  assert.deepEqual(view.calls, [{ action: 'PREPARE', scope: context, expectedChallengeId: challenge.challengeId }])
+  assert.equal(view.state[0].challengeId, next.challengeId)
+  assert.equal(find(view.render(), element => element.type === 'input').props.value, '')
+})
+
+test('ignores late status and action responses, and resets pending controls when switching hotels', async () => {
+  const { promise: initialRead, resolve: statusArrived } = Promise.withResolvers()
+  const { promise: nextCode, resolve: codeArrived } = Promise.withResolvers()
+  const saved = { state: 'SESSION_SAVED' }
+  const nextHotel = { ...context, hotelId: 'synthetic-018' }
+  const view = panel({
+    loadLogin: scope => scope === context ? initialRead : Promise.resolve(saved),
+    prepareLogin: (_, expectedChallengeId) => expectedChallengeId ? nextCode : challenge,
+  })
+  const unmount = view.mount()
+  await view.click('获取验证码')
+  statusArrived(saved)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(view.state[0].challengeId, challenge.challengeId)
+  await view.click('重新获取验证码')
+  assert.equal(view.state[2], true)
+  unmount()
+  view.mount(nextHotel)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(view.state[2], false)
+  codeArrived({ ...challenge, challengeId: 'old-hotel-replacement' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(view.state[0], saved)
+})
+
+test('shows preparation and verification progress without exposing a stale CAPTCHA form', () => {
+  for (const [state, label] of [['PREPARING', '正在获取验证码'], ['VERIFYING', '正在验证验证码']]) {
+    const view = panel({ initial: { ...challenge, state } })
+    const tree = view.render()
+    assert.match(renderToStaticMarkup(tree), new RegExp(label, 'u'))
+    assert.equal(find(tree, element => element.type === 'img' || element.type === 'input' || element.type === 'button'), null)
+  }
 })
 
 test('pressing Enter verifies the entered code and reports a partial collection accurately', async () => {
@@ -153,6 +208,7 @@ test('the repair introduction defers to the real Golden Swan session state', () 
       },
       './TrustedDevicePanel': {}, './BieyanghongCookieRepairPanel': {},
       './GoldenSwanLoginPanel': { GoldenSwanLoginPanel: () => login.render() },
+      './GoldenSwanMobileRepairLink': { GoldenSwanMobileRepairLink: () => null },
       '../ui/businessDisplay': {},
     })
     return renderToStaticMarkup(StoreRepairPanel({ context, hotelCode: '017',

@@ -118,6 +118,9 @@ test('017 human authorization stores only scoped encrypted session and normal co
     assert.equal(operatorLogin.status, 200)
     assert.equal((await storeRequest(app, loginPath, undefined, operatorLogin.body.accessToken)).status, 403)
     assert.equal((await storeRequest(app, loginPath, prepare, operatorLogin.body.accessToken)).status, 403)
+    assert.equal((await storeRequest(app, loginPath, {
+      action: 'ISSUE_MOBILE_LINK', reasonCode: 'ISSUE_GOLDEN_SWAN_MOBILE_REPAIR',
+    }, operatorLogin.body.accessToken)).status, 403)
 
     const initial = await storeRequest(app, loginPath)
     assert.equal(initial.status, 200)
@@ -211,6 +214,75 @@ test('017 human authorization stores only scoped encrypted session and normal co
       app.child.kill()
       await once(app.child, 'exit')
     }
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('a single-store phone link repairs and reads PMS without console login or configuration changes', { timeout: 25_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'golden-swan-mobile-api-'))
+  let app
+  try {
+    await write(root, 'simulation-hotels.json', [{ ...hotel(targetId, '017', '金天鹅'), pmsChangedAt: '2026-12-01T00:00:00.000Z' }, hotel(unknownId, '018', '示例未适配厂家')])
+    await write(root, 'report-sources.json', { [targetId]: reports, [unknownId]: [] })
+    await write(root, 'pms-login-secrets.json', {
+      [targetId]: encryptCookie(JSON.stringify(credentials), secretKey, `pms-login:${targetId}`),
+    })
+    app = await start(root)
+    const issue = { action: 'ISSUE_MOBILE_LINK', reasonCode: 'ISSUE_GOLDEN_SWAN_MOBILE_REPAIR' }
+    const mobile = async (suffix, token, body, origin) => {
+      const response = await fetch(`${app.origin}/api/v1/golden-swan-repair${suffix}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers: { ...(token ? { Authorization: `Repair ${token}` } : {}),
+          ...(origin ? { Origin: origin } : {}), 'Content-Type': 'application/json' },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+      return { status: response.status, body: await response.json(), headers: response.headers }
+    }
+    const html = await fetch(`${app.origin}/api/v1/golden-swan-repair`)
+    assert.equal(html.status, 200)
+    assert.match(html.headers.get('content-security-policy'), /img-src 'self' data:/u)
+    assert.match(html.headers.get('cache-control'), /no-store/u)
+    assert.equal((await mobile('/status')).status, 404)
+    const issued = await storeRequest(app, loginPath, issue)
+    assert.equal(issued.status, 200)
+    assert.match(issued.body.data.path, /^\/api\/v1\/ota-console\/golden-swan-repair#[A-Za-z0-9_-]{43}$/u)
+    const token = issued.body.data.path.split('#')[1]
+    assert.equal((await mobile('/status', token)).body.data.state, 'IDLE')
+    assert.equal((await mobile('/prepare', token, { hotelId: unknownId })).status, 400)
+    assert.equal((await mobile('/prepare', token, {}, 'https://untrusted.example')).status, 403)
+    const waiting = await mobile('/prepare', token, {})
+    assert.equal(waiting.body.data.state, 'WAITING_FOR_CAPTCHA')
+    assert.match(waiting.body.data.captchaImage, /^data:image\/png;base64,/u)
+    assert.doesNotMatch(JSON.stringify(waiting.body), /example-native|example-(?:hotel|group)|synthetic-tenant/u)
+    assert.equal((await mobile('/submit', token, { challengeId: 'wrong', captcha: 'A1b2' })).status, 400)
+    const complete = await mobile('/submit', token, { challengeId: waiting.body.data.challengeId, captcha: 'A1b2' })
+    assert.equal(complete.status, 200, JSON.stringify(complete.body))
+    assert.equal(complete.body.data.state, 'COMPLETE')
+    assert.equal(complete.body.data.collection.status, 'SUCCEEDED')
+    assert.equal(complete.body.data.collection.successfulSourceCount, 7)
+    assert.equal(complete.body.data.captchaImage, null)
+    assert.equal((await mobile('/submit', token, { challengeId: waiting.body.data.challengeId, captcha: 'A1b2' })).status, 400)
+    assert.equal((await mobile('/status', token)).body.data.state, 'COMPLETE')
+    const directory = await read(root, 'simulation-hotels.json')
+    assert.equal(directory.find(h => h.hotelId === targetId).collectionEnabled, false)
+    assert.equal(directory.find(h => h.hotelId === targetId).messageEnabled, false)
+    const [snapshot] = (await read(root, 'live-report-snapshots.json'))[targetId]
+    assert.equal(snapshot.completeness, 'COMPLETE')
+    const secretRecords = await read(root, 'report-source-cookie-secrets.json')
+    assert.deepEqual(Object.keys(secretRecords), [targetId])
+    const replacement = await storeRequest(app, loginPath, issue)
+    assert.equal((await mobile('/status', token)).status, 404)
+    const nextToken = replacement.body.data.path.split('#')[1]
+    await storeRequest(app, '/pms-login-config', { reasonCode: 'UPDATE_PMS_LOGIN_CREDENTIALS',
+      credentialUpdate: { action: 'REPLACE', authMode: 'PASSWORD', ...credentials, password: 'example-changed-password' },
+    })
+    assert.equal((await mobile('/status', nextToken)).status, 404)
+    assert.equal((await storeRequest(app, loginPath, issue, app.token, unknownId)).status, 400)
+    const network = (await readFile(join(root, 'network.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
+    assert.equal(network.length, 12)
+    assert.ok(network.every(call => call.gateway))
+  } finally {
+    if (app?.child.exitCode === null) { app.child.kill(); await once(app.child, 'exit') }
     await rm(root, { recursive: true, force: true })
   }
 })

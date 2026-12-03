@@ -244,6 +244,9 @@ export const parseWeComRepairBotText = (value) => {
   const content = String(value ?? '').trim()
   const pairing = content.match(/^(?:绑定|\/bind)\s+(\d{6})$/iu)
   if (pairing) return { type: 'PAIR', pairingCode: pairing[1] }
+  const mobileRepair = content.match(/^(?:修复|手机修复)\s*(\d{3})$/u)
+    ?? content.match(/^(\d{3})\s*(?:修复|手机修复)$/u)
+  if (mobileRepair) return { type: 'MOBILE_REPAIR', hotelCode: mobileRepair[1] }
   const yilianRepair = content.match(
     /^(?:恢复|快速恢复|一键恢复)\s*(\d{3})$/u,
   ) ?? content.match(

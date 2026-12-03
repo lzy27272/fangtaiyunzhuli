@@ -17,6 +17,7 @@ import { Icon, LoadingState, Status } from '../components/ConsoleUi'
 import { TrustedDevicePanel } from './TrustedDevicePanel'
 import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
 import { GoldenSwanLoginPanel } from './GoldenSwanLoginPanel'
+import { GoldenSwanMobileRepairLink } from './GoldenSwanMobileRepairLink'
 import { isGoldenSwanVendor } from '../domain/goldenSwan'
 import {
   businessCodeLabel,
@@ -337,6 +338,9 @@ export function StoreRepairPanel({
           ? canConfigure ? '登录状态见下方' : '请联系管理员核对登录状态'
           : '待适配'}</Status>
       </section>
+      {canConfigure && goldenSwan ? <GoldenSwanMobileRepairLink
+        key={`mobile:${context.tenantId}:${context.hotelId}`} context={context} hotelCode={hotelCode} canConfigure={canConfigure}
+      /> : null}
       {canConfigure && goldenSwan ? <GoldenSwanLoginPanel
         key={`${context.tenantId}:${context.hotelId}`} context={context} canConfigure={canConfigure} onStatusChanged={onStatusChanged}
       /> : null}

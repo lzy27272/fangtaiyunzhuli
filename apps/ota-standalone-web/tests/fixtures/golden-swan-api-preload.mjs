@@ -76,7 +76,10 @@ globalThis.fetch = async (input, options) => {
 function createBrowserBoundaryFixture() {
   const pending = new Map()
   return {
-    status: ({ hotel }) => pending.get(hotel.hotelId)?.view ?? null,
+    status: ({ hotel, configSignature }) => {
+      const current = pending.get(hotel.hotelId)
+      return current && (!configSignature || current.configSignature === configSignature) ? current.view : null
+    },
     async prepare({ hotel, credentials, portalUrl, store, configSignature }) {
       if (portalUrl !== 'https://pms.tianehui.cn/pms/' || credentials.username !== 'example-native-user'
         || !credentials.password.startsWith('example-') || !/^[0-9a-f]{64}$/u.test(configSignature)
@@ -90,15 +93,17 @@ function createBrowserBoundaryFixture() {
       pending.set(hotel.hotelId, { configSignature, store, view })
       return view
     },
-    async submit({ hotel, challengeId, captcha, configSignature }) {
+    async submit({ hotel, challengeId, captcha, configSignature, onAuthenticated }) {
       const challenge = pending.get(hotel.hotelId)
       if (challenge?.configSignature !== configSignature || challenge.view.challengeId !== challengeId) {
         throw new Error('GOLDEN_SWAN_LOGIN_CHALLENGE_CHANGED')
       }
       if (challenge.view.state !== 'WAITING_FOR_CAPTCHA') return challenge.view
       if (captcha !== 'A1b2') throw new Error('GOLDEN_SWAN_CAPTCHA_INVALID')
+      const session = { ...challenge.store, ticket: 'example-native-session' }
+      if (onAuthenticated) await onAuthenticated(session)
+      else challenge.session = session
       challenge.view = { ...challenge.view, state: 'AUTHENTICATED', captchaImage: null }
-      challenge.session = { ...challenge.store, ticket: 'example-native-session' }
       return challenge.view
     },
     takeSession({ hotel, challengeId, configSignature }) {

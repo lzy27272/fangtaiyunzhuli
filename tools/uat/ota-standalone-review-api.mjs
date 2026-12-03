@@ -42,6 +42,8 @@ import {
 } from './zhuzhe-016-wecom-brief.mjs'
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
 import { createGoldenSwanLoginManager } from './golden-swan-login.mjs'
+import { createGoldenSwanMobileRepair } from './golden-swan-mobile-repair.mjs'
+import { renderGoldenSwanMobileRepairPage, renderGoldenSwanMobileRepairClientScript } from './golden-swan-mobile-repair-page.mjs'
 import { collectGoldenSwanOrders } from './golden-swan-orders.mjs'
 import {
   collectGoldenSwanReports,
@@ -1641,16 +1643,21 @@ const pmsLoginSecretFor = (hotelId) => {
 
 const goldenSwanLoginManager = createGoldenSwanLoginManager()
 const goldenSwanSavedChallenges = new Map()
+const goldenSwanReauthSignatures = new Map()
+const goldenSwanMobileNoticeLocks = new Map()
+const goldenSwanMobileNoticeTimes = new Map()
 
 const goldenSwanConfigSignature = hotel => createHash('sha256').update(JSON.stringify({
   tenantId: hotel.tenantId,
   hotelId: hotel.hotelId,
   pmsSystemName: hotel.pmsSystemName,
+  pmsSystemCode: hotel.pmsSystemCode,
+  pmsChangedAt: hotel.pmsChangedAt ?? null,
   credentials: pmsLoginSecretsByHotel.get(hotel.hotelId) ?? null,
   sources: reportSourcesByHotel.get(hotel.hotelId) ?? [],
 })).digest('hex')
 
-const prepareGoldenSwanLogin = async hotel => {
+const prepareGoldenSwanLogin = async (hotel, { refresh = false, expectedChallengeId } = {}) => {
   const credentials = pmsLoginSecretFor(hotel.hotelId)
   if (credentials?.authMode !== 'PASSWORD' || !credentials.password) {
     throw new Error('PMS_LOGIN_CREDENTIALS_MISSING')
@@ -1661,6 +1668,7 @@ const prepareGoldenSwanLogin = async hotel => {
     portalUrl: credentials.portalUrl ?? 'https://pms.tianehui.cn/pms/',
     store: goldenSwanStoreFor(reportSourcesByHotel.get(hotel.hotelId) ?? []),
     configSignature: goldenSwanConfigSignature(hotel),
+    refresh, expectedChallengeId,
   })
 }
 
@@ -1707,6 +1715,85 @@ const saveGoldenSwanSession = (hotel, session) => {
     else cookieSecretsByHotel.delete(hotel.hotelId)
     throw error
   }
+}
+
+const goldenSwanMobileScope = hotelId => {
+  const hotel = hotels.find(candidate => candidate.hotelId === hotelId)
+  if (!hotel || !isGoldenSwanHotel(hotel) || pmsSystemChangeBlockedHotelIds.has(hotelId)) throw new Error('GOLDEN_SWAN_SCOPE_INVALID')
+  const credentials = pmsLoginSecretFor(hotelId)
+  if (credentials?.authMode !== 'PASSWORD' || !credentials.password) throw new Error('PMS_LOGIN_CREDENTIALS_MISSING')
+  goldenSwanStoreFor(reportSourcesByHotel.get(hotelId) ?? [])
+  return { tenantId: hotel.tenantId, hotelId, hotelCode: hotel.hotelCode, hotelName: hotel.hotelName,
+    vendorKey: 'OTHER:金天鹅', configSignature: goldenSwanConfigSignature(hotel) }
+}
+
+const goldenSwanMobileHotel = scope => {
+  const current = goldenSwanMobileScope(scope.hotelId)
+  if (current.tenantId !== scope.tenantId || current.configSignature !== scope.configSignature) {
+    throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
+  }
+  return hotels.find(hotel => hotel.hotelId === scope.hotelId)
+}
+
+const submitGoldenSwanLoginAndSave = async (hotel, { challengeId, captcha }) => {
+  if (pmsSystemChangeBlockedHotelIds.has(hotel.hotelId)) throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
+  const signature = goldenSwanConfigSignature(hotel)
+  const state = await goldenSwanLoginManager.submit({ hotel, challengeId, captcha, configSignature: signature,
+    onAuthenticated: session => {
+      if (pmsSystemChangeBlockedHotelIds.has(hotel.hotelId)
+        || goldenSwanConfigSignature(selectedHotel(hotel.hotelId)) !== signature) {
+        throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
+      }
+      saveGoldenSwanSession(hotel, session)
+      goldenSwanSavedChallenges.set(hotel.hotelId, challengeId)
+      goldenSwanReauthSignatures.delete(hotel.hotelId)
+    },
+  })
+  if (goldenSwanConfigSignature(selectedHotel(hotel.hotelId)) !== signature) throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
+  if (state.state === 'AUTHENTICATED' && goldenSwanSavedChallenges.get(hotel.hotelId) !== challengeId) {
+    throw new Error('GOLDEN_SWAN_LOGIN_CHALLENGE_CHANGED')
+  }
+  return state
+}
+
+const goldenSwanMobileRepair = createGoldenSwanMobileRepair({
+  resolveScope: goldenSwanMobileScope,
+  prepareLogin: (scope, options) => prepareGoldenSwanLogin(goldenSwanMobileHotel(scope), options),
+  submitLogin: (scope, body) => submitGoldenSwanLoginAndSave(goldenSwanMobileHotel(scope), body),
+  collectPms: scope => collectLiveFor(scope.hotelId, { goldenSwanRepairOnly: true, goldenSwanRepairScope: scope }),
+})
+
+const goldenSwanMobileLink = hotelId => {
+  const issued = goldenSwanMobileRepair.issue(hotelId)
+  return { path: `/api/v1/ota-console/golden-swan-repair#${issued.token}`, expiresAt: issued.expiresAt,
+    hotelCode: issued.hotelCode, hotelName: issued.hotelName }
+}
+
+const notifyGoldenSwanMobileRepair = async (hotel, { requesterSha256 = null, requestKey = null } = {}) => {
+  if (!weComRepairBotReady() || !trustedDevicePublicOrigin) return null
+  const recipients = weComRepairBotActionRecipientsForHotel(hotel.hotelId)
+    .map(fingerprintWeComRepairBotValue).filter(value => !requesterSha256 || value === requesterSha256)
+  if (!recipients.length) return null
+  const signature = goldenSwanConfigSignature(hotel)
+  const last = goldenSwanMobileNoticeTimes.get(hotel.hotelId)
+  if (!requestKey && last?.signature === signature && Date.now() - last.at < 30 * 60_000) return null
+  if (goldenSwanMobileNoticeLocks.has(hotel.hotelId)) {
+    if (requesterSha256) throw new Error('GOLDEN_SWAN_MOBILE_REPAIR_BUSY')
+    return goldenSwanMobileNoticeLocks.get(hotel.hotelId)
+  }
+  const operation = (async () => {
+    const link = goldenSwanMobileLink(hotel.hotelId)
+    const url = new URL(link.path, trustedDevicePublicOrigin).href
+    const result = await deliverWeComRepairBotDirectMessage({ hotelId: hotel.hotelId,
+      messageKey: `${hotel.hotelId}:GOLDEN_SWAN_MOBILE:${requestKey ?? randomUUID()}`,
+      deliveryType: 'PMS_REPAIR_REQUIRED', requireActionAuthorization: true, recipientSha256s: recipients,
+      content: `${hotel.hotelCode} · ${hotel.hotelName}\n手机登录验证与采集：${url}\n链接30分钟内有效，仅限本店。打开后获取图片验证码，验证后自动读取PMS报表，无需登录管理后台。链接失效可私聊发送“修复 ${hotel.hotelCode}”。`,
+    })
+    if (result?.deliveredPartCount > 0) goldenSwanMobileNoticeTimes.set(hotel.hotelId, { signature, at: Date.now() })
+    return result
+  })()
+  goldenSwanMobileNoticeLocks.set(hotel.hotelId, operation)
+  try { return await operation } finally { goldenSwanMobileNoticeLocks.delete(hotel.hotelId) }
 }
 
 const applyPmsLoginUpdate = (hotel, secret, update) => {
@@ -5298,6 +5385,18 @@ const repairHtml = (response) => {
   response.end(content)
 }
 
+const goldenSwanMobileAsset = (response, script = false) => {
+  const content = script ? renderGoldenSwanMobileRepairClientScript() : renderGoldenSwanMobileRepairPage()
+  response.writeHead(200, {
+    'content-type': script ? 'application/javascript; charset=utf-8' : 'text/html; charset=utf-8',
+    'content-length': Buffer.byteLength(content), 'cache-control': 'no-store, max-age=0',
+    'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY',
+    ...(script ? {} : { 'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'; img-src 'self' data:; connect-src 'self'; style-src 'unsafe-inline'; script-src 'self'",
+      'permissions-policy': 'camera=(), geolocation=(), microphone=(), payment=(), usb=()' }),
+  })
+  response.end(content)
+}
+
 const repairClientScript = (response) => {
   const content = renderLuopanRepairClientScript()
   response.writeHead(200, {
@@ -6813,7 +6912,7 @@ const collectLuopanLiveFor = async (
   }
 }
 
-const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDueOnly }) => {
+const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDueOnly, goldenSwanRepairOnly = false }) => {
   const hotel = selectedHotel(hotelId)
   const sources = reportSourcesByHotel.get(hotelId) ?? []
   const store = goldenSwanStoreFor(sources)
@@ -6821,11 +6920,9 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
   const credentials = pmsLoginSecretFor(hotelId)
   const ticket = goldenSwanTicketFor(hotel, sources, store)
   const requireLogin = async () => {
+    if (publishSnapshot) goldenSwanReauthSignatures.set(hotelId, signature)
     if (credentials?.authMode === 'PASSWORD') {
-      const state = await prepareGoldenSwanLogin(hotel)
-      if (state.state !== 'WAITING_FOR_CAPTCHA') {
-        throw new Error(state.errorCode ?? 'GOLDEN_SWAN_LOGIN_NOT_COMPLETED')
-      }
+      if (publishSnapshot && !goldenSwanRepairOnly) void notifyGoldenSwanMobileRepair(hotel).catch(() => {})
       throw new Error('GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED')
     }
     throw new Error('GOLDEN_SWAN_SESSION_REAUTH_REQUIRED')
@@ -6847,6 +6944,7 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
   if (goldenSwanConfigSignature(selectedHotel(hotelId)) !== signature) {
     throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
   }
+  if (publishSnapshot) goldenSwanReauthSignatures.delete(hotelId)
   if (publishSnapshot) {
     result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
     appendAndPersistSnapshot(liveSnapshotStore, liveSnapshotPath, result.snapshot)
@@ -6857,7 +6955,7 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
         updatedAt: new Date().toISOString() })
       persistBusinessDayControls()
     }
-    if (result.snapshot.completeness === 'COMPLETE' && !hotel.collectionEnabled) {
+    if (!goldenSwanRepairOnly && result.snapshot.completeness === 'COMPLETE' && !hotel.collectionEnabled) {
       hotel.collectionEnabled = true
       hotel.rowVersion += 1
       try { persistSimulationHotels() } catch (error) {
@@ -6867,14 +6965,15 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
       }
     }
   }
-  const otaRefreshes = publishSnapshot
+  const otaRefreshes = publishSnapshot && !goldenSwanRepairOnly
     ? await refreshEnabledOtaSourcesFor(hotelId, { dueOnly: otaRefreshDueOnly }) : []
   return { ...result, otaRefreshes }
 }
 
 const collectLiveFor = async (
   hotelId,
-  { otaRefreshDueOnly = false, publishSnapshot = true, forecastRepairOnly = false } = {},
+  { otaRefreshDueOnly = false, publishSnapshot = true, forecastRepairOnly = false, goldenSwanRepairOnly = false,
+    goldenSwanRepairScope = null } = {},
 ) => {
   if (activeLuopanRepairsByHotel.has(hotelId)) {
     throw new Error('LUOPAN_REAUTH_IN_PROGRESS')
@@ -6888,13 +6987,20 @@ const collectLiveFor = async (
   const collectionLockKey = publishSnapshot
     ? hotelId
     : `${hotelId}:ISOLATED_NON_PUBLISHING`
+  if (goldenSwanRepairOnly) {
+    while (liveCollectionLocks.has(collectionLockKey)) {
+      await liveCollectionLocks.get(collectionLockKey).catch(() => {})
+    }
+    if (goldenSwanRepairScope?.hotelId !== hotelId) throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
+    goldenSwanMobileHotel(goldenSwanRepairScope)
+  }
   const running = liveCollectionLocks.get(collectionLockKey)
   if (running) return running
 
   const operation = (async () => {
     const hotel = selectedHotel(hotelId)
     if (isGoldenSwanHotel(hotel)) {
-      return collectGoldenSwanLiveFor(hotelId, { publishSnapshot, otaRefreshDueOnly })
+      return collectGoldenSwanLiveFor(hotelId, { publishSnapshot, otaRefreshDueOnly, goldenSwanRepairOnly })
     }
     if (hotel.pmsSystemCode === 'OTHER') {
       throw new Error('PMS_ADAPTER_NOT_READY')
@@ -7164,7 +7270,7 @@ const collectLiveFor = async (
   try {
     const result = await operation
     const hotel = selectedHotel(hotelId)
-    if (publishSnapshot && hotel.pmsChangedAt && !hotel.collectionEnabled
+    if (publishSnapshot && !goldenSwanRepairOnly && hotel.pmsChangedAt && !hotel.collectionEnabled
       && result?.run?.status === 'SUCCEEDED'
       && result.run.sourceCount > 0
       && result.run.successfulSourceCount === result.run.sourceCount
@@ -10688,6 +10794,28 @@ const handleWeComRepairBotText = async (frame, replyText) => {
     return
   }
 
+  if (command.type === 'MOBILE_REPAIR' || command.type === 'YILIAN_REPAIR'
+    && hotels.some(hotel => hotel.hotelCode === command.hotelCode && isGoldenSwanHotel(hotel)
+      && weComRepairBotActionAuthorizedForHotel(userId, hotel.hotelId))) {
+    const matches = hotels.filter(candidate => candidate.hotelCode === command.hotelCode && isGoldenSwanHotel(candidate)
+      && weComRepairBotActionAuthorizedForHotel(userId, candidate.hotelId))
+    const hotel = matches.length === 1 ? matches[0] : null
+    if (!hotel) {
+      await replyText(frame, '当前账号未获该门店的手机修复权限。'); return
+    }
+    try {
+      const result = await notifyGoldenSwanMobileRepair(hotel, {
+        requesterSha256: fingerprintWeComRepairBotValue(userId), requestKey: consumed.messageHash,
+      })
+      await replyText(frame, result?.deliveredPartCount > 0 ? '本店手机修复链接已通过私聊发送，打开即可获取图片验证码，无需登录管理后台。'
+        : '手机修复私聊未连接，请联系已配置的门店修复管理员。')
+    } catch (error) {
+      await replyText(frame, error?.message === 'GOLDEN_SWAN_MOBILE_REPAIR_BUSY'
+        ? '本店修复链接正在发送，请稍后重新发送“修复”。'
+        : '本次手机修复链接未能生成，请稍后重试；本店须先配置账号密码。')
+    }
+    return
+  }
   if (command.type === 'YILIAN_REPAIR') {
     const hotel = authorizedYilianHotelForWeCom(
       userId,
@@ -10793,6 +10921,9 @@ const handleWeComRepairBotText = async (frame, replyText) => {
         return `${hotel.hotelCode}：恢复未完成，状态码 ${status.lastErrorCode ?? status.state}。`
       })
     statusLines.push(...yilianStatusLines)
+    const goldenCodes = hotels.filter(hotel => isGoldenSwanHotel(hotel) && authorizedForUser(hotel.hotelId))
+      .map(hotel => hotel.hotelCode)
+    if (goldenCodes.length) statusLines.push(`金天鹅手机验证可发送“修复 ${goldenCodes[0]}”，在私聊安全链接中处理，无需登录后台。`)
     await replyText(
       frame,
       statusLines.length > 0
@@ -11244,6 +11375,9 @@ const scheduledPmsRepairAlertTick = async (now = new Date()) => {
     if (!pmsRepairNoticeAvailableFor(hotel)) return null
     const incident = currentPmsRepairIncidentForHotel(hotel, now)
     if (!incident) return null
+    if (isGoldenSwanHotel(hotel) && goldenSwanReauthSignatures.get(hotel.hotelId) === goldenSwanConfigSignature(hotel)) {
+      try { return await notifyGoldenSwanMobileRepair(hotel) } catch { return null }
+    }
     const providerLastErrorCode = hotel.pmsSystemCode === 'LUOPAN_CLOUD'
       ? luopanBrowserConfigRecordFor(hotel.hotelId).lastErrorCode
       : hotel.pmsSystemCode === 'YILIAN_CLOUD'
@@ -14287,6 +14421,40 @@ const server = createServer(async (request, response) => {
       return
     }
 
+    if (request.method === 'GET' && ['/api/v1/golden-swan-repair', '/api/v1/golden-swan-repair/client.js'].includes(path)) {
+      goldenSwanMobileAsset(response, path.endsWith('/client.js'))
+      return
+    }
+    if (['/api/v1/golden-swan-repair/status', '/api/v1/golden-swan-repair/prepare', '/api/v1/golden-swan-repair/submit'].includes(path)) {
+      const statusRequest = path.endsWith('/status')
+      if (request.method !== (statusRequest ? 'GET' : 'POST')) { json(response, 405, { code: 'METHOD_NOT_ALLOWED' }); return }
+      const token = repairTokenFrom(request)
+      if (!goldenSwanMobileRepair.status(token)) {
+        json(response, 404, { code: 'GOLDEN_SWAN_MOBILE_REPAIR_LINK_UNAVAILABLE' }); return
+      }
+      if (statusRequest) { json(response, 200, { data: goldenSwanMobileRepair.status(token) }); return }
+      const origin = request.headers.origin
+      if (origin && origin !== trustedDevicePublicOrigin) {
+        json(response, 403, { code: 'GOLDEN_SWAN_MOBILE_REPAIR_ORIGIN_INVALID' }); return
+      }
+      const body = await readBody(request)
+      const allowed = path.endsWith('/submit') ? ['challengeId', 'captcha'] : []
+      if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).some(key => !allowed.includes(key))) {
+        json(response, 400, { code: 'GOLDEN_SWAN_MOBILE_REPAIR_REQUEST_INVALID' }); return
+      }
+      try {
+        const data = path.endsWith('/submit')
+          ? await goldenSwanMobileRepair.submit(token, { challengeId: body.challengeId, captcha: body.captcha })
+          : await goldenSwanMobileRepair.prepare(token)
+        json(response, 200, { data })
+      } catch (error) {
+        const code = /^GOLDEN_SWAN_MOBILE_REPAIR_[A-Z_]+$/u.test(error?.message ?? '')
+          ? error.message : 'GOLDEN_SWAN_MOBILE_REPAIR_REQUEST_FAILED'
+        json(response, /LINK_UNAVAILABLE/.test(code) ? 404 : /BUSY/.test(code) ? 409
+          : /LIMIT|THROTTLED/.test(code) ? 429 : 400, { code })
+      } finally { body.captcha = null }
+      return
+    }
     if (
       request.method === 'GET'
       && path === '/api/v1/luopan-repair'
@@ -16033,41 +16201,35 @@ const server = createServer(async (request, response) => {
         if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
         if (!isGoldenSwanHotel(selected)) throw new Error('GOLDEN_SWAN_SCOPE_INVALID')
         if (request.method === 'GET') {
-          let state = goldenSwanLoginManager.status({ hotel: selected })
-          if (!state) {
+          const signature = goldenSwanConfigSignature(selected)
+          let state = goldenSwanLoginManager.status({ hotel: selected, configSignature: signature })
+          if (!state || ['FAILED', 'EXPIRED'].includes(state.state)) {
             const sources = reportSourcesByHotel.get(hotelId) ?? []
             let saved = false
             try { saved = Boolean(goldenSwanTicketFor(selected, sources, goldenSwanStoreFor(sources))) } catch { /* Invalid saved credentials still require login. */ }
-            state = { state: saved ? 'SESSION_SAVED' : 'NOT_STARTED' }
+            if (saved && goldenSwanReauthSignatures.get(hotelId) !== signature) state = { state: 'SESSION_SAVED' }
+            else state ??= { state: 'NOT_STARTED' }
           }
           json(response, 200, { data: state })
           return
         }
         const body = await readBody(request)
+        if (body.action === 'ISSUE_MOBILE_LINK' && body.reasonCode === 'ISSUE_GOLDEN_SWAN_MOBILE_REPAIR') {
+          json(response, 200, { data: goldenSwanMobileLink(hotelId) })
+          return
+        }
         if (body.action === 'PREPARE' && body.reasonCode === 'PREPARE_GOLDEN_SWAN_LOGIN') {
-          json(response, 200, { data: await prepareGoldenSwanLogin(selected) })
+          json(response, 200, { data: await prepareGoldenSwanLogin(selected,
+            { refresh: body.refresh === true, expectedChallengeId: body.expectedChallengeId }) })
           return
         }
         if (body.action !== 'SUBMIT' || body.reasonCode !== 'SUBMIT_GOLDEN_SWAN_LOGIN') {
           throw new Error('GOLDEN_SWAN_LOGIN_REQUEST_INVALID')
         }
-        const signature = goldenSwanConfigSignature(selected)
-        const state = await goldenSwanLoginManager.submit({ hotel: selected,
-          challengeId: body.challengeId, captcha: body.captcha, configSignature: signature })
-        if (goldenSwanConfigSignature(selectedHotel(hotelId)) !== signature) {
-          throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_CHANGED')
-        }
-        if (state.state === 'AUTHENTICATED') {
-          const session = goldenSwanLoginManager.takeSession({ hotel: selected,
-            challengeId: body.challengeId, configSignature: signature })
-          if (session) {
-            saveGoldenSwanSession(selected, session)
-            goldenSwanSavedChallenges.set(hotelId, body.challengeId)
-          } else if (goldenSwanSavedChallenges.get(hotelId) !== body.challengeId) {
-            throw new Error('GOLDEN_SWAN_LOGIN_CHALLENGE_CHANGED')
-          }
-        }
-        json(response, 200, { data: state })
+        try {
+          json(response, 200, { data: await submitGoldenSwanLoginAndSave(selected,
+            { challengeId: body.challengeId, captcha: body.captcha }) })
+        } finally { body.captcha = null }
         return
       }
       if (suffix === '/pms-vendor-template' && ['GET', 'POST'].includes(request.method)) {

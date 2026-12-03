@@ -34,6 +34,9 @@ test('parses pairing, help, strict captcha and explicit Yilian recovery commands
     captcha: '5dm8',
   })
   assert.deepEqual(parseWeComRepairBotText('帮助'), { type: 'HELP' })
+  assert.deepEqual(parseWeComRepairBotText('修复 017'), { type: 'MOBILE_REPAIR', hotelCode: '017' })
+  assert.deepEqual(parseWeComRepairBotText('017 手机修复'), { type: 'MOBILE_REPAIR', hotelCode: '017' })
+  assert.deepEqual(parseWeComRepairBotText('修复017 删除配置'), { type: 'INVALID' })
   assert.deepEqual(parseWeComRepairBotText('恢复 015'), {
     type: 'YILIAN_REPAIR',
     hotelCode: '015',

@@ -69,14 +69,17 @@ const safeErrorType = error => ['Error', 'TimeoutError', 'TypeError', 'SyntaxErr
 
 const defaultLogNativeFailure = event => process.stderr.write(`${JSON.stringify(event)}\n`)
 
-const publicChallenge = challenge => ({
-  state: challenge.state,
-  challengeId: challenge.challengeId,
-  expiresAt: new Date(challenge.expiresAt).toISOString(),
-  captchaImage: challenge.state === 'WAITING_FOR_CAPTCHA' && !challenge.submitting
-    ? challenge.captchaImage ?? null : null,
-  errorCode: challenge.errorCode,
-})
+const publicChallenge = challenge => {
+  const state = challenge.submitting ? 'VERIFYING'
+    : challenge.pending && challenge.state === 'WAITING_FOR_CAPTCHA' ? 'PREPARING' : challenge.state
+  return {
+    state,
+    challengeId: challenge.challengeId,
+    expiresAt: new Date(challenge.expiresAt).toISOString(),
+    captchaImage: state === 'WAITING_FOR_CAPTCHA' ? challenge.captchaImage : null,
+    errorCode: state === 'VERIFYING' ? null : challenge.errorCode,
+  }
+}
 
 async function readLoginCaptcha(page) {
   const username = page.locator('input#username[name="username"]')
@@ -242,9 +245,9 @@ async function finishNativeLogin(challenge, captcha, now) {
     if (!currentLoginPage(page) || await controls.form.evaluate(element => element.action) !== LOGIN_ACTION) {
       throw new Error('GOLDEN_SWAN_LOGIN_PAGE_UNVERIFIED')
     }
-    if (Number(now()) >= challenge.expiresAt) throw new Error('GOLDEN_SWAN_CAPTCHA_EXPIRED')
     challenge.nativeStage = 'WATCH_LOGIN_RESPONSE'
     nativeResponse = await interceptNativeLoginResponse(context)
+    if (Number(now()) >= challenge.expiresAt) throw new Error('GOLDEN_SWAN_CAPTCHA_EXPIRED')
     challenge.nativeStage = 'CLICK_LOGIN_BUTTON'
     await controls.submit.click({ timeout: 5_000, noWaitAfter: true })
     challenge.nativeStage = 'WAIT_LOGIN_RESPONSE'
@@ -281,6 +284,7 @@ const safeErrorCodes = new Set([
   'GOLDEN_SWAN_LOGIN_RESPONSE_UNAVAILABLE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID', 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED',
   'GOLDEN_SWAN_CAPTCHA_REJECTED', 'GOLDEN_SWAN_LOGIN_CREDENTIALS_REJECTED',
   'GOLDEN_SWAN_LOGIN_REJECTED', 'GOLDEN_SWAN_STORE_SCOPE_MISMATCH',
+  'GOLDEN_SWAN_LOGIN_CONFIG_CHANGED',
 ])
 
 const stageErrorCodes = new Map([
@@ -295,6 +299,7 @@ const stageErrorCodes = new Map([
   ['VERIFY_VENDOR_SCOPE', 'GOLDEN_SWAN_LOGIN_RESPONSE_INVALID'],
   ['SELECT_NATIVE_HOTEL', 'GOLDEN_SWAN_STORE_SELECTION_UNAVAILABLE'],
   ['VERIFY_GATEWAY_SESSION', 'GOLDEN_SWAN_LOGIN_TICKET_UNVERIFIED'],
+  ['SAVE_SESSION', 'GOLDEN_SWAN_SESSION_SAVE_FAILED'],
 ])
 
 export function createGoldenSwanLoginManager({
@@ -315,20 +320,22 @@ export function createGoldenSwanLoginManager({
 
   function expire(challenge) {
     if (Number(now()) < challenge.expiresAt) return
+    if (challenge.state === 'AUTHENTICATED') challenge.session = null
+    if (challenge.state !== 'WAITING_FOR_CAPTCHA' || challenge.submitting) return
     challenge.state = 'EXPIRED'
     challenge.errorCode = 'GOLDEN_SWAN_CAPTCHA_EXPIRED'
-    challenge.session = null
     void closeBrowser(challenge)
   }
 
-  function find(hotel, challengeId) {
+  function find(hotel, challengeId, configSignature) {
     const challenge = challenges.get(scopeKey(hotel))
-    if (!challenge || (challengeId !== undefined && challenge.challengeId !== challengeId)) return null
+    if (!challenge || (challengeId !== undefined && challenge.challengeId !== challengeId)
+      || (configSignature !== undefined && challenge.configSignature !== configSignature)) return null
     expire(challenge)
     return challenge
   }
 
-  async function prepare({ hotel, credentials, portalUrl, store, configSignature }) {
+  async function prepare({ hotel, credentials, portalUrl, store, configSignature, refresh = false, expectedChallengeId }) {
     const key = scopeKey(hotel)
     if (!validLoginPortal(portalUrl) || !validCredential(credentials?.username, 256)
       || !validCredential(credentials?.password, 4096) || !validScopeCode(store?.hotelCode)
@@ -336,10 +343,15 @@ export function createGoldenSwanLoginManager({
       throw new Error('GOLDEN_SWAN_LOGIN_CONFIG_INVALID')
     }
     const previous = find(hotel)
+    const sameConfiguration = previous?.configSignature === configSignature
+    if (refresh && (!sameConfiguration || previous.challengeId !== expectedChallengeId)) {
+      throw new Error('GOLDEN_SWAN_LOGIN_CHALLENGE_CHANGED')
+    }
     if (previous?.pending || previous?.submitting) {
+      if (!refresh && sameConfiguration) return publicChallenge(previous)
       throw new Error('GOLDEN_SWAN_LOGIN_BUSY')
     }
-    if (previous?.state === 'WAITING_FOR_CAPTCHA' && previous.configSignature === configSignature) {
+    if (!refresh && sameConfiguration && previous.state === 'WAITING_FOR_CAPTCHA') {
       return publicChallenge(previous)
     }
     if (previous) {
@@ -358,6 +370,8 @@ export function createGoldenSwanLoginManager({
     challenge.expiryTimer.unref()
     try {
       challenge.browser = await launchBrowser()
+      expire(challenge)
+      if (challenge.state === 'EXPIRED') throw new Error('GOLDEN_SWAN_CAPTCHA_EXPIRED')
       challenge.context = await challenge.browser.newContext({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai' })
       challenge.page = await challenge.context.newPage()
       await challenge.page.goto(PMS_PORTAL, { waitUntil: 'domcontentloaded', timeout: 45_000 })
@@ -366,7 +380,7 @@ export function createGoldenSwanLoginManager({
     } catch (error) {
       if (challenge.state !== 'EXPIRED') {
         challenge.state = 'FAILED'
-        challenge.errorCode = safeErrorCodes.has(error.message) ? error.message : 'GOLDEN_SWAN_CAPTCHA_UNAVAILABLE'
+        challenge.errorCode = safeErrorCodes.has(error?.message) ? error.message : 'GOLDEN_SWAN_CAPTCHA_UNAVAILABLE'
       }
       await closeBrowser(challenge)
     } finally {
@@ -376,8 +390,8 @@ export function createGoldenSwanLoginManager({
     return publicChallenge(challenge)
   }
 
-  async function submit({ hotel, challengeId, captcha, configSignature }) {
-    const challenge = find(hotel, challengeId)
+  async function submit({ hotel, challengeId, captcha, configSignature, onAuthenticated }) {
+    const challenge = challengeId ? find(hotel, challengeId, configSignature) : null
     if (!challenge || challenge.configSignature !== configSignature) {
       throw new Error('GOLDEN_SWAN_LOGIN_CHALLENGE_CHANGED')
     }
@@ -389,38 +403,45 @@ export function createGoldenSwanLoginManager({
     challenge.submitting = true
     try {
       const session = await finishNativeLogin(challenge, captcha.trim(), now)
-      expire(challenge)
-      if (challenge.state !== 'EXPIRED') {
+      if (onAuthenticated) {
+        challenge.nativeStage = 'SAVE_SESSION'
+        await onAuthenticated(session)
+      } else {
         challenge.session = session
-        challenge.state = 'AUTHENTICATED'
       }
+      challenge.state = 'AUTHENTICATED'
     } catch (error) {
-      expire(challenge)
-      if (challenge.state !== 'EXPIRED') {
+      if (error?.message === 'GOLDEN_SWAN_CAPTCHA_EXPIRED') {
+        challenge.state = 'EXPIRED'
+        challenge.errorCode = error.message
+      } else {
         challenge.state = 'FAILED'
-        challenge.errorCode = safeErrorCodes.has(error.message) ? error.message
+        challenge.errorCode = safeErrorCodes.has(error?.message) ? error.message
           : stageErrorCodes.get(challenge.nativeStage) ?? 'GOLDEN_SWAN_LOGIN_FAILED'
         logNativeFailure({ event: 'GOLDEN_SWAN_NATIVE_LOGIN_FAILURE',
           stage: challenge.nativeStage ?? 'UNKNOWN', errorType: challenge.nativeErrorType ?? safeErrorType(error),
           code: challenge.errorCode, response: challenge.nativeResponse ?? null })
       }
     } finally {
-      challenge.submitting = false
       await closeBrowser(challenge)
+      challenge.submitting = false
+      expire(challenge)
+      if (!challenge.session) clearTimeout(challenge.expiryTimer)
     }
     return publicChallenge(challenge)
   }
 
   function takeSession({ hotel, challengeId, configSignature }) {
-    const challenge = find(hotel, challengeId)
-    if (challenge?.state !== 'AUTHENTICATED' || challenge.configSignature !== configSignature) return null
+    const challenge = challengeId ? find(hotel, challengeId, configSignature) : null
+    if (challenge?.state !== 'AUTHENTICATED' || challenge.submitting || challenge.configSignature !== configSignature) return null
     const session = challenge.session ?? null
     challenge.session = null
+    clearTimeout(challenge.expiryTimer)
     return session
   }
 
-  return { prepare, status: ({ hotel, challengeId }) => {
-    const challenge = find(hotel, challengeId)
+  return { prepare, status: ({ hotel, challengeId, configSignature }) => {
+    const challenge = find(hotel, challengeId, configSignature)
     return challenge ? publicChallenge(challenge) : null
   }, submit, takeSession }
 }

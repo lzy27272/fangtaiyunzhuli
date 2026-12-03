@@ -140,6 +140,72 @@ test('expires the challenge without filling or submitting credentials', async ()
   assert.equal(calls.closes, 1)
 })
 
+test('scopes status and refresh to the current configuration and CAPTCHA generation', async () => {
+  const { launchBrowser, calls } = browserFixture()
+  const manager = createGoldenSwanLoginManager({ launchBrowser })
+  const pending = prepare(manager)
+  const preparing = manager.status({ hotel, configSignature })
+  assert.equal(preparing.state, 'PREPARING')
+  assert.equal(preparing.captchaImage, null)
+  assert.deepEqual(await prepare(manager), preparing)
+  const first = await pending
+  assert.equal(manager.status({ hotel, configSignature: 'other-configuration' }), null)
+  await assert.rejects(manager.submit({ hotel, configSignature, captcha: 'A1b2' }), /CHALLENGE_CHANGED/u)
+  const refresh = (expectedChallengeId) => manager.prepare({
+    hotel, credentials, portalUrl, store, configSignature, refresh: true, expectedChallengeId,
+  })
+  const second = await refresh(first.challengeId)
+  assert.notEqual(second.challengeId, first.challengeId)
+  await assert.rejects(refresh(first.challengeId), /CHALLENGE_CHANGED/u)
+  assert.equal(manager.status({ hotel, configSignature }).challengeId, second.challengeId)
+  assert.equal(calls.launches, 2)
+  assert.equal(calls.closes, 1)
+  assert.equal(calls.submits, 0)
+})
+
+test('keeps verification exclusive through session persistence and preserves the saved state after CAPTCHA expiry', async () => {
+  const { launchBrowser, calls } = browserFixture()
+  let now = 1_800_000_000_000
+  const manager = createGoldenSwanLoginManager({ launchBrowser, now: () => now })
+  const challenge = await prepare(manager)
+  const input = challengeInput(challenge)
+  const { promise: saving, resolve: startedSaving } = Promise.withResolvers()
+  const { promise: finishSave, resolve: saved } = Promise.withResolvers()
+  const submission = manager.submit({ ...input, captcha: 'A1b2', onAuthenticated: async session => {
+    assert.deepEqual(session, { ...store, ticket })
+    startedSaving()
+    await finishSave
+  } })
+  await saving
+  now = Date.parse(challenge.expiresAt) + 1
+  const verifying = manager.status(input)
+  assert.equal(verifying.state, 'VERIFYING')
+  assert.equal(verifying.captchaImage, null)
+  assert.equal(manager.takeSession(input), null)
+  assert.deepEqual(await prepare(manager), verifying)
+  await assert.rejects(manager.prepare({ hotel, credentials, portalUrl, store, configSignature,
+    refresh: true, expectedChallengeId: challenge.challengeId }), /LOGIN_BUSY/u)
+  await assert.rejects(manager.submit({ ...input, captcha: 'A1b2' }), /LOGIN_BUSY/u)
+  saved()
+  assert.equal((await submission).state, 'AUTHENTICATED')
+  assert.equal(manager.status(input).state, 'AUTHENTICATED')
+  assert.equal(manager.takeSession(input), null)
+  assert.equal(calls.submits, 1)
+})
+
+test('reports persistence failure without retaining a verified ticket or retrying the CAPTCHA', async () => {
+  const { launchBrowser, calls } = browserFixture()
+  const manager = createGoldenSwanLoginManager({ launchBrowser, logNativeFailure: () => {} })
+  const challenge = await prepare(manager)
+  const submitted = { ...challengeInput(challenge), captcha: 'A1b2' }
+  const failed = await manager.submit({ ...submitted, onAuthenticated() { throw new Error('private persistence failure') } })
+  assert.equal(failed.state, 'FAILED')
+  assert.equal(failed.errorCode, 'GOLDEN_SWAN_SESSION_SAVE_FAILED')
+  assert.equal(manager.takeSession(submitted), null)
+  assert.deepEqual(await manager.submit(submitted), failed)
+  assert.equal(calls.submits, 1)
+})
+
 test('does not reuse a rejected CAPTCHA or expose an unverified store session', async () => {
   for (const [fixture, safeError] of [
     [{ result: { code: -1, msg: '验证码错误' } }, 'GOLDEN_SWAN_CAPTCHA_REJECTED'],

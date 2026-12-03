@@ -6,9 +6,11 @@ import {
 import { businessErrorMessage } from '../ui/businessDisplay'
 
 const stateLabel: Record<GoldenSwanLoginView['state'], string> = {
-  NOT_STARTED: '等待连接', SESSION_SAVED: '登录会话已保存', WAITING_FOR_CAPTCHA: '等待填写验证码',
+  NOT_STARTED: '等待连接', SESSION_SAVED: '登录会话已保存', PREPARING: '正在获取验证码',
+  WAITING_FOR_CAPTCHA: '等待填写验证码', VERIFYING: '正在验证验证码',
   AUTHENTICATED: '登录已验证', FAILED: '本次验证未完成', EXPIRED: '验证码已过期',
 }
+const isBusy = (view: GoldenSwanLoginView | null) => view?.state === 'PREPARING' || view?.state === 'VERIFYING'
 
 export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }: {
   context: HotelContext
@@ -20,102 +22,155 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
   const [working, setWorking] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const scopeVersion = useRef(0)
+  const action = useRef({ version: 0, pending: false })
   const captchaValid = /^[A-Za-z0-9]{1,8}$/.test(captcha.trim())
   const canCollect = view?.state === 'AUTHENTICATED' || view?.state === 'SESSION_SAVED'
+  const serverBusy = isBusy(view)
 
   useEffect(() => {
-    const version = ++scopeVersion.current
+    const version = ++action.current.version
+    action.current.pending = false
+    setWorking(false)
     setView(null)
     setCaptcha('')
     setError('')
     setNotice('')
     if (canConfigure) loadGoldenSwanLogin(context).then((next) => {
-      if (version === scopeVersion.current) setView(next)
+      if (version === action.current.version) setView(next)
     }).catch((cause) => {
-      if (version === scopeVersion.current) setError(businessErrorMessage(cause, '读取金天鹅登录状态失败'))
+      if (version === action.current.version) setError(businessErrorMessage(cause, '读取金天鹅登录状态失败'))
     })
-    return () => { scopeVersion.current += 1 }
+    return () => { action.current.version += 1 }
   }, [context.tenantId, context.hotelId, canConfigure])
 
   useEffect(() => {
+    if (!canConfigure || !serverBusy || working) return
+    const version = action.current.version
+    let active = true
+    let timer: number
+    const poll = async () => {
+      try {
+        const next = await loadGoldenSwanLogin(context)
+        if (!active || version !== action.current.version) return
+        setView(next)
+        setError(next.errorCode ? businessErrorMessage(new Error(next.errorCode), '金天鹅登录未完成') : '')
+        if (!isBusy(next)) return
+      } catch (cause) {
+        if (!active || version !== action.current.version) return
+        setError(businessErrorMessage(cause, '暂时无法读取金天鹅登录进度'))
+      }
+      timer = window.setTimeout(() => void poll(), 1500)
+    }
+    timer = window.setTimeout(() => void poll(), 1500)
+    return () => {
+      active = false
+      window.clearTimeout(timer)
+    }
+  }, [context.tenantId, context.hotelId, canConfigure, serverBusy, working])
+
+  useEffect(() => {
     if (view?.state !== 'WAITING_FOR_CAPTCHA' || !view.expiresAt) return
+    const version = action.current.version
     const delay = Date.parse(view.expiresAt) - Date.now()
     const timer = window.setTimeout(() => {
+      if (version !== action.current.version) return
       setView((current) => current?.challengeId === view.challengeId ? { ...current, state: 'EXPIRED', captchaImage: undefined } : current)
       setCaptcha('')
     }, Math.max(0, delay))
     return () => window.clearTimeout(timer)
   }, [view?.state, view?.challengeId, view?.expiresAt])
 
-  async function connect() {
-    if (!canConfigure || working || view?.state === 'WAITING_FOR_CAPTCHA') return
-    const version = scopeVersion.current
+  function beginAction() {
+    if (!canConfigure || action.current.pending || serverBusy) return null
+    const version = ++action.current.version
+    action.current.pending = true
     setWorking(true)
     setError('')
     setNotice('')
-    setCaptcha('')
-    setView(null)
+    return version
+  }
+
+  function endAction(version: number) {
+    if (version !== action.current.version) return
+    action.current.pending = false
+    setWorking(false)
+  }
+
+  async function reloadStatus(version: number) {
+    if (version !== action.current.version) return
     try {
-      const next = await prepareGoldenSwanLogin(context)
-      if (version !== scopeVersion.current) return
+      const next = await loadGoldenSwanLogin(context)
+      if (version === action.current.version) setView(next)
+    } catch { /* Keep the current action error visible. */ }
+  }
+
+  async function connect() {
+    const version = beginAction()
+    if (version === null) return
+    setCaptcha('')
+    setView({ state: 'PREPARING' })
+    try {
+      const next = await prepareGoldenSwanLogin(context, view?.challengeId)
+      if (version !== action.current.version) return
       setView(next)
       if (next.errorCode) setError(businessErrorMessage(new Error(next.errorCode), '金天鹅连接未完成，请重新连接'))
     } catch (cause) {
-      if (version === scopeVersion.current) {
+      if (version === action.current.version) {
         setView({ state: 'FAILED' })
         setError(businessErrorMessage(cause, '金天鹅连接未完成，请检查本店登录资料'))
+        await reloadStatus(version)
       }
-    } finally { if (version === scopeVersion.current) setWorking(false) }
+    } finally { endAction(version) }
   }
 
   async function verify() {
-    if (!canConfigure || working || view?.state !== 'WAITING_FOR_CAPTCHA' || !view.challengeId || !captchaValid
+    if (view?.state !== 'WAITING_FOR_CAPTCHA' || !view.challengeId || !captchaValid
       || !view.captchaImage?.startsWith('data:image/png;base64,')) return
-    const version = scopeVersion.current
-    setWorking(true)
-    setError('')
-    setNotice('')
+    const version = beginAction()
+    if (version === null) return
+    const answer = captcha.trim()
+    setCaptcha('')
+    setView({ state: 'VERIFYING' })
     try {
-      const next = await submitGoldenSwanLogin(context, view.challengeId, captcha.trim())
-      if (version !== scopeVersion.current) return
+      const next = await submitGoldenSwanLogin(context, view.challengeId, answer)
+      if (version !== action.current.version) return
       setView(next)
-      setCaptcha('')
       if (next.state === 'AUTHENTICATED') {
         setNotice('金天鹅登录验证已完成，正在采集本店报表…')
         try {
           await readReports(version)
         } catch (cause) {
-          if (version === scopeVersion.current) setError(businessErrorMessage(cause, '金天鹅登录已验证，采集未完成，请查看本店采集状态'))
+          if (version === action.current.version) setError(businessErrorMessage(cause, '金天鹅登录已验证，采集未完成，请查看本店采集状态'))
+          await reloadStatus(version)
         }
       } else if (next.errorCode) setError(businessErrorMessage(new Error(next.errorCode), '金天鹅登录流程未完成，请重新获取验证码后再试'))
     } catch (cause) {
-      if (version === scopeVersion.current) {
+      if (version === action.current.version) {
         setCaptcha('')
         setView({ state: 'FAILED' })
         setError(businessErrorMessage(cause, '金天鹅验证未完成，请重新连接后填写验证码'))
+        await reloadStatus(version)
       }
-    } finally { if (version === scopeVersion.current) setWorking(false) }
+    } finally { endAction(version) }
   }
 
   async function readReports(version: number) {
     const result = await triggerLiveCollection(context)
-    if (version !== scopeVersion.current) return
+    if (version !== action.current.version) return
     setNotice(`本次采集${result.status === 'SUCCEEDED' ? '已完成' : result.status === 'PARTIAL' ? '部分完成' : '未完成'}，${result.successfulSourceCount}/${result.sourceCount} 个来源可用。`)
     onStatusChanged()
   }
 
   async function collect() {
-    if (!canConfigure || working || !canCollect) return
-    const version = scopeVersion.current
-    setWorking(true)
-    setError('')
-    setNotice('')
+    if (!canCollect) return
+    const version = beginAction()
+    if (version === null) return
     try {
       await readReports(version)
     } catch (cause) {
-      if (version === scopeVersion.current) setError(businessErrorMessage(cause, '金天鹅采集未完成，请查看本店采集状态'))
-    } finally { if (version === scopeVersion.current) setWorking(false) }
+      if (version === action.current.version) setError(businessErrorMessage(cause, '金天鹅采集未完成，请查看本店采集状态'))
+      await reloadStatus(version)
+    } finally { endAction(version) }
   }
 
   const captchaImage = view?.captchaImage?.startsWith('data:image/png;base64,') ? view.captchaImage : null
@@ -135,7 +190,7 @@ export function GoldenSwanLoginPanel({ context, canConfigure, onStatusChanged }:
     {notice ? <p className="success-note" role="status">{notice}</p> : null}
     <footer><span>{view?.state === 'EXPIRED' ? '请重新获取验证码。' : '登录状态与报表采集结果分别验证。'}</span>
       {canConfigure ? <div className="heading-actions">
-        {view?.state !== 'WAITING_FOR_CAPTCHA' ? <button className={canCollect ? 'secondary' : undefined} disabled={working} type="button" onClick={() => void connect()}>{view?.state === 'NOT_STARTED' || !view ? '获取验证码' : '重新获取验证码'}</button> : null}
+        {!serverBusy ? <button className={canCollect || captchaImage ? 'secondary' : undefined} disabled={working} type="button" onClick={() => void connect()}>{view?.state === 'NOT_STARTED' || !view ? '获取验证码' : '重新获取验证码'}</button> : null}
         {view?.state === 'WAITING_FOR_CAPTCHA' ? <button disabled={working || !captchaValid || !captchaImage} type="button" onClick={() => void verify()}>验证并采集</button> : null}
         {canCollect ? <button disabled={working} type="button" onClick={() => void collect()}>立即采集</button> : null}
       </div> : null}
