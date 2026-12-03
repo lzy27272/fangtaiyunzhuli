@@ -152,6 +152,7 @@ test('017 login repair opens the PMS credential configuration for administrators
       './TrustedDevicePanel': {},
       './BieyanghongCookieRepairPanel': {},
       './GoldenSwanLoginPanel': {},
+      './GoldenSwanMobileRepairLink': { GoldenSwanMobileRepairLink: () => null },
       '../domain/goldenSwan': { isGoldenSwanVendor: () => false },
       '../ui/businessDisplay': {},
     })
