@@ -207,6 +207,59 @@ test('counts verified same-day hourly reservations as room orders and zero overn
     plannedRoomNights: 0, todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 })
 })
 
+test('uses the native one-day count for a single departed full-day room with a matching same-day price', async () => {
+  const sameDay = reserve(1, { state: '2', roomState: '4', createdAt: '2026-12-01 23:15:00',
+    starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00', channel: 'CTRIP' })
+  sameDay.inhouseDay = 1
+  sameDay.checkinMethod = '0'
+  sameDay.resvOrderType = '1'
+  const summary = (await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
+    ? success({ total: 2, list: [reserve(0), sameDay] }) : fixture(url, request) })).reservations
+  assert.equal(summary.activeRoomOrders, 2)
+  assert.equal(summary.hourlyRoomOrders, 0)
+  assert.equal(summary.plannedRoomNights, 2)
+  assert.equal(summary.todayPlannedRoomNights, 2)
+  assert.equal(summary.futurePlannedRoomNights, 0)
+  assert.equal(summary.newPlannedRoomNightsInWindow, 1)
+  assert.equal(summary.roomOrdersByChannel.CTRIP.plannedRoomNights, 1)
+})
+
+test('does not infer same-day full-day nights from missing, conflicting or multi-room native evidence', async () => {
+  const sameDay = () => ({ ...reserve(1, { state: '2', roomState: '4',
+    starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00' }), inhouseDay: 1, checkinMethod: '0', resvOrderType: '1' })
+  const cases = [
+    row => { delete row.inhouseDay },
+    row => { row.inhouseDay = '1' },
+    row => { row.inhouseDay = 0 },
+    row => { row.inhouseDay = 2 },
+    row => { delete row.checkinMethod },
+    row => { row.checkinMethod = '1' },
+    row => { delete row.resvOrderType },
+    row => { row.resvOrderType = '2' },
+    row => { row.state = '0' },
+    row => { row.reserveRoomList[0].state = '3' },
+    row => { row.preCheckoutTime = '2026-12-02 12:00:00' },
+    row => { row.reserveRoomList[0].priceList[0].priceDate = '2026-12-02' },
+    row => { row.reserveRoomList[0].priceList = [] },
+    row => {
+      row.roomCount = 2
+      const second = structuredClone(row.reserveRoomList[0])
+      second.resvRoomCode = 'PRIVATE-SECOND-ROOM'
+      second.priceList[0].resvRoomCode = second.resvRoomCode
+      row.reserveRoomList.push(second)
+    },
+  ]
+  for (const change of cases) {
+    const row = sameDay()
+    change(row)
+    const summary = (await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
+      ? success({ total: 1, list: [row] }) : fixture(url, request) })).reservations
+    assert.equal(summary.createdOrders, 1)
+    assert.equal(summary.plannedRoomNights, null)
+    assert.equal(summary.roomOrdersByChannel.MEITUAN.plannedRoomNights, null)
+  }
+})
+
 test('keeps overnight counts unknown for unsupported or unverified hourly reservations', async () => {
   const hourly = { checkinType: '5', starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00' }
   const wrongRoom = reserve(1, hourly)

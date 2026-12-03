@@ -20,7 +20,7 @@ globalThis.fetch = async (input, options) => {
   if (url.pathname.endsWith('/constant/constant-list') && options.method === 'GET') {
     return reply([{ value: '19', name: '美团' }])
   }
-  if (url.pathname.endsWith('/order/reserve/list') && options.method === 'POST') return reply({ total: 2, list: [{
+  if (url.pathname.endsWith('/order/reserve/list') && options.method === 'POST') return reply({ total: 3, list: [{
     hotelCode: 'example-hotel', groupCode: 'example-group', resvOrderCode: 'example-parent',
     createTime: '2026-12-01 12:00:00', preCheckinTime: '2026-12-02 14:00:00',
     preCheckoutTime: '2026-12-03 12:00:00', state: '0', checkinType: '0', roomCount: 1, orderSource: '19',
@@ -35,6 +35,15 @@ globalThis.fetch = async (input, options) => {
     reserveRoomList: [{ resvOrderCode: 'example-hourly-parent', resvRoomCode: 'example-hourly-child', state: '1',
       preCheckinTime: '2026-12-01 15:00:00', preCheckoutTime: '2026-12-01 18:00:00',
       priceList: [{ resvRoomCode: 'example-hourly-child', priceDate: '2026-12-01', price: 6000 }],
+    }],
+  }, {
+    hotelCode: 'example-hotel', groupCode: 'example-group', resvOrderCode: 'example-full-day-parent',
+    createTime: '2026-12-01 14:00:00', preCheckinTime: '2026-12-01 15:00:00',
+    preCheckoutTime: '2026-12-01 18:00:00', state: '2', checkinType: '0', checkinMethod: '0', resvOrderType: '1',
+    roomCount: 1, inhouseDay: 1, orderSource: '19',
+    reserveRoomList: [{ resvOrderCode: 'example-full-day-parent', resvRoomCode: 'example-full-day-child', state: '4',
+      preCheckinTime: '2026-12-01 15:00:00', preCheckoutTime: '2026-12-01 18:00:00',
+      priceList: [{ resvRoomCode: 'example-full-day-child', priceDate: '2026-12-01', price: 10000 }],
     }],
   }] })
   if (url.pathname.endsWith('/order/inhouse/table-list') && options.method === 'POST') {

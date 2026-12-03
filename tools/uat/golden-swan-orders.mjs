@@ -198,7 +198,8 @@ const reserveRequest = (scope, page) => ({
   preCheckinTimeEnd: `${scope.coverage.plannedThrough} 23:59:59`,
 })
 
-const plannedRoomNights = (child, checkinType) => {
+const plannedRoomNights = (child, row) => {
+  const { checkinType } = row
   const checkinAt = timestamp(child.preCheckinTime)
   const checkoutAt = timestamp(child.preCheckoutTime)
   if (checkinAt === null || checkoutAt === null || checkoutAt <= checkinAt
@@ -211,6 +212,12 @@ const plannedRoomNights = (child, checkinType) => {
   if (checkinType === '5') return startDate === endDate && child.priceList.length === 1
     && child.priceList[0].priceDate === startDate ? 0 : null
   if (checkinType !== '0') return null
+  // Native full-day rules can use one inhouseDay with same-date arrival/departure.
+  if (startDate === endDate) return row.inhouseDay === 1 && row.checkinMethod === '0'
+    && row.resvOrderType === '1' && row.roomCount === 1
+    && row.reserveRoomList.length === 1 && String(row.state) === '2' && String(child.state) === '4'
+    && row.preCheckinTime === child.preCheckinTime && row.preCheckoutTime === child.preCheckoutTime
+    && child.priceList.length === 1 && child.priceList[0].priceDate === startDate ? 1 : null
   const start = Date.parse(`${startDate}T00:00:00Z`)
   const end = Date.parse(`${endDate}T00:00:00Z`)
   const count = (end - start) / 86_400_000
@@ -241,7 +248,7 @@ const reservationRow = (row, scope) => {
         key: scope.hash('reserve-room', child.resvRoomCode), state: String(child.state),
         plannedDay: timestamp(child.preCheckinTime) === null || !day(arrivalDate) ? null : arrivalDate,
         hourly: row.checkinType === '5',
-        plannedNights: plannedRoomNights(child, row.checkinType),
+        plannedNights: plannedRoomNights(child, row),
       }
     })
   }
