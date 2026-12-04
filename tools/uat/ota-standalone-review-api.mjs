@@ -54,6 +54,7 @@ import {
 import {
   applyPmsVendorReportTemplate,
   pmsReportSourceProof,
+  pmsVendorCatalog,
   pmsVendorReportTemplate,
 } from './pms-vendor-template.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
@@ -15141,6 +15142,21 @@ const server = createServer(async (request, response) => {
       && path === '/api/v1/ota/connector-onboarding/templates'
     ) {
       json(response, 200, { data: onboardingTemplates })
+      return
+    }
+    if (
+      request.method === 'GET'
+      && path === '/api/v1/ota/pms-vendors'
+    ) {
+      if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
+      const catalogTenantId = url.searchParams.get('tenantId') ?? hotels[0]?.tenantId
+      if ([...url.searchParams.keys()].some(key => key !== 'tenantId')
+        || url.searchParams.getAll('tenantId').length > 1
+        || !hotels.some(hotel => hotel.tenantId === catalogTenantId)) {
+        json(response, 400, { code: 'PMS_VENDOR_CATALOG_TENANT_INVALID' }); return
+      }
+      json(response, 200, { data: { tenantId: catalogTenantId,
+        vendors: pmsVendorCatalog({ tenantId: catalogTenantId, hotels, templateFor: pmsVendorTemplateFor }) } })
       return
     }
     if (

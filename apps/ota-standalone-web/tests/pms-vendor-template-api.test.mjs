@@ -153,3 +153,72 @@ test('verified vendor templates survive restart, preserve recipient overrides, a
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('the admin catalog lists verified manufacturers and creates a named OTHER store with clean report definitions', { timeout: 30_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pms-vendor-catalog-api-'))
+  let app
+  try {
+    const golden = { ...hotel(donorId, '017', 'OTHER'), pmsSystemName: '金天鹅' }
+    const source = { ...report, reportType: 'PHYSICAL_INVENTORY', requestPayloadJson: '',
+      endpointUrl: 'https://g.tianehui.cn/r-jte/pms-biz/forward/roomstate-calendar?hotelCode=PRIVATE_HOTEL&groupCode=PRIVATE_GROUP&isRoomTypeCount=1',
+    }
+    const observedAt = new Date().toISOString()
+    const snapshot = { tenantId, hotelId: donorId, sourceSystem: 'OTHER', vendorKey: 'OTHER:金天鹅',
+      businessDate: observedAt.slice(0, 10), businessDateBasis: 'PMS_CONFIRMED', observedAt,
+      collectionRunId: randomUUID(), completeness: 'COMPLETE',
+      sources: [{ sourceId, sourceCode: `GOLDEN_SWAN_CALENDAR_${sourceId.slice(0, 8)}`, reportType: source.reportType,
+        completeness: 'COMPLETE', observedAt, ingestedAt: observedAt, errorCode: null }],
+    }
+    snapshot.pmsReportSourceProof = pmsReportSourceProof([source], snapshot)
+    await write(root, 'simulation-hotels.json', [golden])
+    await write(root, 'report-sources.json', { [donorId]: [source] })
+    await write(root, 'live-report-snapshots.json', { [donorId]: [snapshot] })
+    app = await start(root)
+    const catalogUrl = `${app.origin}/api/v1/ota/pms-vendors`
+    assert.equal((await fetch(catalogUrl)).status, 401)
+    const headers = { Authorization: `Bearer ${app.token}` }
+    const response = await fetch(catalogUrl, { headers })
+    assert.equal(response.status, 200)
+    const data = (await response.json()).data
+    assert.equal(data.tenantId, tenantId)
+    assert.deepEqual(data.vendors.map(item => item.vendorKey), [vendor, 'LUOPAN_CLOUD', 'YILIAN_CLOUD', 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER'])
+    const option = data.vendors.find(item => item.vendorKey === 'OTHER:金天鹅')
+    assert.equal(option.verificationStatus, 'VERIFIED')
+    assert.equal(option.pmsSystemCode, 'OTHER')
+    assert.equal(option.pmsSystemName, '金天鹅')
+    assert.doesNotMatch(JSON.stringify(data), /PRIVATE|DONOR|Synthetic|sourceId|endpointUrl|credentialAlias|requestPayloadJson/u)
+    for (const query of ['?tenantId=unknown', `?tenantId=${tenantId}&tenantId=${tenantId}`, '?other=value']) {
+      assert.equal((await fetch(catalogUrl + query, { headers })).status, 400)
+    }
+    const account = { username: 'catalog-operator', password: 'example-Catalog-Operator-42',
+      displayName: 'Synthetic operator', roles: ['OTA_OPERATION_ASSISTANT'], hotelIds: [donorId] }
+    const accountResponse = await fetch(`${app.origin}/api/v1/auth/accounts`, { method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(account) })
+    assert.equal(accountResponse.status, 201)
+    const loginResponse = await fetch(`${app.origin}/api/v1/auth/login`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: account.username, password: account.password }) })
+    const operatorToken = (await loginResponse.json()).accessToken
+    assert.equal((await fetch(catalogUrl, { headers: { Authorization: `Bearer ${operatorToken}` } })).status, 403)
+    const created = await fetch(`${app.origin}/api/v1/ota/simulation/hotels`, { method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({
+        hotelDisplayName: 'New catalog hotel', ownershipType: 'DIRECT', timezone: 'Asia/Shanghai',
+        pmsSystemCode: option.pmsSystemCode, pmsSystemName: option.pmsSystemName,
+        reasonCode: 'CREATE_STORE_FROM_CONSOLE_WIZARD',
+      }) })
+    assert.equal(created.status, 201)
+    const createdId = (await created.json()).data.resourceId
+    const newHotel = (await read(root, 'simulation-hotels.json')).find(row => row.hotelId === createdId)
+    assert.equal(newHotel.pmsSystemName, '金天鹅')
+    assert.equal(newHotel.collectionEnabled, false)
+    assert.equal(newHotel.messageEnabled, false)
+    const sources = (await read(root, 'report-sources.json'))[createdId]
+    assert.equal(sources.length, 1)
+    assert.notEqual(sources[0].sourceId, sourceId)
+    assert.doesNotMatch(JSON.stringify(sources), /PRIVATE|DONOR/u)
+    assert.equal((await call(app, createdId, '/pms-login-config')).body.data.configured, false)
+    assert.deepEqual((await read(root, 'report-sources.json'))[donorId], [source])
+  } finally {
+    if (app?.child.exitCode === null) { app.child.kill(); await once(app.child, 'exit') }
+    await rm(root, { recursive: true, force: true })
+  }
+})

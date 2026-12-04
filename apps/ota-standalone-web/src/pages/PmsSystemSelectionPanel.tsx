@@ -8,6 +8,7 @@ import {
   type SimulationHotelView,
 } from '../api/business'
 import { businessErrorMessage } from '../ui/businessDisplay'
+import { pmsVendorDescription, pmsVendorKey, usePmsVendorCatalog } from '../components/usePmsVendorCatalog'
 
 export const PMS_VENDOR_LABELS: Record<PmsSystemCode, string> = {
   MEITUAN_BIEYANGHONG: '美团别样红 PMS',
@@ -32,6 +33,10 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
   const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
+  const [choice, setChoice] = useState<string | null>(null)
+  const catalog = usePmsVendorCatalog(canConfigure, context.tenantId)
+  const selectedKey = choice ?? pmsVendorKey(catalog.options, vendor, vendorName)
+  const selectedOption = catalog.options.find(option => option.vendorKey === selectedKey)
 
   useEffect(() => {
     let cancelled = false
@@ -52,6 +57,7 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
       setCurrent(hotel)
       setVendor(hotel.pmsSystemCode)
       setVendorName(hotel.pmsSystemCode === 'OTHER' ? hotel.pmsSystemName : '')
+      setChoice(null)
       setConfirmed(false)
     }).catch((cause) => {
       if (!cancelled) setError(businessErrorMessage(cause, '读取 PMS 厂家失败，请刷新配置后重试。'))
@@ -109,28 +115,35 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
     <div className="pms-vendor-selection">
       <label>
         当前门店 PMS 厂家
-        <select aria-label="当前门店 PMS 厂家" disabled={!canConfigure || !current || busy} value={current ? vendor : ''} onChange={(event) => {
-          setVendor(event.target.value as PmsSystemCode)
-          setVendorName('')
+        <select aria-label="当前门店 PMS 厂家" disabled={!canConfigure || !current || busy} value={current ? selectedKey : ''} onChange={(event) => {
+          const option = catalog.options.find(item => item.vendorKey === event.target.value)
+          if (!option) return
+          setChoice(option.vendorKey)
+          setVendor(option.pmsSystemCode)
+          setVendorName(current && option.vendorKey === pmsVendorKey(catalog.options, current.pmsSystemCode, current.pmsSystemName)
+            ? current.pmsSystemCode === 'OTHER' ? current.pmsSystemName : '' : option.pmsSystemName)
           setConfirmed(false)
           setError('')
         }}>
           <option value="" disabled>请先读取当前厂家</option>
-          {Object.entries(PMS_VENDOR_LABELS).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+          {catalog.options.map(option => <option key={option.vendorKey} value={option.vendorKey}>{option.displayName}</option>)}
         </select>
         <small>更换 PMS 后，在此选择新厂家并保存；登录方式、已有链接和报表入口会随厂家更新。</small>
+        {selectedOption ? <small>{pmsVendorDescription(selectedOption)}</small> : null}
       </label>
-      {vendor === 'OTHER' ? <label>
+      {selectedKey === 'OTHER' ? <label>
         PMS 厂家名称
         <input aria-label="PMS 厂家名称" list="pms-system-manufacturers" value={vendorName} maxLength={80} disabled={!canConfigure || !current || busy} required onChange={(event) => {
           setVendorName(event.target.value)
+          setChoice('OTHER')
           setConfirmed(false)
           setError('')
         }} placeholder="填写门店正在使用的 PMS 厂家" />
         <datalist id="pms-system-manufacturers">{knownManufacturers.map((name) => <option key={name} value={name} />)}</datalist>
-        <small>未适配厂家可登记配置，完成只读接口适配前保持停采集。</small>
+        <small>可登记其他厂家；已登记名称不代表已验证，采集前仍须完成本店适配和校验。</small>
       </label> : null}
     </div>
+    {catalog.error ? <p className="field-error" role="alert">{catalog.error}<button className="text-link" type="button" onClick={catalog.reload}>重试厂家目录</button></p> : null}
     {changed ? <div className="inline-message info" role="status">
       <p>切换后将暂停原 PMS 采集，原系统的授权不会用于新系统。历史经营数据保留；新 PMS 完成登录和采集验证后才能恢复。</p>
       <label className="cookie-clear-option"><input type="checkbox" checked={confirmed} disabled={busy || !canConfigure} onChange={(event) => setConfirmed(event.target.checked)} />确认 {current?.hotelCode} · {current?.hotelName} 已更换 PMS，并使用所选厂家</label>

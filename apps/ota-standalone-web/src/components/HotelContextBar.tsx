@@ -10,6 +10,7 @@ import {
 import {
   emptyPmsAuthDraft, PmsAuthFields, pmsAuthCreationInput, pmsAuthDraftError, pmsAuthModes,
 } from './PmsAuthFields'
+import { pmsVendorDescription, usePmsVendorCatalog } from './usePmsVendorCatalog'
 
 interface Props {
   context: HotelContext | null
@@ -66,9 +67,11 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
     ownershipType: 'DIRECT' as HotelOwnershipType,
     pmsSystemCode: 'MEITUAN_BIEYANGHONG' as PmsSystemCode,
     pmsSystemName: '',
+    pmsVendorKey: 'MEITUAN_BIEYANGHONG',
     timezone: 'Asia/Shanghai',
     reasonCode: 'CREATE_SPRINT1_SIMULATION_HOTEL',
   })
+  const catalog = usePmsVendorCatalog(canCreate)
 
   const refreshDirectory = useCallback(async () => {
     setDirectoryState('正在载入门店目录…')
@@ -237,19 +240,19 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
             <label>
               PMS系统
               <select
-                value={draft.pmsSystemCode}
+                value={draft.pmsVendorKey}
                 onChange={(event) => {
-                  setDraft({ ...draft, pmsSystemCode: event.target.value as PmsSystemCode })
-                  setPmsAuth(emptyPmsAuthDraft())
+                  const option = catalog.options.find(item => item.vendorKey === event.target.value)
+                  if (!option || option.vendorKey === draft.pmsVendorKey) return
+                  setDraft({ ...draft, pmsVendorKey: option.vendorKey, pmsSystemCode: option.pmsSystemCode, pmsSystemName: option.pmsSystemName })
+                  setPmsAuth({ ...emptyPmsAuthDraft(), portalUrl: option.portalUrl ?? '' })
                 }}
               >
-                <option value="MEITUAN_BIEYANGHONG">美团别样红</option>
-                <option value="LUOPAN_CLOUD">罗盘PMS</option>
-                <option value="YILIAN_CLOUD">驿联云PMS</option>
-                <option value="OTHER">其他 PMS 厂家</option>
+                {catalog.options.map(option => <option key={option.vendorKey} value={option.vendorKey}>{option.displayName}</option>)}
               </select>
             </label>
-            {draft.pmsSystemCode === 'OTHER' ? (
+            {catalog.error ? <p className="field-error" role="alert">{catalog.error}<button type="button" className="text-link" onClick={catalog.reload}>重试厂家目录</button></p> : null}
+            {draft.pmsVendorKey === 'OTHER' ? (
               <label>
                 PMS 厂家名称
                 <input
@@ -292,7 +295,7 @@ export function HotelContextBar({ context, canCreate, onApply }: Props) {
                   ? '罗盘PMS：初始化与02门店相同的罗盘入口和采集路径，账号密码按新门店加密保存；首次采集前仍需验证一次该门店的受控浏览器会话。'
                   : draft.pmsSystemCode === 'YILIAN_CLOUD'
                     ? '驿联云PMS：自动生成三个已验证的只读接口，并通过云端官方登录验证写入加密授权；不会要求粘贴Cookie。'
-                  : '其他PMS：先保存厂家名称和门店档案；完成厂家适配及接口校验前，采集和播报保持关闭。'}
+                  : pmsVendorDescription(catalog.options.find(option => option.vendorKey === draft.pmsVendorKey) ?? catalog.options[catalog.options.length - 1])}
               {' '}所有 PMS 均不复制 OTA 配置，建店后请单独配置该门店的 OTA 平台。
             </p>
           </div>

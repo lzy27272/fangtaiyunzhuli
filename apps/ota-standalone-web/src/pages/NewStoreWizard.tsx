@@ -21,14 +21,9 @@ import { businessErrorMessage } from '../ui/businessDisplay'
 import {
   emptyPmsAuthDraft, PmsAuthFields, pmsAuthCreationInput, pmsAuthDraftError, pmsAuthModes,
 } from '../components/PmsAuthFields'
+import { pmsVendorDescription, pmsVendorStatus, usePmsVendorCatalog } from '../components/usePmsVendorCatalog'
 
 const STEPS = ['门店信息', '酒店系统', '渠道平台', '管理人员', '校验启用'] as const
-const PMS_OPTIONS: Array<{ code: PmsSystemCode; name: string; detail: string }> = [
-  { code: 'MEITUAN_BIEYANGHONG', name: '美团别样红 PMS', detail: '云端加密 Cookie 直采，无需安装门店软件' },
-  { code: 'LUOPAN_CLOUD', name: '罗盘 PMS', detail: '现有浏览器登录配置与只读采集方式' },
-  { code: 'YILIAN_CLOUD', name: '驿联云 PMS', detail: '云端官方登录后自动提取并加密更新授权令牌' },
-  { code: 'OTHER', name: '其他 PMS 厂家', detail: '先登记厂家，完成适配和接口校验后再启用采集' },
-]
 const OTA_OPTIONS: Array<{ code: OtaPlatformCode; name: string }> = [
   { code: 'CTRIP', name: '携程' }, { code: 'MEITUAN', name: '美团' },
   { code: 'FLIGGY', name: '飞猪' }, { code: 'DOUYIN', name: '抖音' },
@@ -61,13 +56,14 @@ export function NewStoreWizard({
   const [draft, setDraft] = useState({
     hotelDisplayName: '', ownershipType: 'DIRECT' as HotelOwnershipType,
     timezone: 'Asia/Shanghai', pmsSystemCode: 'MEITUAN_BIEYANGHONG' as PmsSystemCode,
-    pmsSystemName: '',
+    pmsSystemName: '', pmsVendorKey: 'MEITUAN_BIEYANGHONG',
   })
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
   const [progress, setProgress] = useState<string[]>([])
   const [pmsAuth, setPmsAuth] = useState(emptyPmsAuthDraft)
   const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
+  const catalog = usePmsVendorCatalog(session.account.roles.includes('PLATFORM_ADMIN'))
 
   useEffect(() => {
     listManagedAccounts(session).then(setAccounts).catch(() => setAccounts([]))
@@ -221,9 +217,14 @@ export function NewStoreWizard({
           <>
             <div className="section-heading"><div><h2>选择酒店系统厂家</h2><p>酒店系统厂家与采集方式分离，后续可以继续增加适配厂家。</p></div></div>
             <div className="choice-list">
-              {PMS_OPTIONS.map((option) => <button type="button" className={draft.pmsSystemCode === option.code ? 'selected' : ''} key={option.code} onClick={() => { setDraft({ ...draft, pmsSystemCode: option.code }); setPmsAuth(emptyPmsAuthDraft()) }}><span className="choice-radio" /><span><strong>{option.name}</strong><small>{option.detail}</small></span><Status tone={option.code === 'MEITUAN_BIEYANGHONG' ? 'ok' : option.code === 'OTHER' ? 'warning' : 'info'}>{option.code === 'MEITUAN_BIEYANGHONG' ? 'Cookie 直采' : option.code === 'OTHER' ? '可登记 · 待适配' : '已支持'}</Status></button>)}
+              {catalog.options.map((option) => <button type="button" className={draft.pmsVendorKey === option.vendorKey ? 'selected' : ''} key={option.vendorKey} onClick={() => {
+                if (draft.pmsVendorKey === option.vendorKey) return
+                setDraft({ ...draft, pmsVendorKey: option.vendorKey, pmsSystemCode: option.pmsSystemCode, pmsSystemName: option.pmsSystemName })
+                setPmsAuth({ ...emptyPmsAuthDraft(), portalUrl: option.portalUrl ?? '' })
+              }}><span className="choice-radio" /><span><strong>{option.displayName}</strong><small>{pmsVendorDescription(option)}</small></span><Status tone={option.verificationStatus === 'VERIFIED' ? 'ok' : option.verificationStatus === 'UNADAPTED' ? 'warning' : 'info'}>{pmsVendorStatus(option)}</Status></button>)}
             </div>
-            {draft.pmsSystemCode === 'OTHER' ? <label>PMS 厂家名称
+            {catalog.error ? <p className="field-error" role="alert">{catalog.error}<button className="text-link" type="button" onClick={catalog.reload}>重试厂家目录</button></p> : null}
+            {draft.pmsVendorKey === 'OTHER' ? <label>PMS 厂家名称
               <input list="new-store-pms-manufacturers" maxLength={80} placeholder="选择已有厂家或填写新厂家"
                 value={draft.pmsSystemName} onChange={(event) => {
                   setDraft({ ...draft, pmsSystemName: event.target.value })
@@ -265,7 +266,7 @@ export function NewStoreWizard({
             <dl className="review-list">
               <div><dt>门店</dt><dd>系统自动编号 · {draft.hotelDisplayName}</dd></div>
               <div><dt>所属组织</dt><dd>{draft.ownershipType === 'DIRECT' ? '直营' : '非直营'}</dd></div>
-              <div><dt>PMS</dt><dd>{draft.pmsSystemCode === 'OTHER' ? draft.pmsSystemName : PMS_OPTIONS.find((item) => item.code === draft.pmsSystemCode)?.name}</dd></div>
+              <div><dt>PMS</dt><dd>{draft.pmsSystemCode === 'OTHER' ? draft.pmsSystemName : catalog.options.find((item) => item.vendorKey === draft.pmsVendorKey)?.displayName}</dd></div>
               <div><dt>OTA 渠道</dt><dd>{[...selectedOta.map((code) => OTA_OPTIONS.find((item) => item.code === code)?.name), ...customChannels.map((item) => item.name)].filter(Boolean).join('、') || '暂不启用'}</dd></div>
               <div><dt>管理人员</dt><dd>{accounts.filter((account) => account.roles.includes('PLATFORM_ADMIN') || selectedAccounts.includes(account.id)).map((item) => item.displayName).join('、') || '仅平台管理员'}</dd></div>
               <div><dt>初始状态</dt><dd><Status tone="warning">待登录与数据校验</Status></dd></div>

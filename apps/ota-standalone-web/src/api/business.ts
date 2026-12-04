@@ -1397,6 +1397,20 @@ export type PmsSystemCode =
   | 'YILIAN_CLOUD'
   | 'OTHER'
 
+export interface PmsVendorOption {
+  vendorKey: string
+  pmsSystemCode: PmsSystemCode
+  pmsSystemName: string
+  displayName: string
+  verificationStatus: 'SUPPORTED' | 'VERIFIED' | 'UNADAPTED'
+  portalUrl?: string
+}
+
+export interface PmsVendorCatalog {
+  tenantId: string
+  vendors: PmsVendorOption[]
+}
+
 export interface SimulationHotelDirectory {
   coverage: string
   hotels: SimulationHotelView[]
@@ -2109,6 +2123,10 @@ export function upsertPaceCurve(
 
 export function listSimulationHotels(): Promise<SimulationHotelDirectory> {
   return authenticatedRequest('/ota/simulation/hotels')
+}
+
+export function listPmsVendors(tenantId?: string): Promise<PmsVendorCatalog> {
+  return authenticatedRequest(`/ota/pms-vendors${tenantId ? `?tenantId=${encodeURIComponent(tenantId)}` : ''}`)
 }
 
 export function loadPmsSystem(context: HotelContext): Promise<SimulationHotelView> {

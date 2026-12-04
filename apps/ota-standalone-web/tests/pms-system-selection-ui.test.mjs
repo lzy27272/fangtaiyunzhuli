@@ -18,6 +18,7 @@ function component(name, imports = {}) {
   return exports
 }
 const display = component('ui/businessDisplay.ts')
+const catalog = component('components/usePmsVendorCatalog.ts', { '../api/business': {} })
 const hotel = { tenantId: 'synthetic-tenant', hotelId: 'synthetic-hotel-009', hotelCode: '009',
   hotelName: 'Synthetic hotel', pmsSystemCode: 'LUOPAN_CLOUD', pmsSystemName: '罗盘 PMS',
   collectionEnabled: true, rowVersion: 7 }
@@ -45,6 +46,8 @@ function panel({ canConfigure = true, current = hotel, api = {} } = {}) {
       ...api,
     },
     '../ui/businessDisplay': display,
+    '../components/usePmsVendorCatalog': { ...catalog,
+      usePmsVendorCatalog: () => ({ options: catalog.PMS_VENDOR_FALLBACK, error: '', reload() {} }) },
   })
   const render = () => {
     index = 0

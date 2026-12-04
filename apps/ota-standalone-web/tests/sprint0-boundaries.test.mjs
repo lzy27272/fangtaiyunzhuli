@@ -433,9 +433,9 @@ test('store direct action diagnoses upstream data before reporting a broadcast f
 })
 
 test('new stores can register another PMS vendor without enabling an unsupported collector', () => {
-  assert.match(newStoreWizardSource, /code: 'OTHER'/)
+  assert.match(newStoreWizardSource, /usePmsVendorCatalog/)
   assert.match(newStoreWizardSource, /PMS 厂家名称/)
-  assert.match(newStoreWizardSource, /可登记 · 待适配/)
+  assert.match(newStoreWizardSource, /draft\.pmsVendorKey === 'OTHER'/)
   assert.match(newStoreWizardSource, /pmsSystemName: draft\.pmsSystemName\.trim\(\)/)
   assert.match(reviewApiSource, /'OTHER'/)
   assert.match(reviewApiSource, /pmsSystemName: input\.pmsSystemName/)

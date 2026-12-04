@@ -15,6 +15,41 @@ const vendorPortals = {
   [BIEYANGHONG]: 'https://pms.meituan.com/',
   [YILIAN]: 'https://pms.ygjpms.com/',
   [ZHUZHE]: 'https://sso.zhuzher.com/',
+  [GOLDEN_SWAN_VENDOR_KEY]: 'https://pms.tianehui.cn/pms/',
+}
+
+const implementedVendors = [
+  { vendorKey: BIEYANGHONG, pmsSystemCode: BIEYANGHONG, pmsSystemName: '美团别样红 PMS', displayName: '美团别样红 PMS' },
+  { vendorKey: 'LUOPAN_CLOUD', pmsSystemCode: 'LUOPAN_CLOUD', pmsSystemName: '罗盘 PMS', displayName: '罗盘 PMS' },
+  { vendorKey: YILIAN, pmsSystemCode: YILIAN, pmsSystemName: '驿联云 PMS', displayName: '驿联云 PMS' },
+  { vendorKey: ZHUZHE, pmsSystemCode: 'OTHER', pmsSystemName: '住哲', displayName: '住哲（旅智云） PMS' },
+  { vendorKey: GOLDEN_SWAN_VENDOR_KEY, pmsSystemCode: 'OTHER', pmsSystemName: '金天鹅', displayName: '金天鹅 PMS' },
+]
+
+export const pmsVendorCatalog = ({ tenantId, hotels, templateFor }) => {
+  const options = new Map(implementedVendors.map(option => [option.vendorKey, {
+    ...option, verificationStatus: 'SUPPORTED',
+    ...(vendorPortals[option.vendorKey] ? { portalUrl: vendorPortals[option.vendorKey] } : {}),
+  }]))
+  const candidates = new Map(implementedVendors.map(option => [option.vendorKey, option]))
+  for (const hotel of hotels) {
+    if (hotel.tenantId !== tenantId || hotel.pmsSystemCode !== 'OTHER') continue
+    const key = pmsVendorKey(hotel)
+    if (key && !candidates.has(key)) candidates.set(key, {
+      vendorKey: key, pmsSystemCode: 'OTHER', pmsSystemName: hotel.pmsSystemName.trim(),
+      displayName: hotel.pmsSystemName.trim(),
+    })
+  }
+  for (const [key, option] of candidates) {
+    // A manufacturer preview has no target hotel, so its sole verified donor remains eligible.
+    const template = templateFor({ tenantId, pmsSystemCode: option.pmsSystemCode, pmsSystemName: option.pmsSystemName })
+    if (!template || template.vendorKey !== key || !template.sources?.length) continue
+    options.set(key, { ...option, verificationStatus: 'VERIFIED',
+      ...(vendorPortals[key] ? { portalUrl: vendorPortals[key] } : {}),
+    })
+  }
+  return [...options.values(), { vendorKey: 'OTHER', pmsSystemCode: 'OTHER', pmsSystemName: '',
+    displayName: '其他 PMS 厂家', verificationStatus: 'UNADAPTED' }]
 }
 
 const definitions = new Map([
