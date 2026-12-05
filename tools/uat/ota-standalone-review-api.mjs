@@ -43,6 +43,7 @@ import {
 import { createZhuzhe016FutureWeComPayloads } from './zhuzhe-016-wecom-future.mjs'
 import { createGoldenSwanLoginManager } from './golden-swan-login.mjs'
 import { createGoldenSwanMobileRepair } from './golden-swan-mobile-repair.mjs'
+import { createGoldenSwanWeComRepair, resolveGoldenSwanCaptchaTarget } from './golden-swan-wecom-repair.mjs'
 import { renderGoldenSwanMobileRepairPage, renderGoldenSwanMobileRepairClientScript } from './golden-swan-mobile-repair-page.mjs'
 import { collectGoldenSwanOrders } from './golden-swan-orders.mjs'
 import {
@@ -1770,27 +1771,65 @@ const goldenSwanMobileLink = hotelId => {
     hotelCode: issued.hotelCode, hotelName: issued.hotelName }
 }
 
-const notifyGoldenSwanMobileRepair = async (hotel, { requesterSha256 = null, requestKey = null } = {}) => {
-  if (!weComRepairBotReady() || !trustedDevicePublicOrigin) return null
-  const recipients = weComRepairBotActionRecipientsForHotel(hotel.hotelId)
-    .map(fingerprintWeComRepairBotValue).filter(value => !requesterSha256 || value === requesterSha256)
-  if (!recipients.length) return null
-  const signature = goldenSwanConfigSignature(hotel)
-  const last = goldenSwanMobileNoticeTimes.get(hotel.hotelId)
-  if (!requestKey && last?.signature === signature && Date.now() - last.at < 30 * 60_000) return null
-  if (goldenSwanMobileNoticeLocks.has(hotel.hotelId)) {
-    if (requesterSha256) throw new Error('GOLDEN_SWAN_MOBILE_REPAIR_BUSY')
-    return goldenSwanMobileNoticeLocks.get(hotel.hotelId)
-  }
-  const operation = (async () => {
-    const link = goldenSwanMobileLink(hotel.hotelId)
-    const url = new URL(link.path, trustedDevicePublicOrigin).href
-    const result = await deliverWeComRepairBotDirectMessage({ hotelId: hotel.hotelId,
-      messageKey: `${hotel.hotelId}:GOLDEN_SWAN_MOBILE:${requestKey ?? randomUUID()}`,
-      deliveryType: 'PMS_REPAIR_REQUIRED', requireActionAuthorization: true, recipientSha256s: recipients,
-      content: `${hotel.hotelCode} · ${hotel.hotelName}\n手机登录验证与采集：${url}\n链接30分钟内有效，仅限本店。打开后获取图片验证码，验证后自动读取PMS报表，无需登录管理后台。链接失效可私聊发送“修复 ${hotel.hotelCode}”。`,
+const goldenSwanWeComRepair = createGoldenSwanWeComRepair({
+  repair: goldenSwanMobileRepair,
+  recipientsFor: hotelId => weComRepairBotActionRecipientsForHotel(hotelId).map(fingerprintWeComRepairBotValue),
+  deliver: ({ hotelId, recipientSha256, captcha, challengeId }) => {
+    const hotel = selectedHotel(hotelId)
+    return deliverWeComRepairBotDirectMessage({ hotelId,
+      messageKey: hotelId + ':GOLDEN_SWAN_CAPTCHA:' + challengeId + ':' + randomUUID(),
+      deliveryType: 'GOLDEN_SWAN_REPAIR_CAPTCHA', captcha, requireActionAuthorization: true,
+      recipientSha256s: [recipientSha256],
+      content: hotel.hotelCode + ' · ' + hotel.hotelName + '\n金天鹅登录需要图片验证码。\n请直接回复最新图片中的字母或数字；多店同时待验证时回复“' + hotel.hotelCode + ' 验证码”。\n图片10分钟内有效，最多提交3次。通过后自动重新采集并回复结果，不自动群发。',
     })
-    if (result?.deliveredPartCount > 0) goldenSwanMobileNoticeTimes.set(hotel.hotelId, { signature, at: Date.now() })
+  },
+})
+
+const goldenSwanWeComResultText = (hotelCode, result) => {
+  if (result?.state === 'COOKIE_MODE') return hotelCode + ' · 本店使用Cookie授权，失效时需更新本店Cookie，不发送账号登录验证码；数据缺项仍需独立核验。'
+  if (result?.state === 'COMPLETE') {
+    const run = result.collection
+    return hotelCode + (run?.status === 'SUCCEEDED' ? ' · 登录授权有效，本次PMS采集完成。' : ' · 登录授权有效，本次采集仍有资料待核验，无需重复填写验证码。')
+      + (run ? run.successfulSourceCount + '/' + run.sourceCount + '个来源完整。' : '')
+      + '本次未自动群发。'
+  }
+  if (result?.state === 'WAITING_FOR_CAPTCHA' && result.deliveredCount > 0) {
+    return hotelCode + ' · 验证码图片已通过私聊发送。直接回复图片中的验证码即可；多店同时等待时请带门店编号。'
+  }
+  if (result?.state === 'FAILED') {
+    return hotelCode + ' · 本次修复未完成，请先检查本店已保存的登录资料和门店绑定；系统未认定采集恢复。'
+  }
+  if (['BUSY', 'PREPARING', 'VERIFYING', 'COLLECTING'].includes(result?.state)) return hotelCode + ' · 正在处理，请勿重复提交。'
+  return hotelCode + ' · 未确认验证码图片送达，请稍后重新发送“修复' + hotelCode + '”。'
+}
+
+const notifyGoldenSwanMobileRepair = async (hotel, { requesterSha256 = null, requestKey = null } = {}) => {
+  if (!weComRepairBotReady()) return null
+  const allRecipients = weComRepairBotActionRecipientsForHotel(hotel.hotelId).map(fingerprintWeComRepairBotValue)
+  const preferred = selectWeComRepairBotCaptchaRecipients({ credentials: weComRepairBotCredentials ?? {},
+    hotelId: hotel.hotelId, allowGlobalRepairActions: weComRepairBotConfig.allowGlobalRepairActions === true,
+  }).userIds.map(fingerprintWeComRepairBotValue)
+  const recipients = (requesterSha256 ? [requesterSha256] : preferred).filter(value => allRecipients.includes(value))
+  if (!recipients.length) return null
+  if (pmsLoginSecretFor(hotel.hotelId)?.authMode === 'COOKIE') return { state: 'COOKIE_MODE' }
+  const scope = goldenSwanMobileScope(hotel.hotelId)
+  const last = goldenSwanMobileNoticeTimes.get(hotel.hotelId)
+  if (!requestKey && last?.signature === scope.configSignature && Date.now() - last.at < 30 * 60_000) return { state: 'ALREADY_DELIVERED' }
+  if (goldenSwanMobileNoticeLocks.has(hotel.hotelId)) return { state: 'BUSY' }
+  const operation = (async () => {
+    // Data gaps are not an authentication diagnosis: try the existing session first.
+    if (goldenSwanReauthSignatures.get(hotel.hotelId) !== scope.configSignature) {
+      try {
+        const result = await collectLiveFor(hotel.hotelId, { goldenSwanRepairOnly: true, goldenSwanRepairScope: scope })
+        return { state: 'COMPLETE', collection: { status: result.run.status,
+          sourceCount: result.run.sourceCount, successfulSourceCount: result.run.successfulSourceCount } }
+      } catch (error) {
+        if (!['GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED', 'GOLDEN_SWAN_SESSION_REAUTH_REQUIRED',
+          'GOLDEN_SWAN_SESSION_EXPIRED', 'GOLDEN_SWAN_ORDER_SESSION_EXPIRED'].includes(error?.message)) throw error
+      }
+    }
+    const result = await goldenSwanWeComRepair.start(hotel.hotelId, { recipientSha256s: recipients })
+    if (result.deliveredCount > 0) goldenSwanMobileNoticeTimes.set(hotel.hotelId, { signature: scope.configSignature, at: Date.now() })
     return result
   })()
   goldenSwanMobileNoticeLocks.set(hotel.hotelId, operation)
@@ -6921,6 +6960,12 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
   const credentials = pmsLoginSecretFor(hotelId)
   const ticket = goldenSwanTicketFor(hotel, sources, store)
   const requireLogin = async () => {
+    const currentHotel = selectedHotel(hotelId)
+    if (goldenSwanConfigSignature(currentHotel) !== signature) throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
+    const currentSources = reportSourcesByHotel.get(hotelId) ?? []
+    if (goldenSwanTicketFor(currentHotel, currentSources, goldenSwanStoreFor(currentSources)) !== ticket) {
+      throw new Error('GOLDEN_SWAN_SESSION_CHANGED_DURING_COLLECTION')
+    }
     if (publishSnapshot) goldenSwanReauthSignatures.set(hotelId, signature)
     if (credentials?.authMode === 'PASSWORD') {
       if (publishSnapshot && !goldenSwanRepairOnly) void notifyGoldenSwanMobileRepair(hotel).catch(() => {})
@@ -10808,12 +10853,11 @@ const handleWeComRepairBotText = async (frame, replyText) => {
       const result = await notifyGoldenSwanMobileRepair(hotel, {
         requesterSha256: fingerprintWeComRepairBotValue(userId), requestKey: consumed.messageHash,
       })
-      await replyText(frame, result?.deliveredPartCount > 0 ? '本店手机修复链接已通过私聊发送，打开即可获取图片验证码，无需登录管理后台。'
-        : '手机修复私聊未连接，请联系已配置的门店修复管理员。')
+      await replyText(frame, goldenSwanWeComResultText(hotel.hotelCode, result))
     } catch (error) {
       await replyText(frame, error?.message === 'GOLDEN_SWAN_MOBILE_REPAIR_BUSY'
-        ? '本店修复链接正在发送，请稍后重新发送“修复”。'
-        : '本次手机修复链接未能生成，请稍后重试；本店须先配置账号密码。')
+        ? '本店修复正在处理，请勿重复提交。'
+        : '本次企微修复未能启动，请核对本店登录资料、门店绑定和机器人连接后重试。')
     }
     return
   }
@@ -10924,7 +10968,7 @@ const handleWeComRepairBotText = async (frame, replyText) => {
     statusLines.push(...yilianStatusLines)
     const goldenCodes = hotels.filter(hotel => isGoldenSwanHotel(hotel) && authorizedForUser(hotel.hotelId))
       .map(hotel => hotel.hotelCode)
-    if (goldenCodes.length) statusLines.push(`金天鹅手机验证可发送“修复 ${goldenCodes[0]}”，在私聊安全链接中处理，无需登录后台。`)
+    if (goldenCodes.length) statusLines.push(`金天鹅可发送“修复 ${goldenCodes[0]}”；确认失登后会私聊图片验证码，直接回复验证码即可，无需登录后台。`)
     await replyText(
       frame,
       statusLines.length > 0
@@ -10934,12 +10978,47 @@ const handleWeComRepairBotText = async (frame, replyText) => {
     return
   }
 
+  let goldenCaptchaHotelId = null
+  if (command.type === 'CAPTCHA_ONLY') {
+    const waiting = goldenSwanWeComRepair.waitingFor(fingerprintWeComRepairBotValue(userId))
+    if (waiting.length !== 1) {
+      command.captcha = ''
+      await replyText(frame, waiting.length > 1 ? '多家门店正在等待验证码，请回复“门店编号 验证码”。' : '当前没有已送达给你的金天鹅验证码；请先发送“修复017”，将017换为本店编号。')
+      return
+    }
+    goldenCaptchaHotelId = waiting[0]
+    command.hotelCode = selectedHotel(waiting[0]).hotelCode
+    command.type = 'CAPTCHA'
+  }
   if (command.type === 'CAPTCHA') {
-    const hotel = hotels.find(
-      (candidate) =>
-        candidate.hotelCode === command.hotelCode
-        && candidate.pmsSystemCode === 'LUOPAN_CLOUD',
-    )
+    const goldenWaiting = goldenSwanWeComRepair.waitingFor(fingerprintWeComRepairBotValue(userId))
+      .map(id => hotels.find(hotel => hotel.hotelId === id)).filter(Boolean)
+    const luopanWaiting = hotels.filter(hotel => hotel.pmsSystemCode === 'LUOPAN_CLOUD'
+      && activeLuopanRepairsByHotel.get(hotel.hotelId)?.channel === 'WECOM_LONG_CONNECTION'
+      && weComRepairBotActionAuthorizedForHotel(userId, hotel.hotelId))
+    const target = resolveGoldenSwanCaptchaTarget({ hotelCode: command.hotelCode, goldenHotelId: goldenCaptchaHotelId,
+      goldenWaiting, luopanWaiting })
+    if (target.kind === 'NONE' || target.kind === 'AMBIGUOUS') {
+      command.captcha = ''
+      await replyText(frame, target.kind === 'AMBIGUOUS' ? '门店编号对应多项验证码任务，请管理员核对授权范围后再处理。'
+        : '当前没有已送达给你的待填验证码。请发送“修复' + command.hotelCode + '”重新检查。')
+      return
+    }
+    if (target.kind === 'GOLDEN_SWAN') {
+      try {
+        const result = await goldenSwanWeComRepair.submit(target.hotelId, fingerprintWeComRepairBotValue(userId), command.captcha)
+        await replyText(frame, goldenSwanWeComResultText(command.hotelCode, result))
+      } catch {
+        await replyText(frame, '本次验证码未被接收：可能已过期、未确认向你送达或正在验证。请发送“修复' + command.hotelCode + '”重新检查；本次未认定修复成功。')
+      } finally { command.captcha = '' }
+      return
+    }
+    if (!/^[A-Za-z0-9]{4,8}$/u.test(command.captcha)) {
+      command.captcha = ''
+      await replyText(frame, '罗盘验证码须为4至8位字母或数字，请按最新图片填写。')
+      return
+    }
+    const hotel = hotels.find(hotel => hotel.hotelId === target.hotelId)
     const handle = hotel
       ? activeLuopanRepairsByHotel.get(hotel.hotelId)
       : null
@@ -10968,7 +11047,7 @@ const handleWeComRepairBotText = async (frame, replyText) => {
 
   await replyText(
     frame,
-    '可发送“状态”查看待处理门店；驿联云可发送“恢复 015”；罗盘等待验证码时发送“门店编号 验证码”，例如：014 5dm8。',
+    '可发送“状态”查看待处理门店；金天鹅发送“修复017”，收到图片后直接回复验证码；驿联云发送“恢复015”；罗盘请回复“门店编号 验证码”。',
   )
 }
 
@@ -11376,14 +11455,20 @@ const scheduledPmsRepairAlertTick = async (now = new Date()) => {
     if (!pmsRepairNoticeAvailableFor(hotel)) return null
     const incident = currentPmsRepairIncidentForHotel(hotel, now)
     if (!incident) return null
-    if (isGoldenSwanHotel(hotel) && goldenSwanReauthSignatures.get(hotel.hotelId) === goldenSwanConfigSignature(hotel)) {
-      try { return await notifyGoldenSwanMobileRepair(hotel) } catch { return null }
+    const goldenReauth = isGoldenSwanHotel(hotel)
+      && goldenSwanReauthSignatures.get(hotel.hotelId) === goldenSwanConfigSignature(hotel)
+    if (goldenReauth && pmsLoginSecretFor(hotel.hotelId)?.authMode === 'PASSWORD') {
+      try {
+        const result = await notifyGoldenSwanMobileRepair(hotel)
+        if (result?.deliveredCount > 0 || ['BUSY', 'COMPLETE', 'ALREADY_DELIVERED'].includes(result?.state)) return result
+      } catch { /* Keep a safe fallback notice when private delivery is unavailable. */ }
     }
     const providerLastErrorCode = hotel.pmsSystemCode === 'LUOPAN_CLOUD'
       ? luopanBrowserConfigRecordFor(hotel.hotelId).lastErrorCode
       : hotel.pmsSystemCode === 'YILIAN_CLOUD'
         ? yilianRepairStatusRecordFor(hotel.hotelId).lastErrorCode
-        : null
+        : goldenReauth ? pmsLoginSecretFor(hotel.hotelId)?.authMode === 'COOKIE'
+          ? 'GOLDEN_SWAN_COOKIE_REAUTH_REQUIRED' : 'GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED' : null
     const guidance = hotel.pmsSystemCode === 'YILIAN_CLOUD'
       ? yilianPmsRepairGuidance(
         providerLastErrorCode,
@@ -11437,6 +11522,7 @@ const scheduledPmsRepairAlertTick = async (now = new Date()) => {
           publicOrigin: trustedDevicePublicOrigin,
           providerLastErrorCode,
           weComQuickRecoveryReady,
+          sourceSummary: isGoldenSwanHotel(hotel) ? (liveSnapshotStore[hotel.hotelId] ?? []).at(-1)?.sources : null,
         }),
       })
     } catch (error) {

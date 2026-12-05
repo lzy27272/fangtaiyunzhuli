@@ -122,6 +122,9 @@ export const pmsRepairNoticeMessageKey = ({
   providerLastErrorCode = null,
 }) => {
   const base = `${hotel.hotelId}:PMS_REPAIR_REQUIRED:${incident.incidentId}`
+  if (hotel.pmsSystemCode === 'OTHER' && hotel.pmsSystemName === '金天鹅') {
+    return `${base}:GOLDEN_SWAN_GUIDANCE_V1:${providerLastErrorCode ?? 'DATA'}`
+  }
   if (hotel.pmsSystemCode === 'LUOPAN_CLOUD') {
     const mode = providerLastErrorCode === 'LUOPAN_REAUTH_REQUIRED'
       ? 'REAUTH'
@@ -259,6 +262,7 @@ export const pmsRepairNoticeContent = ({
   publicOrigin,
   providerLastErrorCode = null,
   weComQuickRecoveryReady = false,
+  sourceSummary = null,
 }) => {
   const labels = {
     PMS_SNAPSHOT_INCOMPLETE: 'PMS快照不完整',
@@ -270,6 +274,23 @@ export const pmsRepairNoticeContent = ({
     .split(',')
     .map((code) => labels[code])
     .filter(Boolean)
+  if (hotel.pmsSystemCode === 'OTHER' && hotel.pmsSystemName === '金天鹅') {
+    const reauth = ['GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED', 'GOLDEN_SWAN_COOKIE_REAUTH_REQUIRED'].includes(providerLastErrorCode)
+    const cookie = providerLastErrorCode === 'GOLDEN_SWAN_COOKIE_REAUTH_REQUIRED'
+    const rows = Array.isArray(sourceSummary) ? sourceSummary : []
+    const complete = rows.filter(row => row.completeness === 'COMPLETE' && !row.errorCode).length
+    const missingOrders = rows.some(row => row.sourceCode === 'GOLDEN_SWAN_NATIVE_RESERVATIONS' && row.completeness !== 'COMPLETE')
+    return [
+      reauth ? '【PMS登录授权需要更新】' : '【PMS数据待核验】',
+      `门店：${hotel.hotelCode} · ${hotel.hotelName}`,
+      '原因：' + (reauth ? '已检测到本店登录授权失效' : reasons.join('；') || 'PMS数据尚待核验'),
+      ...(rows.length ? ['来源：' + complete + '/' + rows.length + '项完整' + (missingOrders ? '；预订单统计待核验' : '')] : []),
+      cookie ? '处理：请更新本店Cookie授权；此方式不需要图片验证码。'
+        : reauth ? '处理：系统会向已绑定的本店修复人员私聊验证码图片；收到后直接回复图片中的字母或数字，验证后自动重新采集。未收到图片可发送“修复' + hotel.hotelCode + '”。'
+          : '处理：尚未检测到登录失效，请勿反复验证。私聊发送“修复' + hotel.hotelCode + '”可先复采；仅确认失登后才会发送图片验证码，无需先登录后台。',
+      '备用数据详情：' + buildStoreRepairConsoleUrl({ publicOrigin, hotelCode: hotel.hotelCode }),
+    ].join('\n')
+  }
   const guidance = hotel.pmsSystemCode === 'LUOPAN_CLOUD'
     ? luopanPmsRepairGuidance(providerLastErrorCode)
     : hotel.pmsSystemCode === 'YILIAN_CLOUD'

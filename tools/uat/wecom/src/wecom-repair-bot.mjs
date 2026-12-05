@@ -258,7 +258,7 @@ export const parseWeComRepairBotText = (value) => {
       hotelCode: yilianRepair[1],
     }
   }
-  const captcha = content.match(/^(\d{3})\s+([A-Za-z0-9]{4,8})$/u)
+  const captcha = content.match(/^(\d{3})\s+([A-Za-z0-9]{1,8})$/u)
   if (captcha) {
     return {
       type: 'CAPTCHA',
@@ -269,6 +269,7 @@ export const parseWeComRepairBotText = (value) => {
   if (/^(?:帮助|状态|help|status)$/iu.test(content)) {
     return { type: 'HELP' }
   }
+  if (/^[A-Za-z0-9]{1,8}$/u.test(content)) return { type: 'CAPTCHA_ONLY', captcha: content }
   return { type: 'INVALID' }
 }
 

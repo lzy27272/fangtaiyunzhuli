@@ -84,6 +84,7 @@ $runtimeSourcePaths = @(
     'tools/uat/pms-vendor-template.mjs',
     'tools/uat/golden-swan-login.mjs',
     'tools/uat/golden-swan-mobile-repair.mjs',
+    'tools/uat/golden-swan-wecom-repair.mjs',
     'tools/uat/golden-swan-mobile-repair-page.mjs',
     'tools/uat/golden-swan-collector.mjs',
     'tools/uat/golden-swan-orders.mjs',
