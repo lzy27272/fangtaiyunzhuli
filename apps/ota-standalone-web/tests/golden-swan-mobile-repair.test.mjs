@@ -133,7 +133,7 @@ test('an in-flight verification owns the link through collection and reports par
   assert.equal(calls.collect.length, 1)
   completeCollection({ status: 'PARTIAL', sourceCount: 7, successfulSourceCount: 6 })
   assert.deepEqual((await submitted).collection, { status: 'PARTIAL', sourceCount: 7, successfulSourceCount: 6 })
-  assert.equal(service.status(token).state, 'COMPLETE')
+  assert.equal(service.status(token).state, 'PARTIAL')
 })
 
 test('wrong captcha requires a new human submission and has a bounded retry count', async () => {
@@ -248,4 +248,46 @@ test('failed collection and rejected credentials stay terminal with safe reasons
   assert.equal(rejected.state, 'FAILED')
   assert.equal(rejected.reasonCode, 'GOLDEN_SWAN_LOGIN_CREDENTIALS_REJECTED')
   assert.equal(rejectedLogin.calls.collect.length, 0)
+})
+
+test('an authenticated incomplete repair can continue collecting without another CAPTCHA and completes only when all sources verify', async () => {
+  let count = 0
+  const { service, calls } = harness({ collectPms: () => ++count === 1
+    ? { status: 'PARTIAL', sourceCount: 7, successfulSourceCount: 6, missingSources: ['预订单统计', 'private-untrusted-label'] }
+    : { status: 'SUCCEEDED', sourceCount: 7, successfulSourceCount: 7 } })
+  const { token } = service.issue(hotel.hotelId)
+  const waiting = await service.prepare(token)
+  const partial = await service.submit(token, { challengeId: waiting.challengeId, captcha: 'abcd' })
+  assert.equal(partial.state, 'PARTIAL')
+  assert.equal(partial.loginVerified, true)
+  assert.deepEqual(partial.collection.missingSources, ['预订单统计'])
+  assert.equal((await service.collect(token)).state, 'COMPLETE')
+  assert.equal(calls.prepare.length, 1)
+  assert.equal(calls.submit.length, 1)
+  assert.equal(calls.collect.length, 2)
+})
+
+test('persistent data gaps exhaust a bounded collection budget without calling the login flow again', async () => {
+  const { service, calls } = harness({ collectPms: () => ({ status: 'PARTIAL', sourceCount: 7, successfulSourceCount: 6 }) })
+  const { token } = service.issue(hotel.hotelId)
+  const waiting = await service.prepare(token)
+  await service.submit(token, { challengeId: waiting.challengeId, captcha: 'abcd' })
+  await service.collect(token)
+  const partial = await service.collect(token)
+  assert.equal(partial.state, 'PARTIAL')
+  assert.equal(partial.collectionAttemptsRemaining, 0)
+  await assert.rejects(service.collect(token), /COLLECTION_LIMIT/)
+  assert.equal(calls.collect.length, 3)
+  assert.equal(calls.submit.length, 1)
+})
+
+test('a renewed upstream authorization requirement is kept distinct from a data-only retry', async () => {
+  const { service } = harness({ collectPms: () => { throw new Error('GOLDEN_SWAN_SESSION_EXPIRED') } })
+  const { token } = service.issue(hotel.hotelId)
+  const waiting = await service.prepare(token)
+  const failed = await service.submit(token, { challengeId: waiting.challengeId, captcha: 'abcd' })
+  assert.equal(failed.state, 'FAILED')
+  assert.equal(failed.loginVerified, false)
+  assert.equal(failed.reasonCode, 'GOLDEN_SWAN_MOBILE_REPAIR_REAUTH_REQUIRED')
+  await assert.rejects(service.collect(token), /LINK_CLOSED/)
 })

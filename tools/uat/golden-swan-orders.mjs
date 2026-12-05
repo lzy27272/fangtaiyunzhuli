@@ -94,6 +94,7 @@ const fetchPage = async ({ kind, query, body, store, ticket, fetchImpl, deadline
       },
     })
     if (response.status === 401 || (response.status >= 300 && response.status < 400)) fail('SESSION_EXPIRED')
+    if (response.status === 408 || response.status === 429 || response.status >= 500) fail('REQUEST_TEMPORARY')
     if (!response.ok) fail('REQUEST_FAILED')
     const root = await readBody(response)
     if (['-800', '-801'].includes(String(root?.code))) fail('SESSION_EXPIRED')
@@ -104,7 +105,7 @@ const fetchPage = async ({ kind, query, body, store, ticket, fetchImpl, deadline
   } catch (error) {
     if (signal.aborted) fail('REQUEST_TIMEOUT')
     if (/^GOLDEN_SWAN_ORDER_[A-Z_]+$/u.test(error?.message ?? '')) throw error
-    fail('REQUEST_FAILED')
+    fail('REQUEST_TEMPORARY')
   }
 }
 
@@ -215,7 +216,7 @@ const plannedRoomNights = (child, row) => {
   // Native full-day rules can use one inhouseDay with same-date arrival/departure.
   if (startDate === endDate) return row.inhouseDay === 1 && row.checkinMethod === '0'
     && row.resvOrderType === '1' && row.roomCount === 1
-    && row.reserveRoomList.length === 1 && String(row.state) === '2' && String(child.state) === '4'
+    && row.reserveRoomList.length === 1
     && row.preCheckinTime === child.preCheckinTime && row.preCheckoutTime === child.preCheckoutTime
     && child.priceList.length === 1 && child.priceList[0].priceDate === startDate ? 1 : null
   const start = Date.parse(`${startDate}T00:00:00Z`)
@@ -410,11 +411,15 @@ export const collectGoldenSwanOrders = async ({ hotel, store, ticket, businessDa
   scope.channels = await channelDictionary(scope)
   const failures = {}
   const attempt = async (label, read) => {
-    try { return await read(scope) } catch (error) {
-      if (error?.message === 'GOLDEN_SWAN_ORDER_STORE_SCOPE_INVALID') throw error
-      failures[label] = /^GOLDEN_SWAN_ORDER_[A-Z_]+$/u.test(error?.message ?? '')
-        ? error.message : 'GOLDEN_SWAN_ORDER_RESPONSE_INVALID'
-      return null
+    for (let retry = 0; retry < 2; retry += 1) {
+      try { return await read(scope) } catch (error) {
+        if (error?.message === 'GOLDEN_SWAN_ORDER_STORE_SCOPE_INVALID') throw error
+        if (retry === 0 && !scope.deadline.aborted && ['GOLDEN_SWAN_ORDER_REQUEST_TEMPORARY',
+          'GOLDEN_SWAN_ORDER_REQUEST_TIMEOUT', 'GOLDEN_SWAN_ORDER_PAGINATION_CHANGED'].includes(error?.message)) continue
+        failures[label] = /^GOLDEN_SWAN_ORDER_[A-Z_]+$/u.test(error?.message ?? '')
+          ? error.message : 'GOLDEN_SWAN_ORDER_RESPONSE_INVALID'
+        return null
+      }
     }
   }
   const [reservations, arrivals, cancellations] = await Promise.all([

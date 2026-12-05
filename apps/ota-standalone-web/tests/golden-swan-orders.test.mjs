@@ -207,21 +207,23 @@ test('counts verified same-day hourly reservations as room orders and zero overn
     plannedRoomNights: 0, todayPlannedRoomNights: 0, futurePlannedRoomNights: 0, newPlannedRoomNightsInWindow: 0 })
 })
 
-test('uses the native one-day count for a single departed full-day room with a matching same-day price', async () => {
-  const sameDay = reserve(1, { state: '2', roomState: '4', createdAt: '2026-12-01 23:15:00',
-    starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00', channel: 'CTRIP' })
-  sameDay.inhouseDay = 1
-  sameDay.checkinMethod = '0'
-  sameDay.resvOrderType = '1'
-  const summary = (await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
-    ? success({ total: 2, list: [reserve(0), sameDay] }) : fixture(url, request) })).reservations
-  assert.equal(summary.activeRoomOrders, 2)
-  assert.equal(summary.hourlyRoomOrders, 0)
-  assert.equal(summary.plannedRoomNights, 2)
-  assert.equal(summary.todayPlannedRoomNights, 2)
-  assert.equal(summary.futurePlannedRoomNights, 0)
-  assert.equal(summary.newPlannedRoomNightsInWindow, 1)
-  assert.equal(summary.roomOrdersByChannel.CTRIP.plannedRoomNights, 1)
+test('verifies native full-day plans before arrival, while in house and after departure without inventing executed nights', async () => {
+  for (const [state, roomState] of [['0', '0'], ['0', '1'], ['1', '3'], ['2', '4']]) {
+    const sameDay = { ...reserve(1, { state, roomState, createdAt: '2026-12-01 23:15:00',
+      starts: '2026-12-01 15:00:00', ends: '2026-12-01 18:00:00', channel: 'CTRIP' }),
+      inhouseDay: 1, checkinMethod: '0', resvOrderType: '1' }
+    const result = await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
+      ? success({ total: 2, list: [reserve(0), sameDay] }) : fixture(url, request) })
+    assert.equal(result.reservations.plannedRoomNights, 2)
+    assert.equal(result.reservations.todayPlannedRoomNights, 2)
+    assert.equal(result.reservations.newPlannedRoomNightsInWindow, 1)
+    assert.equal(result.reservations.hourlyRoomOrders, 0)
+    sameDay.reserveRoomList[0].state = '2'
+    const canceled = await collect({ fetchImpl: (url, request) => url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations
+      ? success({ total: 1, list: [sameDay] }) : fixture(url, request) })
+    assert.equal(canceled.reservations.plannedRoomNights, 0)
+    assert.equal(canceled.reservations.canceledRoomOrders, 1)
+  }
 })
 
 test('does not infer same-day full-day nights from missing, conflicting or multi-room native evidence', async () => {
@@ -236,8 +238,6 @@ test('does not infer same-day full-day nights from missing, conflicting or multi
     row => { row.checkinMethod = '1' },
     row => { delete row.resvOrderType },
     row => { row.resvOrderType = '2' },
-    row => { row.state = '0' },
-    row => { row.reserveRoomList[0].state = '3' },
     row => { row.preCheckoutTime = '2026-12-02 12:00:00' },
     row => { row.reserveRoomList[0].priceList[0].priceDate = '2026-12-02' },
     row => { row.reserveRoomList[0].priceList = [] },
@@ -290,4 +290,35 @@ test('rejects cross-store and expired read data and prevents NOSHOW from becomin
     ? success({ total: 1, list: [{ ...cancellations[0], bizType: 'NOSHOW' }] }) : fixture(url, request) })
   assert.equal(result.cancellations, null)
   assert.match(result.failures.cancellations, /CANCELLATION_ROW_INVALID/)
+})
+
+test('retries a temporary reservation read once from page one while keeping the same coverage', async () => {
+  let calls = 0
+  const windows = []
+  const result = await collect({ fetchImpl: (url, request) => {
+    if (url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations) {
+      const body = JSON.parse(request.body)
+      windows.push([body.createTimeStart, body.createTimeEnd, body.preCheckinTime, body.preCheckinTimeEnd])
+      calls += 1
+      if (calls === 1) return new Response('', { status: 503 })
+    }
+    return fixture(url, request)
+  } })
+  assert.equal(result.reservations.plannedRoomNights, 21)
+  assert.deepEqual(result.failures, {})
+  assert.equal(calls, 4)
+  assert.equal(new Set(windows.map(JSON.stringify)).size, 1)
+})
+
+test('persistent temporary errors are bounded and forbidden or expired reads are never blindly retried', async () => {
+  for (const [status, attempts] of [[503, 2], [403, 1], [401, 1]]) {
+    let calls = 0
+    const result = await collect({ fetchImpl: (url, request) => {
+      if (url.pathname === GOLDEN_SWAN_ORDER_PATHS.reservations) { calls += 1; return new Response('', { status }) }
+      return fixture(url, request)
+    } })
+    assert.equal(calls, attempts)
+    assert.equal(result.reservations, null)
+    assert.equal(result.arrivals.registeredRoomOrders, 3)
+  }
 })

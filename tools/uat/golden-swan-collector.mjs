@@ -251,7 +251,7 @@ const boundedBody = async response => {
   try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { fail('REPORT_DATA_INVALID') }
 }
 
-const readNative = async ({ url, store, ticket, fetchImpl, scalar = false }) => {
+const readNativeOnce = async ({ url, store, ticket, fetchImpl, scalar = false }) => {
   const signal = AbortSignal.timeout(15_000)
   try {
     const response = await fetchImpl(url, {
@@ -259,6 +259,7 @@ const readNative = async ({ url, store, ticket, fetchImpl, scalar = false }) => 
       headers: { Accept: 'application/json', ticket, hotelCode: store.hotelCode },
     })
     if (response.status === 401 || (response.status >= 300 && response.status < 400)) fail('SESSION_EXPIRED')
+    if (response.status === 408 || response.status === 429 || response.status >= 500) fail('REPORT_REQUEST_TEMPORARY')
     if (!response.ok) fail('REPORT_HTTP_ERROR')
     const root = await boundedBody(response)
     if (['-800', '-801'].includes(String(root?.code))) fail('SESSION_EXPIRED')
@@ -274,6 +275,16 @@ const readNative = async ({ url, store, ticket, fetchImpl, scalar = false }) => 
     if (signal.aborted) fail('REPORT_REQUEST_TIMEOUT')
     if (/^GOLDEN_SWAN_[A-Z_]+$/u.test(error?.message ?? '')) throw error
     fail('REPORT_REQUEST_FAILED')
+  }
+}
+
+const readNative = async options => {
+  for (let retry = 0; retry < 2; retry += 1) {
+    try { return await readNativeOnce(options) } catch (error) {
+      if (retry === 0 && ['GOLDEN_SWAN_REPORT_REQUEST_TEMPORARY', 'GOLDEN_SWAN_REPORT_REQUEST_TIMEOUT',
+        'GOLDEN_SWAN_REPORT_REQUEST_FAILED'].includes(error?.message)) continue
+      throw error
+    }
   }
 }
 
@@ -410,4 +421,29 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
     },
     snapshot, monitor: monitorFromSnapshot(snapshot, hotel),
   }
+}
+
+export function goldenSwanRepairCollection({ sources, snapshot, run }) {
+  const slots = sources.filter(source => source.enabled).map(source => {
+    const contract = goldenSwanReportContract(source)
+    return { label: contract.kind === 'calendar' ? '房态报表' : contract.kind === 'realtime' ? '实时经营' : '经营报表',
+      matches: row => row.sourceId === source.sourceId && row.reportType === source.reportType
+        && row.sourceCode === 'GOLDEN_SWAN_' + contract.kind.toUpperCase() + '_' + source.sourceId.slice(0, 8) }
+  })
+  for (const [kind, label] of [['RESERVATIONS', '预订单统计'], ['ARRIVALS', '入住登记'], ['CANCELLATIONS', '取消记录']]) {
+    slots.push({ label, matches: row => row.sourceCode === 'GOLDEN_SWAN_NATIVE_' + kind && row.reportType === 'ORDER_DETAIL' })
+  }
+  const rows = snapshot?.sources ?? []
+  const checked = slots.map(slot => {
+    const matches = rows.filter(slot.matches)
+    return { label: slot.label, complete: matches.length === 1 && matches[0].completeness === 'COMPLETE' && !matches[0].errorCode }
+  })
+  const confirmed = snapshot?.vendorKey === GOLDEN_SWAN_VENDOR_KEY && snapshot.businessDateBasis === 'PMS_CONFIRMED'
+  const sameRun = typeof snapshot?.collectionRunId === 'string' && snapshot.collectionRunId === run?.runId
+    && snapshot.businessDate === run?.businessDate
+  const complete = confirmed && sameRun && snapshot.completeness === 'COMPLETE' && run?.status === 'SUCCEEDED' && checked.every(slot => slot.complete)
+  return { status: complete ? 'SUCCEEDED' : 'PARTIAL', sourceCount: slots.length,
+    successfulSourceCount: checked.filter(slot => slot.complete).length,
+    missingSources: [...new Set([...checked.filter(slot => !slot.complete).map(slot => slot.label), ...(!confirmed ? ['营业日核验'] : []), ...(!sameRun ? ['本轮数据核验'] : []),
+      ...(!complete && confirmed && sameRun && checked.every(slot => slot.complete) ? ['经营数据一致性核验'] : [])])] }
 }

@@ -8,7 +8,7 @@ const TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/u
 const CAPTCHA_PATTERN = /^[a-zA-Z0-9]{1,8}$/u
 const CAPTCHA_IMAGE_PATTERN = /^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/u
 const BUSY = new Set(['PREPARING', 'VERIFYING', 'COLLECTING'])
-const TERMINAL = new Set(['COMPLETE', 'FAILED'])
+const TERMINAL = new Set(['COMPLETE', 'PARTIAL', 'FAILED'])
 const SAFE_LOGIN_REASONS = new Set([
   'PMS_LOGIN_CREDENTIALS_MISSING',
   'GOLDEN_SWAN_CAPTCHA_EXPIRED', 'GOLDEN_SWAN_CAPTCHA_IMAGE_UNVERIFIED', 'GOLDEN_SWAN_CAPTCHA_REJECTED',
@@ -92,6 +92,8 @@ export function createGoldenSwanMobileRepair({
       captchaExpiresAt: record.captcha ? new Date(record.captcha.expiresAt).toISOString() : null,
       captchaImage: record.captcha?.dataUri ?? null,
       attemptsRemaining: MAX_SUBMITS - record.attempts,
+      loginVerified: record.loginVerified,
+      collectionAttemptsRemaining: 3 - record.collectionAttempts,
       reasonCode: record.reasonCode,
       collection: record.collection && { ...record.collection },
     }
@@ -138,6 +140,7 @@ export function createGoldenSwanMobileRepair({
     const record = {
       scope, tokenHash, expiresAt, state: 'IDLE', captcha: null, attempts: 0,
       lastPrepareAt: null, prepares: 0, prepareOperation: null, reasonCode: null, collection: null,
+      loginVerified: false, collectionAttempts: 0,
     }
     byHash.set(tokenHash, record)
     byHotel.set(hotelId, record)
@@ -191,6 +194,49 @@ export function createGoldenSwanMobileRepair({
     return operation
   }
 
+
+  async function collectFor(record) {
+    if (!record.loginVerified) fail('LOGIN_REQUIRED')
+    if (record.collectionAttempts >= 3) fail('COLLECTION_LIMIT')
+    const scope = requiredScope(record)
+    record.collectionAttempts += 1
+    record.reasonCode = null
+    record.collection = null
+    record.state = 'COLLECTING'
+    let collection
+    try {
+      const result = await collectPms(scope)
+      collection = result?.run ?? result
+    } catch (error) {
+      requiredScope(record)
+      if (['GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED', 'GOLDEN_SWAN_SESSION_REAUTH_REQUIRED',
+        'GOLDEN_SWAN_SESSION_EXPIRED', 'GOLDEN_SWAN_ORDER_SESSION_EXPIRED'].includes(error?.message)) {
+        record.loginVerified = false
+        return failed(record, 'GOLDEN_SWAN_MOBILE_REPAIR_REAUTH_REQUIRED')
+      }
+      return failed(record, 'GOLDEN_SWAN_MOBILE_REPAIR_COLLECTION_FAILED')
+    }
+    requiredScope(record)
+    const { status, sourceCount, successfulSourceCount } = collection ?? {}
+    if (!['SUCCEEDED', 'PARTIAL'].includes(status) || !safeCount(sourceCount)
+      || !safeCount(successfulSourceCount) || successfulSourceCount < 1 || successfulSourceCount > sourceCount
+      || (status === 'SUCCEEDED' && successfulSourceCount !== sourceCount)) {
+      return failed(record, 'GOLDEN_SWAN_MOBILE_REPAIR_COLLECTION_FAILED')
+    }
+    const labels = new Set(['房态报表', '实时经营', '经营报表', '预订单统计', '入住登记', '取消记录', '营业日核验', '本轮数据核验', '经营数据一致性核验'])
+    const missing = Array.isArray(collection.missingSources) ? collection.missingSources.filter(value => labels.has(value)) : []
+    record.collection = { status, sourceCount, successfulSourceCount, ...(missing.length ? { missingSources: [...new Set(missing)] } : {}) }
+    record.state = status === 'SUCCEEDED' ? 'COMPLETE' : 'PARTIAL'
+    return view(record)
+  }
+
+  async function collect(token) {
+    const record = requiredRecord(token)
+    if (BUSY.has(record.state)) fail('BUSY')
+    if (record.state !== 'PARTIAL' && !(record.state === 'FAILED' && record.reasonCode === 'GOLDEN_SWAN_MOBILE_REPAIR_COLLECTION_FAILED')) fail('LINK_CLOSED')
+    return collectFor(record)
+  }
+
   async function submit(token, input) {
     const record = requiredRecord(token)
     if (BUSY.has(record.state)) fail('BUSY')
@@ -215,29 +261,12 @@ export function createGoldenSwanMobileRepair({
     } finally {
       captcha = null
     }
-    const verifiedScope = requiredScope(record)
+    requiredScope(record)
     if (verified?.state !== 'AUTHENTICATED' || verified.challengeId !== nativeId) {
       return verificationFailed(record, verified?.errorCode)
     }
-    record.state = 'COLLECTING'
-    let collection
-    try {
-      const result = await collectPms(verifiedScope)
-      collection = result?.run ?? result
-    } catch {
-      requiredScope(record)
-      return failed(record, 'GOLDEN_SWAN_MOBILE_REPAIR_COLLECTION_FAILED')
-    }
-    requiredScope(record)
-    const { status, sourceCount, successfulSourceCount } = collection ?? {}
-    if (!['SUCCEEDED', 'PARTIAL'].includes(status) || !safeCount(sourceCount)
-      || !safeCount(successfulSourceCount) || successfulSourceCount < 1 || successfulSourceCount > sourceCount
-      || (status === 'SUCCEEDED' && successfulSourceCount !== sourceCount)) {
-      return failed(record, 'GOLDEN_SWAN_MOBILE_REPAIR_COLLECTION_FAILED')
-    }
-    record.collection = { status, sourceCount, successfulSourceCount }
-    record.state = 'COMPLETE'
-    return view(record)
+    record.loginVerified = true
+    return collectFor(record)
   }
 
   return {
@@ -248,6 +277,7 @@ export function createGoldenSwanMobileRepair({
     },
     prepare,
     submit,
+    collect,
     revokeHotel(hotelId) {
       const record = byHotel.get(hotelId)
       if (record) remove(record)

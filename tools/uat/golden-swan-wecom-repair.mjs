@@ -8,7 +8,7 @@ export function createGoldenSwanWeComRepair({ repair, recipientsFor, deliver }) 
   const allowed = hotelId => [...new Set(recipientsFor(hotelId))].filter(value => HASH.test(value))
   const current = record => record && records.get(record.hotelId) === record ? repair.status(record.token) : null
   const summary = view => view && ({ state: view.state, reasonCode: view.reasonCode,
-    attemptsRemaining: view.attemptsRemaining, collection: view.collection })
+    attemptsRemaining: view.attemptsRemaining, loginVerified: view.loginVerified, collection: view.collection })
   const exclusive = async (hotelId, action) => {
     if (locks.has(hotelId)) fail('BUSY')
     locks.add(hotelId)
@@ -50,7 +50,7 @@ export function createGoldenSwanWeComRepair({ repair, recipientsFor, deliver }) 
       return exclusive(hotelId, async () => {
         let record = records.get(hotelId)
         const view = current(record)
-        if (!view || ['COMPLETE', 'FAILED'].includes(view.state)) {
+        if (!view || ['COMPLETE', 'PARTIAL', 'FAILED'].includes(view.state)) {
           const issued = repair.issue(hotelId)
           record = { hotelId, token: issued.token, challengeId: null, delivered: new Map() }
           records.set(hotelId, record)

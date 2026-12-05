@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   collectGoldenSwanReports, GOLDEN_SWAN_BUSINESS_DAY_PATH, GOLDEN_SWAN_REPORT_ORIGIN, GOLDEN_SWAN_REPORT_PATHS, GOLDEN_SWAN_VENDOR_KEY,
-  goldenSwanStoreFor, isGoldenSwanHotel, normalizeGoldenSwanTicket,
+  goldenSwanStoreFor, goldenSwanRepairCollection, isGoldenSwanHotel, normalizeGoldenSwanTicket,
 } from '../../../tools/uat/golden-swan-collector.mjs'
 import {
   applyPmsVendorReportTemplate, pmsReportSourceProof, pmsVendorReportTemplate,
@@ -313,4 +313,47 @@ test('reuses only individually verified reports and preserves both calendar sele
     ...snapshot, sources: snapshot.sources.map(source => ({ ...source, completeness: 'PARTIAL' })),
   })
   assert.equal(incomplete, null)
+})
+
+test('retries only transient report reads, at most once, using the same store and ticket', async () => {
+  for (const [status, recovers, expectedCalls] of [[503, true, 2], [503, false, 2], [403, false, 1]]) {
+    let calls = 0
+    const result = await collect({ fetchImpl: (url, options) => {
+      if (url.pathname === GOLDEN_SWAN_REPORT_PATHS.realtime) {
+        calls += 1
+        assert.equal(options.headers.ticket, ticket)
+        assert.equal(options.headers.hotelCode, store.hotelCode)
+        if (!recovers || calls === 1) return new Response('', { status })
+      }
+      return fixtureFetch(url, options)
+    } })
+    assert.equal(calls, expectedCalls)
+    assert.equal(result.snapshot.sources.find(row => row.sourceCode.startsWith('GOLDEN_SWAN_REALTIME')).completeness, recovers ? 'COMPLETE' : 'UNAVAILABLE')
+  }
+})
+
+test('repair completion checks each configured report and native order branch, not a numeric success count', () => {
+  const snapshot = { vendorKey: GOLDEN_SWAN_VENDOR_KEY, businessDateBasis: 'PMS_CONFIRMED', completeness: 'COMPLETE',
+    collectionRunId: 'example-repair-run', businessDate: today,
+    sources: sources.map(source => ({ sourceId: source.sourceId, reportType: source.reportType,
+      sourceCode: 'GOLDEN_SWAN_' + (source.endpointUrl.includes('roomstate-calendar') ? 'CALENDAR' : source.endpointUrl.includes('real-time-data') ? 'REALTIME' : 'DATAREPORT') + '_' + source.sourceId.slice(0, 8),
+      completeness: 'COMPLETE', errorCode: null })) }
+  const native = ['RESERVATIONS', 'ARRIVALS', 'CANCELLATIONS'].map(kind => ({ sourceCode: 'GOLDEN_SWAN_NATIVE_' + kind,
+    reportType: 'ORDER_DETAIL', completeness: 'COMPLETE', errorCode: null }))
+  snapshot.sources.push(...native)
+  const run = { status: 'SUCCEEDED', runId: 'example-repair-run', businessDate: today }
+  assert.equal(goldenSwanRepairCollection({ sources, snapshot, run }).status, 'SUCCEEDED')
+  for (const rows of [snapshot.sources.filter(row => row !== native[0]), [...snapshot.sources, native[0]]]) {
+    const checked = goldenSwanRepairCollection({ sources, snapshot: { ...snapshot, sources: rows }, run })
+    assert.equal(checked.status, 'PARTIAL')
+    assert.equal(checked.sourceCount, 7)
+    assert.equal(checked.successfulSourceCount, 6)
+    assert.deepEqual(checked.missingSources, ['预订单统计'])
+  }
+  const unconfirmed = goldenSwanRepairCollection({ sources, snapshot: { ...snapshot, businessDateBasis: 'CALENDAR_FALLBACK' }, run })
+  assert.equal(unconfirmed.status, 'PARTIAL')
+  assert.ok(unconfirmed.missingSources.includes('营业日核验'))
+  assert.equal(goldenSwanRepairCollection({ sources: sources.slice(1), snapshot, run }).sourceCount, 6)
+  assert.ok(goldenSwanRepairCollection({ sources, snapshot: { ...snapshot, completeness: 'PARTIAL' }, run }).missingSources.includes('经营数据一致性核验'))
+  assert.ok(goldenSwanRepairCollection({ sources, snapshot, run: { ...run, runId: 'another-run' } }).missingSources.includes('本轮数据核验'))
 })

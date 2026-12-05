@@ -46,7 +46,7 @@ const mobileRepairClient = () => {
   const submit = node('submit'), retry = node('retry'), image = node('captcha')
   const zoom = node('zoom'), zoomLabel = node('zoom-label')
   const states = new Set(['IDLE', 'PREPARING', 'WAITING_FOR_CAPTCHA', 'VERIFYING',
-    'COLLECTING', 'COMPLETE', 'FAILED', 'EXPIRED'])
+    'COLLECTING', 'COMPLETE', 'PARTIAL', 'FAILED', 'EXPIRED'])
   let view = null, action = '', checking = false, revision = 0, stopped = false
   let pollTimer = null, clockTimer = null, checkRequired = false, feedback = ''
   let imageKey = '', hadCaptcha = false
@@ -94,13 +94,26 @@ const mobileRepairClient = () => {
     prepare.hidden = form.hidden = retry.hidden = true
     prepare.disabled = submit.disabled = answer.disabled = Boolean(action)
     if (action) {
-      setStatus(action === 'prepare' ? '正在获取厂商验证码，请稍候…' : '正在验证并采集，请稍候…')
+      setStatus(action === 'prepare' ? '正在获取厂商验证码，请稍候…' : action === 'collect' ? '正在补采并核验全部来源，无需再次验证…' : '正在验证并采集，请稍候…')
       return
     }
     if (checkRequired) {
       retry.hidden = false
       retry.disabled = checking
       setStatus(feedback || '暂时无法读取修复状态，请稍后重新检查。', 'error')
+      return
+    }
+    if (view.state === 'PARTIAL' || (view.state === 'FAILED' && view.loginVerified)) {
+      clearImage()
+      const result = view.collection
+      const counts = Number.isInteger(result?.sourceCount) && Number.isInteger(result?.successfulSourceCount)
+        ? result.successfulSourceCount + '/' + result.sourceCount + '个来源完整。' : ''
+      const missing = Array.isArray(result?.missingSources) ? '待补齐：' + result.missingSources.join('、') + '。' : ''
+      setStatus('登录已通过，但修复尚未完成。' + counts + missing + '无需再次输入验证码，可补采并重新核验。本次未自动群发。', 'error')
+      if (view.collectionAttemptsRemaining !== 0) {
+        prepare.hidden = false
+        prepare.textContent = '补采并核验全部来源'
+      } else setStatus('登录已通过，本次补采仍未齐。' + counts + missing + '补采次数已用完，请在企微发送“修复' + view.hotelCode + '”继续检查，无需重复验证码。', 'error')
       return
     }
     if (view.state === 'COMPLETE') {
@@ -252,7 +265,8 @@ const mobileRepairClient = () => {
         else {
           checkRequired = true
           feedback = kind === 'submit' ? '未能确认提交结果，请先检查状态。'
-            : '暂时无法获取验证码，请先检查状态。'
+            : kind === 'collect' ? '未能确认补采结果，请先检查状态。'
+              : '暂时无法获取验证码，请先检查状态。'
           retry.textContent = kind === 'submit' ? '检查提交结果' : '重新检查状态'
           render()
         }
@@ -262,6 +276,10 @@ const mobileRepairClient = () => {
     }
   }
   prepare.addEventListener('click', () => {
+    if (view?.state === 'PARTIAL' || (view?.state === 'FAILED' && view.loginVerified)) {
+      if (view.collectionAttemptsRemaining !== 0) void mutate('collect', {})
+      return
+    }
     if (!view || !['IDLE', 'WAITING_FOR_CAPTCHA'].includes(view.state)
       || (view.state === 'WAITING_FOR_CAPTCHA' && !captchaExpired())) return
     void mutate('prepare', {})

@@ -55,7 +55,7 @@ test('partial collection is reported truthfully and does not issue another login
   const fixture = setup({ collectionStatus: 'PARTIAL' })
   await fixture.repair.start('017', { recipientSha256s: [a] })
   const result = await fixture.repair.submit('017', a, 'A1b2')
-  assert.equal(result.state, 'COMPLETE')
+  assert.equal(result.state, 'PARTIAL')
   assert.equal(result.collection.successfulSourceCount, 6)
   assert.equal(fixture.sent.length, 1)
   assert.equal(fixture.counts().preparations, 1)

@@ -234,13 +234,15 @@ test('rejected CAPTCHA offers renewal only when server returns IDLE; FAILED stay
   assert.equal(ui.calls.length, 2)
 })
 
-test('partial collection states actual source counts without claiming all data or messages delivered', async () => {
+test('partial collection remains incomplete and offers a data retry rather than another CAPTCHA', async () => {
   const ui = client()
-  await ui.respond(0, { ...complete,
+  await ui.respond(0, { ...complete, state: 'PARTIAL', loginVerified: true, collectionAttemptsRemaining: 2,
     collection: { status: 'PARTIAL', successfulSourceCount: 2, sourceCount: 3 } })
-  assert.match(ui.nodes.status.textContent, /仅部分数据可用/u)
-  assert.match(ui.nodes.status.textContent, /2\/3 个来源可用/u)
-  assert.match(ui.nodes.status.textContent, /未发送群消息/u)
+  assert.match(ui.nodes.status.textContent, /修复尚未完成/u)
+  assert.match(ui.nodes.status.textContent, /2\/3个来源完整/u)
+  assert.match(ui.nodes.status.textContent, /未自动群发/u)
+  assert.equal(ui.nodes.prepare.hidden, false)
+  assert.equal(ui.nodes.form.hidden, true)
   assert.doesNotMatch(ui.nodes.status.textContent, /采集已完成|全部成功|DELIVERED|确认送达/u)
 })
 
@@ -289,4 +291,31 @@ test('missing, invalid or expired link gives phone recovery guidance and stops r
   assert.match(expired.nodes.status.textContent, /链接已失效/u)
   assert.equal(expired.nodes.prepare.hidden, true)
   assert.equal(expired.nodes.form.hidden, true)
+})
+
+test('incomplete collection retries use the saved authorization instead of preparing or submitting another CAPTCHA', async () => {
+  const ui = client()
+  await ui.respond(0, { ...base, state: 'PARTIAL', loginVerified: true, collectionAttemptsRemaining: 2,
+    collection: { status: 'PARTIAL', successfulSourceCount: 6, sourceCount: 7, missingSources: ['预订单统计'] } })
+  assert.equal(ui.nodes.form.hidden, true)
+  assert.equal(ui.nodes.prepare.hidden, false)
+  assert.match(ui.nodes.status.textContent, /预订单统计/)
+  await ui.click('prepare')
+  assert.equal(ui.calls[1].url, prefix + '/collect')
+  assert.deepEqual(JSON.parse(ui.calls[1].options.body), {})
+  await ui.respond(1, { ...complete, collection: { status: 'SUCCEEDED', successfulSourceCount: 7, sourceCount: 7 } })
+  assert.match(ui.nodes.status.textContent, /采集已完成/)
+  assert.equal(ui.calls.length, 2)
+})
+
+test('an uncertain data retry checks status without asking for another CAPTCHA', async () => {
+  const ui = client()
+  await ui.respond(0, { ...base, state: 'PARTIAL', loginVerified: true, collectionAttemptsRemaining: 2,
+    collection: { status: 'PARTIAL', successfulSourceCount: 6, sourceCount: 7 } })
+  await ui.click('prepare')
+  await ui.reject(1)
+  assert.match(ui.nodes.status.textContent, /未能确认补采结果/)
+  assert.doesNotMatch(ui.nodes.status.textContent, /无法获取验证码/)
+  assert.equal(ui.nodes.retry.hidden, false)
+  assert.equal(ui.calls.length, 2)
 })

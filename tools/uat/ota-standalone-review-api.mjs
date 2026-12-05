@@ -49,6 +49,7 @@ import { collectGoldenSwanOrders } from './golden-swan-orders.mjs'
 import {
   collectGoldenSwanReports,
   goldenSwanStoreFor,
+  goldenSwanRepairCollection,
   isGoldenSwanHotel,
   normalizeGoldenSwanTicket,
 } from './golden-swan-collector.mjs'
@@ -1758,11 +1759,24 @@ const submitGoldenSwanLoginAndSave = async (hotel, { challengeId, captcha }) => 
   return state
 }
 
+
+const collectGoldenSwanForRepair = async scope => {
+  goldenSwanMobileHotel(scope)
+  const result = await collectLiveFor(scope.hotelId, { goldenSwanRepairOnly: true, goldenSwanRepairScope: scope })
+  goldenSwanMobileHotel(scope)
+  if (result.snapshot?.hotelId !== scope.hotelId || result.snapshot?.tenantId !== scope.tenantId) {
+    throw new Error('GOLDEN_SWAN_SCOPE_INVALID')
+  }
+  return { ...result, run: { ...result.run, ...goldenSwanRepairCollection({
+    sources: reportSourcesByHotel.get(scope.hotelId) ?? [], snapshot: result.snapshot, run: result.run,
+  }) } }
+}
+
 const goldenSwanMobileRepair = createGoldenSwanMobileRepair({
   resolveScope: goldenSwanMobileScope,
   prepareLogin: (scope, options) => prepareGoldenSwanLogin(goldenSwanMobileHotel(scope), options),
   submitLogin: (scope, body) => submitGoldenSwanLoginAndSave(goldenSwanMobileHotel(scope), body),
-  collectPms: scope => collectLiveFor(scope.hotelId, { goldenSwanRepairOnly: true, goldenSwanRepairScope: scope }),
+  collectPms: collectGoldenSwanForRepair,
 })
 
 const goldenSwanMobileLink = hotelId => {
@@ -1787,15 +1801,17 @@ const goldenSwanWeComRepair = createGoldenSwanWeComRepair({
 
 const goldenSwanWeComResultText = (hotelCode, result) => {
   if (result?.state === 'COOKIE_MODE') return hotelCode + ' · 本店使用Cookie授权，失效时需更新本店Cookie，不发送账号登录验证码；数据缺项仍需独立核验。'
-  if (result?.state === 'COMPLETE') {
+  if (result?.state === 'COMPLETE' || result?.state === 'PARTIAL') {
     const run = result.collection
-    return hotelCode + (run?.status === 'SUCCEEDED' ? ' · 登录授权有效，本次PMS采集完成。' : ' · 登录授权有效，本次采集仍有资料待核验，无需重复填写验证码。')
+    return hotelCode + (run?.status === 'SUCCEEDED' ? ' · 登录授权有效，本次PMS采集完成。' : ' · 登录已通过，但修复尚未完成；无需重复填写验证码。')
       + (run ? run.successfulSourceCount + '/' + run.sourceCount + '个来源完整。' : '')
+      + (run?.missingSources?.length ? '待补齐：' + run.missingSources.join('、') + '。' : '')
       + '本次未自动群发。'
   }
   if (result?.state === 'WAITING_FOR_CAPTCHA' && result.deliveredCount > 0) {
     return hotelCode + ' · 验证码图片已通过私聊发送。直接回复图片中的验证码即可；多店同时等待时请带门店编号。'
   }
+  if (result?.state === 'FAILED' && result.loginVerified) return hotelCode + ' · 登录已通过，但采集未完成。请发送“修复' + hotelCode + '”继续补采，无需再次验证码。'
   if (result?.state === 'FAILED') {
     return hotelCode + ' · 本次修复未完成，请先检查本店已保存的登录资料和门店绑定；系统未认定采集恢复。'
   }
@@ -1820,9 +1836,9 @@ const notifyGoldenSwanMobileRepair = async (hotel, { requesterSha256 = null, req
     // Data gaps are not an authentication diagnosis: try the existing session first.
     if (goldenSwanReauthSignatures.get(hotel.hotelId) !== scope.configSignature) {
       try {
-        const result = await collectLiveFor(hotel.hotelId, { goldenSwanRepairOnly: true, goldenSwanRepairScope: scope })
-        return { state: 'COMPLETE', collection: { status: result.run.status,
-          sourceCount: result.run.sourceCount, successfulSourceCount: result.run.successfulSourceCount } }
+        const result = await collectGoldenSwanForRepair(scope)
+        return { state: result.run.status === 'SUCCEEDED' ? 'COMPLETE' : 'PARTIAL', collection: { status: result.run.status,
+          sourceCount: result.run.sourceCount, successfulSourceCount: result.run.successfulSourceCount, missingSources: result.run.missingSources } }
       } catch (error) {
         if (!['GOLDEN_SWAN_HUMAN_AUTHORIZATION_REQUIRED', 'GOLDEN_SWAN_SESSION_REAUTH_REQUIRED',
           'GOLDEN_SWAN_SESSION_EXPIRED', 'GOLDEN_SWAN_ORDER_SESSION_EXPIRED'].includes(error?.message)) throw error
@@ -11460,7 +11476,7 @@ const scheduledPmsRepairAlertTick = async (now = new Date()) => {
     if (goldenReauth && pmsLoginSecretFor(hotel.hotelId)?.authMode === 'PASSWORD') {
       try {
         const result = await notifyGoldenSwanMobileRepair(hotel)
-        if (result?.deliveredCount > 0 || ['BUSY', 'COMPLETE', 'ALREADY_DELIVERED'].includes(result?.state)) return result
+        if (result?.deliveredCount > 0 || ['BUSY', 'COMPLETE', 'PARTIAL', 'ALREADY_DELIVERED'].includes(result?.state)) return result
       } catch { /* Keep a safe fallback notice when private delivery is unavailable. */ }
     }
     const providerLastErrorCode = hotel.pmsSystemCode === 'LUOPAN_CLOUD'
@@ -14512,7 +14528,7 @@ const server = createServer(async (request, response) => {
       goldenSwanMobileAsset(response, path.endsWith('/client.js'))
       return
     }
-    if (['/api/v1/golden-swan-repair/status', '/api/v1/golden-swan-repair/prepare', '/api/v1/golden-swan-repair/submit'].includes(path)) {
+    if (['/api/v1/golden-swan-repair/status', '/api/v1/golden-swan-repair/prepare', '/api/v1/golden-swan-repair/submit', '/api/v1/golden-swan-repair/collect'].includes(path)) {
       const statusRequest = path.endsWith('/status')
       if (request.method !== (statusRequest ? 'GET' : 'POST')) { json(response, 405, { code: 'METHOD_NOT_ALLOWED' }); return }
       const token = repairTokenFrom(request)
@@ -14532,7 +14548,8 @@ const server = createServer(async (request, response) => {
       try {
         const data = path.endsWith('/submit')
           ? await goldenSwanMobileRepair.submit(token, { challengeId: body.challengeId, captcha: body.captcha })
-          : await goldenSwanMobileRepair.prepare(token)
+          : path.endsWith('/collect') ? await goldenSwanMobileRepair.collect(token)
+            : await goldenSwanMobileRepair.prepare(token)
         json(response, 200, { data })
       } catch (error) {
         const code = /^GOLDEN_SWAN_MOBILE_REPAIR_[A-Z_]+$/u.test(error?.message ?? '')
