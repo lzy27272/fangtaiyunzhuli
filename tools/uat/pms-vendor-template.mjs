@@ -41,6 +41,7 @@ export const pmsVendorCatalog = ({ tenantId, hotels, templateFor }) => {
     })
   }
   for (const [key, option] of candidates) {
+    if (!options.has(key)) options.set(key, { ...option, verificationStatus: 'UNADAPTED' })
     // A manufacturer preview has no target hotel, so its sole verified donor remains eligible.
     const template = templateFor({ tenantId, pmsSystemCode: option.pmsSystemCode, pmsSystemName: option.pmsSystemName })
     if (!template || template.vendorKey !== key || !template.sources?.length) continue

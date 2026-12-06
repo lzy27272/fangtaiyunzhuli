@@ -34,7 +34,7 @@ export function pmsVendorKey(options: PmsVendorOption[], code: PmsSystemCode, na
 
 export function pmsVendorStatus(option: PmsVendorOption): string {
   return option.verificationStatus === 'VERIFIED' ? '已验证厂家'
-    : option.verificationStatus === 'UNADAPTED' ? '可登记'
+    : option.verificationStatus === 'UNADAPTED' ? option.vendorKey === 'OTHER' ? '可登记' : '待适配'
       : option.pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? 'Cookie 直采' : '已支持'
 }
 
@@ -50,6 +50,7 @@ export function pmsVendorDescription(option: PmsVendorOption): string {
   if (option.pmsSystemCode === 'LUOPAN_CLOUD') return '沿用罗盘只读采集方式，使用本店登录资料验证。'
   if (option.pmsSystemCode === 'YILIAN_CLOUD') return '云端官方登录后加密更新授权令牌，使用本店资料验证。'
   if (option.verificationStatus === 'SUPPORTED') return '可沿用厂家接口；本店需独立配置登录并验证采集。'
+  if (option.vendorKey !== 'OTHER') return '厂家已登记；采集与播报须完成本店适配和数据验证后启用。'
   return '可登记其他厂家；采集与播报须完成本店适配和数据验证后启用。'
 }
 

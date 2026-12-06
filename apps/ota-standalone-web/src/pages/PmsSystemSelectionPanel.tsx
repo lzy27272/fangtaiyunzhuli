@@ -2,7 +2,6 @@ import { useEffect, useState, type FormEvent } from 'react'
 import {
   changePmsSystem,
   loadPmsSystem,
-  listSimulationHotels,
   type HotelContext,
   type PmsSystemCode,
   type SimulationHotelView,
@@ -32,21 +31,10 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
-  const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
   const [choice, setChoice] = useState<string | null>(null)
   const catalog = usePmsVendorCatalog(canConfigure, context.tenantId)
   const selectedKey = choice ?? pmsVendorKey(catalog.options, vendor, vendorName)
   const selectedOption = catalog.options.find(option => option.vendorKey === selectedKey)
-
-  useEffect(() => {
-    let cancelled = false
-    listSimulationHotels().then((directory) => {
-      if (!cancelled) setKnownManufacturers([...new Set(directory.hotels
-        .filter((hotel) => hotel.pmsSystemCode === 'OTHER')
-        .map((hotel) => hotel.pmsSystemName.trim()).filter(Boolean))])
-    }).catch(() => {})
-    return () => { cancelled = true }
-  }, [])
 
   useEffect(() => {
     let cancelled = false
@@ -126,21 +114,20 @@ export function PmsSystemSelectionPanel({ context, canConfigure, onSaved, onRefr
           setError('')
         }}>
           <option value="" disabled>请先读取当前厂家</option>
-          {catalog.options.map(option => <option key={option.vendorKey} value={option.vendorKey}>{option.displayName}</option>)}
+          {catalog.options.map(option => <option key={option.vendorKey} value={option.vendorKey}>{option.vendorKey === 'OTHER' ? '其他 PMS 厂家（登记新厂家）' : `${option.displayName}${option.verificationStatus === 'UNADAPTED' ? '（待适配）' : ''}`}</option>)}
         </select>
         <small>更换 PMS 后，在此选择新厂家并保存；登录方式、已有链接和报表入口会随厂家更新。</small>
         {selectedOption ? <small>{pmsVendorDescription(selectedOption)}</small> : null}
       </label>
       {selectedKey === 'OTHER' ? <label>
-        PMS 厂家名称
-        <input aria-label="PMS 厂家名称" list="pms-system-manufacturers" value={vendorName} maxLength={80} disabled={!canConfigure || !current || busy} required onChange={(event) => {
+        PMS 厂家名称（可填写新厂家）
+        <input aria-label="PMS 厂家名称" autoComplete="off" aria-describedby="pms-new-vendor-help" value={vendorName} maxLength={80} disabled={!canConfigure || !current || busy} required onChange={(event) => {
           setVendorName(event.target.value)
           setChoice('OTHER')
           setConfirmed(false)
           setError('')
-        }} placeholder="填写门店正在使用的 PMS 厂家" />
-        <datalist id="pms-system-manufacturers">{knownManufacturers.map((name) => <option key={name} value={name} />)}</datalist>
-        <small>可登记其他厂家；已登记名称不代表已验证，采集前仍须完成本店适配和校验。</small>
+        }} placeholder="直接输入新厂家名称，无需从列表选择" />
+        <small id="pms-new-vendor-help">可直接填写尚未登记的厂家。勾选下方确认后点击“保存 PMS 厂家”，新名称会加入厂家列表；采集前仍须完成本店登录与接口适配。</small>
       </label> : null}
     </div>
     {catalog.error ? <p className="field-error" role="alert">{catalog.error}<button className="text-link" type="button" onClick={catalog.reload}>重试厂家目录</button></p> : null}

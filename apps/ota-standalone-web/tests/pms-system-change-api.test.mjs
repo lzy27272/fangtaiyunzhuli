@@ -139,6 +139,38 @@ const deleteCommand = (confirmHotelCode = '009', expectedRowVersion = 4) => ({
   confirmHotelCode, expectedRowVersion, confirmDelete: true, reasonCode: 'DELETE_HOTEL_FROM_CONSOLE',
 })
 
+test('switching to an unlisted PMS persists its name and exposes only a tenant-scoped unadapted manufacturer', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pms-register-custom-'))
+  let app
+  const name = 'Example New Custom PMS'
+  try {
+    await seed(root)
+    app = await start(root)
+    const other = () => ({ ...app, scoped: app.scoped.replace(hotelId, otherHotelId) })
+    const previousOther = await call(other(), '/pms-system')
+    const switched = await call(app, '/pms-system', change('OTHER', 4, { pmsSystemName: name }))
+    assert.equal(switched.status, 200, JSON.stringify(switched.body))
+    assert.equal(switched.body.data.pmsSystemName, name)
+    assert.equal(switched.body.data.collectionEnabled, false)
+    const catalog = async () => (await (await fetch(`${app.origin}/api/v1/ota/pms-vendors`, {
+      headers: { Authorization: `Bearer ${app.token}` },
+    })).json()).data.vendors
+    const expected = { vendorKey: 'OTHER:example new custom pms', pmsSystemCode: 'OTHER',
+      pmsSystemName: name, displayName: name, verificationStatus: 'UNADAPTED' }
+    assert.deepEqual((await catalog()).find(option => option.pmsSystemName === name), expected)
+    assert.deepEqual(await call(other(), '/pms-system'), previousOther)
+    await stop(app)
+    app = await start(root)
+    assert.equal((await call(app, '/pms-system')).body.data.pmsSystemName, name)
+    assert.deepEqual((await catalog()).find(option => option.pmsSystemName === name), expected)
+    assert.deepEqual(await call(other(), '/pms-system'), previousOther)
+    const denied = await fetch(`${app.origin}/api/v1/ota/pms-vendors?tenantId=10000000-0000-4000-8000-000000000007`, {
+      headers: { Authorization: `Bearer ${app.token}` },
+    })
+    assert.equal(denied.status, 400)
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
 test('admin deletion preserves history and numbering, including an empty active directory after restart', { timeout: 20_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'hotel-delete-isolation-'))
   let app

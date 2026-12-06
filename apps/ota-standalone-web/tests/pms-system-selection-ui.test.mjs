@@ -115,6 +115,29 @@ test('missing permission, missing data, busy operations, and unnamed other vendo
   assert.equal(control(tree, 'button', props => props.type === 'submit').props.disabled, true)
 })
 
+test('an unlisted PMS manufacturer is freely entered and saved only after confirming the exact store change', async () => {
+  const view = panel()
+  control(view.render(), 'select').props.onChange({ target: { value: 'OTHER' } })
+  const field = control(view.render(), 'input', props => props['aria-label'] === 'PMS 厂家名称')
+  assert.equal(field.props.list, undefined)
+  assert.equal(field.props.autoComplete, 'off')
+  assert.match(renderToStaticMarkup(view.render()), /无需从列表选择/u)
+  field.props.onChange({ target: { value: '全新未适配 PMS' } })
+  let tree = view.render()
+  assert.equal(control(tree, 'select').props.value, 'OTHER')
+  assert.equal(control(tree, 'button', props => props.type === 'submit').props.disabled, true)
+  await tree.props.onSubmit({ preventDefault() {} })
+  assert.equal(view.calls.length, 0)
+  control(tree, 'input', props => props.type === 'checkbox').props.onChange({ target: { checked: true } })
+  tree = view.render()
+  assert.equal(control(tree, 'button', props => props.type === 'submit').props.disabled, false)
+  await tree.props.onSubmit({ preventDefault() {} })
+  assert.equal(view.calls.length, 1)
+  assert.equal(view.calls[0].context.hotelId, hotel.hotelId)
+  assert.equal(view.calls[0].input.pmsSystemName, '全新未适配 PMS')
+  assert.equal(view.calls[0].input.pmsSystemCode, 'OTHER')
+})
+
 test('save conflicts display an actionable error and refreshing synchronizes the latest manufacturer', async () => {
   const latest = { ...hotel, pmsSystemCode: 'MEITUAN_BIEYANGHONG', pmsSystemName: '美团别样红 PMS', rowVersion: 8 }
   const view = panel({ api: { changePmsSystem: async () => { throw new Error('PMS_SYSTEM_VERSION_CONFLICT') },

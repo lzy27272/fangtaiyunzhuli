@@ -212,7 +212,7 @@ test('reuses only verified Golden Swan report definitions despite incomplete ord
     sources: [result(goldenSource, 'GOLDEN_SWAN_CALENDAR', 'UNAVAILABLE')] }), null)
 })
 
-test('manufacturer choices retain implemented vendors but do not promote registered names without proof', () => {
+test('manufacturer choices include registered names as unadapted while keeping other tenants and credentials private', () => {
   const candidates = []
   const vendors = pmsVendorCatalog({ tenantId: donor.tenantId,
     hotels: [donor, { ...target, pmsSystemCode: 'OTHER', pmsSystemName: '未验证厂家' },
@@ -220,14 +220,18 @@ test('manufacturer choices retain implemented vendors but do not promote registe
     templateFor: candidate => { candidates.push(candidate); return null },
   })
   assert.deepEqual(vendors.map(item => item.vendorKey), [
-    meituan, 'LUOPAN_CLOUD', yilian, 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER',
+    meituan, 'LUOPAN_CLOUD', yilian, 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER:未验证厂家', 'OTHER',
   ])
-  assert.ok(vendors.slice(0, -1).every(item => item.verificationStatus === 'SUPPORTED'))
+  assert.ok(vendors.slice(0, 5).every(item => item.verificationStatus === 'SUPPORTED'))
+  assert.deepEqual(vendors.find(item => item.vendorKey === 'OTHER:未验证厂家'), {
+    vendorKey: 'OTHER:未验证厂家', pmsSystemCode: 'OTHER', pmsSystemName: '未验证厂家',
+    displayName: '未验证厂家', verificationStatus: 'UNADAPTED',
+  })
   assert.equal(vendors.at(-1).verificationStatus, 'UNADAPTED')
   assert.equal(vendors.find(item => item.vendorKey === 'OTHER:金天鹅').portalUrl, 'https://pms.tianehui.cn/pms/')
   assert.ok(candidates.every(candidate => candidate.tenantId === donor.tenantId && !candidate.hotelId))
   assert.ok(!candidates.some(candidate => candidate.pmsSystemName === '另一租户厂家'))
-  assert.doesNotMatch(JSON.stringify(vendors), /未验证厂家|另一租户厂家|DONOR|hotel-001/u)
+  assert.doesNotMatch(JSON.stringify(vendors), /另一租户厂家|DONOR|hotel-001|endpointUrl|password|cookie/u)
 })
 
 test('a sole verified Golden Swan donor appears in the catalog without exposing its store scope or credentials', () => {

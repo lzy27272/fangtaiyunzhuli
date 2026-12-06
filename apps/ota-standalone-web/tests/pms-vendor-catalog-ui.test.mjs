@@ -261,7 +261,7 @@ test('legacy create entry uses the same catalog and sends OTHER plus manufacture
 })
 
 test('manufacturer editor recognizes saved Zhuzhe alias without changing it, then confirms a genuine Golden Swan switch', async () => {
-  const react = hooks([hotel, 'OTHER', hotel.pmsSystemName, false, false, false, '', [], null])
+  const react = hooks([hotel, 'OTHER', hotel.pmsSystemName, false, false, false, '', null])
   const catalogCalls = [], writes = []
   const { PmsSystemSelectionPanel } = compile('pages/PmsSystemSelectionPanel.tsx', { react: react.react,
     '../api/business': { changePmsSystem: async (scope, input) => { writes.push({ scope, input }); return hotel } },
