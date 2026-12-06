@@ -43,6 +43,7 @@ test('the 016 badge and repair destination use monitored read-only health', () =
     '../domain/pmsRepair': repair,
     '../domain/zhuzhePilot': zhuzhe,
     '../domain/goldenSwan': goldenSwan,
+    '../domain/zhuzheCloud': loadModule('domain/zhuzheCloud.ts'),
     './otaOperatingData': { groupOtaOperatingSources: () => [] },
   }, ['pmsState', 'directTarget'])
   const summary = { hotel, monitor: monitorFor('READY'), incidents: [], otaSources: [], briefs: [] }

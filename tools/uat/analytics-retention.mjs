@@ -152,6 +152,7 @@ const safeFutureDaily = (value) => {
 const snapshotMeasures = (snapshot) => {
   const overview = snapshot?.overview ?? {}
   const goldenSwan = isGoldenSwanSnapshot(snapshot)
+    || snapshot?.sourceSystem === 'OTHER' && snapshot.vendorKey === 'OTHER:住哲云pms'
   const soldRoomNights = finiteNumber(
     goldenSwan ? overview.roomNights : overview.roomNights ?? overview.soldRooms,
   )

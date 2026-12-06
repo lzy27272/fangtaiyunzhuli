@@ -220,9 +220,9 @@ test('manufacturer choices include registered names as unadapted while keeping o
     templateFor: candidate => { candidates.push(candidate); return null },
   })
   assert.deepEqual(vendors.map(item => item.vendorKey), [
-    meituan, 'LUOPAN_CLOUD', yilian, 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER:未验证厂家', 'OTHER',
+    'OTHER:住哲云pms', meituan, 'LUOPAN_CLOUD', yilian, 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER:未验证厂家', 'OTHER',
   ])
-  assert.ok(vendors.slice(0, 5).every(item => item.verificationStatus === 'SUPPORTED'))
+  assert.ok(vendors.slice(0, 6).every(item => item.verificationStatus === 'SUPPORTED'))
   assert.deepEqual(vendors.find(item => item.vendorKey === 'OTHER:未验证厂家'), {
     vendorKey: 'OTHER:未验证厂家', pmsSystemCode: 'OTHER', pmsSystemName: '未验证厂家',
     displayName: '未验证厂家', verificationStatus: 'UNADAPTED',

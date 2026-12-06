@@ -1057,7 +1057,7 @@ const hourlyDeltaFor = (snapshot, previousSnapshots, observedAtMs) => {
 }
 
 const futureBookedRoomNights = (row) =>
-  finiteNumber(row?.roomNights) ?? finiteNumber(row?.soldRooms)
+  finiteNumber(row?.projectedOccupiedRooms) ?? finiteNumber(row?.roomNights) ?? finiteNumber(row?.soldRooms)
 
 const occupancyPercentFor = (row) => {
   const reported = finiteNumber(row?.occupancyRate)
@@ -1173,7 +1173,8 @@ const futureBookingChangeRow = ({
       ? null
       : rounded(finiteNumber(row.roomFee) - finiteNumber(hourly.roomFee))
   const inferredHourlyAdr =
-    hourlyNetRoomNights !== null
+    row.chargeableRoomNights === undefined
+    && hourlyNetRoomNights !== null
     && hourlyNetRoomNights > 0
     && hourlyRoomFeeDelta !== null
       ? rounded(hourlyRoomFeeDelta / hourlyNetRoomNights)

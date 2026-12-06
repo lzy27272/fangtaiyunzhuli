@@ -202,6 +202,7 @@ test('the repair introduction defers to the real Golden Swan session state', () 
       } },
       '../api/business': {}, '../api/trustedDevice': {},
       '../domain/goldenSwan': component('domain/goldenSwan.ts'),
+      '../domain/zhuzheCloud': component('domain/zhuzheCloud.ts'),
       '../components/ConsoleUi': {
         Icon: () => null, LoadingState: () => null,
         Status: ({ children }) => React.createElement('span', null, children),
@@ -282,6 +283,7 @@ test('Golden Swan readiness requires real current-store provenance and preserves
   const { pmsState } = component('pages/StoreConsolePage.tsx', {
     react: { lazy: () => null },
     '../domain/goldenSwan': golden,
+    '../domain/zhuzheCloud': component('domain/zhuzheCloud.ts'),
     '../domain/zhuzhePilot': { isZhuzhePilotStore: () => false },
     '../domain/pmsRepair': repair,
     './otaOperatingData': {}, '../api/business': {}, '../api/hourlyForecast': {},

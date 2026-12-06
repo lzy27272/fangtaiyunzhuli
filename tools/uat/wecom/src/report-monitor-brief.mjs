@@ -6,6 +6,7 @@ import {
   normalizeDailyOrderSummary,
 } from '../../daily-order-summary.mjs'
 import { goldenSwanOrderLines } from './golden-swan-order-lines.mjs'
+import { zhuzheCloudOrderLines } from './zhuzhe-cloud-order-lines.mjs'
 
 const MAX_MESSAGE_BYTES = 1900
 const PART_COUNT = 1
@@ -448,7 +449,7 @@ export const createReportMonitorWeComPayloads = (
         ? `${soldOutCount}个实体房型售罄`
         : `售罄${soldOutCount}/${monitor.inventory.length}个实体房型`
       : '库存数据不可用'
-  const nativeOrders = goldenSwanOrderLines(snapshot)
+  const nativeOrders = zhuzheCloudOrderLines(snapshot) ?? goldenSwanOrderLines(snapshot)
 
   return [createTodayRevenueWeComPayload({
     title: `${monitor.hotelName.trim().slice(0, 40)}｜今日收益分析${messagePrefix}`,

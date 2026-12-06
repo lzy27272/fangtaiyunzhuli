@@ -154,6 +154,7 @@ test('017 login repair opens the PMS credential configuration for administrators
       './GoldenSwanLoginPanel': {},
       './GoldenSwanMobileRepairLink': { GoldenSwanMobileRepairLink: () => null },
       '../domain/goldenSwan': { isGoldenSwanVendor: () => false },
+      '../domain/zhuzheCloud': component('domain/zhuzheCloud.ts'),
       '../ui/businessDisplay': {},
     })
     return StoreRepairPanel({ context, hotelCode: '017', pmsSystemCode: 'OTHER',

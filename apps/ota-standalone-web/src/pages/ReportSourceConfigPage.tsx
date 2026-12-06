@@ -171,12 +171,12 @@ export function ReportSourceConfigPage({
     ? pmsSystemName.trim() || PMS_VENDOR_LABELS.OTHER
     : PMS_VENDOR_LABELS[pmsSystemCode]
   const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
-  const nativeAdapterReady = goldenSwan && pmsLoginConfig?.adapterReady === true
   const isZhuzhePilot = context?.tenantId === '10000000-0000-4000-8000-000000000001'
     && context.hotelId === '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8'
     && hotelCode === '016'
     && pmsSystemCode === 'OTHER'
     && /住哲|旅智云/u.test(pmsSystemName)
+  const nativeAdapterReady = pmsSystemCode === 'OTHER' && !isZhuzhePilot && pmsLoginConfig?.adapterReady === true
 
   function openCollectionSection(section: CollectionSection) {
     setCollectionSection(section)
@@ -423,7 +423,7 @@ export function ReportSourceConfigPage({
         const run = await triggerLiveCollection(context)
         collectionNotice =
           ` 已自动采集一次：${run.successfulSourceCount}/${run.sourceCount}`
-          + ` 个来源可用，结果为${run.status === 'PARTIAL' ? '部分形成' : '完整'}。`
+          + ` 个来源可用，结果为${run.status === 'SUCCEEDED' ? '完整' : run.status === 'PARTIAL' ? '部分形成' : '未完成'}。`
       } catch (cause) {
         const message = businessErrorMessage(cause, '采集未完成')
         collectionNotice =
@@ -518,7 +518,8 @@ export function ReportSourceConfigPage({
                   ? isZhuzhePilot
                     ? '在下方查看本店住哲报表的真实校验结果。登录资料和报表接口可单独维护。'
                     : nativeAdapterReady
-                      ? '金天鹅已接入原生登录验证。请完成验证码验证后采集本店经营数据。'
+                      ? goldenSwan ? '金天鹅已接入原生登录验证。请完成验证码验证后采集本店经营数据。'
+                      : '已接入本店只读报表采集。配置本店 Cookie 后采集核对经营数据。'
                       : '该厂家尚未内置适配，可在下方录入厂家提供的数据入口；保存内容只属于当前门店。'
                   : '厂家链接和报表入口由系统根据门店档案自动生成或加载，无需再次输入。页面只要求处理该厂家必要的登录或授权。'}
               </p>
@@ -708,10 +709,11 @@ export function ReportSourceConfigPage({
               <article className="report-source-card">
                 <header>
                   <div><span>酒店系统厂家</span><strong>{selectedPmsVendorLabel}接入配置</strong></div>
-                  <span className="mode-chip">{nativeAdapterReady ? '原生登录与采集' : '待适配'}</span>
+                  <span className="mode-chip">{nativeAdapterReady ? goldenSwan ? '原生登录与采集' : '单店 Cookie 只读采集' : '待适配'}</span>
                 </header>
                 <p>{nativeAdapterReady
-                  ? '请使用本店登录资料完成验证码验证，再发起采集。实际经营数据与采集时间可在门店概览查看。'
+                  ? goldenSwan ? '请使用本店登录资料完成验证码验证，再发起采集。实际经营数据与采集时间可在门店概览查看。'
+                  : '使用本店 Cookie 读取只读报表。完整性和采集时间以本店实际结果为准。'
                   : '厂家名称已保存到门店档案。请先完成该厂家的只读数据接口适配、字段映射和单店校验；通过前不会启用采集或播报。'}</p>
               </article>
             )}
@@ -749,7 +751,8 @@ export function ReportSourceConfigPage({
             {isZhuzhePilot
               ? '以下是本店保存的接口定义。查看实际读取结果，请以上方报表校验为准。登录凭据在本店加密保存。'
               : nativeAdapterReady
-                ? '金天鹅登录与报表按当前门店验证。以下接口定义可按厂家提供的资料维护。'
+                ? goldenSwan ? '金天鹅登录与报表按当前门店验证。以下接口定义可按厂家提供的资料维护。'
+                : 'Cookie 与只读报表按当前门店独立验证。'
                 : '该 PMS 厂家尚未内置适配。仅在厂家提供或更换数据入口时填写；登录凭据会按门店加密保存，保存后不再显示原文。'}
           </div>
           <div className="security-note report-source-note" role="status">

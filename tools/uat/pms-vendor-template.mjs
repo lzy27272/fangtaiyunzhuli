@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
+import { ZHUZHE_CLOUD_VENDOR_KEY } from './zhuzhe-cloud-cookie-collector.mjs'
+import { ZHUZHE_CLOUD_DEFINITIONS } from './zhuzhe-cloud-snapshot.mjs'
 import {
   GOLDEN_SWAN_REPORT_ORIGIN, GOLDEN_SWAN_REPORT_PATHS, GOLDEN_SWAN_VENDOR_KEY, goldenSwanReportContract,
 } from './golden-swan-collector.mjs'
@@ -12,6 +14,7 @@ const BIEYANGHONG_ROOM_FORECAST = 'https://pms.meituan.com/hotelpms/api/v2/repor
 const GOLDEN_SWAN_CALENDAR = `${GOLDEN_SWAN_REPORT_ORIGIN}${GOLDEN_SWAN_REPORT_PATHS.calendar}`
 
 const vendorPortals = {
+  [ZHUZHE_CLOUD_VENDOR_KEY]: 'https://hotel.zhuzher.com/',
   [BIEYANGHONG]: 'https://pms.meituan.com/',
   [YILIAN]: 'https://pms.ygjpms.com/',
   [ZHUZHE]: 'https://sso.zhuzher.com/',
@@ -19,6 +22,7 @@ const vendorPortals = {
 }
 
 const implementedVendors = [
+  { vendorKey: ZHUZHE_CLOUD_VENDOR_KEY, pmsSystemCode: 'OTHER', pmsSystemName: '住哲云PMS', displayName: '住哲云 PMS' },
   { vendorKey: BIEYANGHONG, pmsSystemCode: BIEYANGHONG, pmsSystemName: '美团别样红 PMS', displayName: '美团别样红 PMS' },
   { vendorKey: 'LUOPAN_CLOUD', pmsSystemCode: 'LUOPAN_CLOUD', pmsSystemName: '罗盘 PMS', displayName: '罗盘 PMS' },
   { vendorKey: YILIAN, pmsSystemCode: YILIAN, pmsSystemName: '驿联云 PMS', displayName: '驿联云 PMS' },
@@ -118,6 +122,16 @@ const sourceSignature = source => digest([
 ])
 
 const nativeDefinition = (source, vendorKey) => {
+  if (vendorKey === ZHUZHE_CLOUD_VENDOR_KEY) {
+    const def = ZHUZHE_CLOUD_DEFINITIONS.find(def => source.endpointUrl === 'https://hotel.zhuzher.com' + def.path
+      && (!source.requestMethod || source.requestMethod === def.requestMethod) && source.reportType === def.reportType)
+    if (!def || source.requestPayloadJson) return null
+    return { sourcePrefix: 'ZHUZHE_CLOUD_' + def.kind, definition: {
+      displayName: def.displayName, endpointUrl: source.endpointUrl, requestMethod: def.requestMethod,
+      reportType: def.reportType, calculationRole: source.calculationRole, pollIntervalMinutes: source.pollIntervalMinutes,
+      credentialAlias: '', requestPayloadJson: '', enabled: true, requiresStoreBinding: true,
+    } }
+  }
   if (vendorKey === GOLDEN_SWAN_VENDOR_KEY) {
     try {
       const { kind, endpoint, isRoomTypeCount } = goldenSwanReportContract(source)

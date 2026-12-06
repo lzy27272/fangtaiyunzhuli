@@ -14,6 +14,7 @@ import {
 } from '../api/business'
 import { businessCodeLabel, businessErrorMessage } from '../ui/businessDisplay'
 import { hasGoldenSwanSnapshot, isGoldenSwanVendor } from '../domain/goldenSwan'
+import { hasZhuzheCloudSnapshot, isZhuzheCloudVendor } from '../domain/zhuzheCloud'
 
 interface Props {
   context: HotelContext
@@ -131,8 +132,10 @@ export function DataAccessOverviewPanel({
     }
   }, [state?.otaSources])
 
-  const monitor = state?.monitor
-  const latestBrief = state?.briefs.find((brief) => brief.templateCode !== 'FUTURE_14D') ?? null
+  const zhuzheCloud = isZhuzheCloudVendor({ pmsSystemCode, pmsSystemName })
+  const cloudSnapshot = hasZhuzheCloudSnapshot({ ...context, pmsSystemCode, pmsSystemName }, state?.monitor ?? null)
+  const monitor = !zhuzheCloud || cloudSnapshot ? state?.monitor : undefined
+  const latestBrief = zhuzheCloud && !cloudSnapshot ? null : state?.briefs.find((brief) => brief.templateCode !== 'FUTURE_14D') ?? null
   const dataFormed = Boolean(monitor?.collectionRunId)
   const completeSources = monitor?.sources.filter(
     (source) => source.completeness === 'COMPLETE',
@@ -143,7 +146,7 @@ export function DataAccessOverviewPanel({
   const isYilian = pmsSystemCode === 'YILIAN_CLOUD'
   const isOtherPms = pmsSystemCode === 'OTHER'
   const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
-  const nativeSnapshot = hasGoldenSwanSnapshot({ ...context, pmsSystemCode, pmsSystemName }, monitor ?? null)
+  const nativeSnapshot = cloudSnapshot || hasGoldenSwanSnapshot({ ...context, pmsSystemCode, pmsSystemName }, monitor ?? null)
   const isBieyanghong = pmsSystemCode === 'MEITUAN_BIEYANGHONG'
   const serverCookieReady =
     reportStatus.enabledCount > 0
@@ -180,13 +183,15 @@ export function DataAccessOverviewPanel({
               : '尚未启用'}
           </strong>
           <small>
-            {goldenSwan && pmsAdapterReady
-              ? `本店登录${pmsLoginConfigured ? '已配置' : '待配置'}`
+            {(goldenSwan || zhuzheCloud) && pmsAdapterReady
+              ? `本店凭据${pmsLoginConfigured ? '已配置' : '待配置'}`
               : <>{isYilian ? '接口授权' : '登录凭据'} {reportStatus.cookieCount}/{reportStatus.enabledCount}</>}
             {' · '}
             格式有效 {reportStatus.validCount}/{reportStatus.enabledCount}
             {' · '}
-            {goldenSwan && pmsAdapterReady
+            {zhuzheCloud && pmsAdapterReady
+              ? 'Cookie 按本店独立配置'
+              : goldenSwan && pmsAdapterReady
               ? '厂家验证码按本店验证'
               : isYilian
               ? `自动重登账号密码${pmsLoginConfigured ? '已配置' : '未配置'}`
@@ -195,12 +200,12 @@ export function DataAccessOverviewPanel({
         </article>
 
         <article className={luopan?.lastErrorCode ? 'status-warning' : ''}>
-          <span>{goldenSwan ? '金天鹅酒店系统采集' : isOtherPms ? '其他 PMS 厂家接入' : isLuopan ? '罗盘酒店系统采集' : isYilian ? '驿联云酒店系统采集' : '美团别样红采集'}</span>
+          <span>{zhuzheCloud ? '住哲云PMS只读采集' : goldenSwan ? '金天鹅酒店系统采集' : isOtherPms ? '其他 PMS 厂家接入' : isLuopan ? '罗盘酒店系统采集' : isYilian ? '驿联云酒店系统采集' : '美团别样红采集'}</span>
           <strong>
-            {goldenSwan && nativeSnapshot
+            {(goldenSwan || zhuzheCloud) && nativeSnapshot
               ? `本店采集${completenessText(monitor?.completeness)}`
-              : goldenSwan && pmsAdapterReady
-                ? '等待本店登录与采集验证'
+              : (goldenSwan || zhuzheCloud) && pmsAdapterReady
+                ? '等待本店授权与采集验证'
               : isOtherPms
               ? '厂家已登记，等待适配'
               : isLuopan
@@ -222,7 +227,9 @@ export function DataAccessOverviewPanel({
                   : '登录尚未配置'}
           </strong>
           <small>
-            {goldenSwan && pmsAdapterReady
+            {zhuzheCloud && pmsAdapterReady
+              ? '使用本店 Cookie 读取只读报表；完整性和采集时间以实际结果为准'
+              : goldenSwan && pmsAdapterReady
               ? '完成本店验证码登录后读取报表，采集结果在门店概览展示'
               : isOtherPms
               ? '完成接口适配和单店数据校验前，采集与播报保持关闭'
@@ -238,7 +245,7 @@ export function DataAccessOverviewPanel({
 
         <article
           className={
-            dataFormed && monitor?.completeness !== 'UNAVAILABLE'
+            dataFormed && monitor?.completeness === 'COMPLETE'
               ? 'status-ok'
               : 'status-warning'
           }

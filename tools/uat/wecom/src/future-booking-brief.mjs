@@ -293,9 +293,9 @@ export const createFutureBookingWeComPayloads = (
     `📊当日+未来14天｜小时净${signed(totalHourlyNet, 1)}`
       + `｜周期累计净${signed(totalCumulativeNet, 1)}`
       + `｜15-90天P1日期${monitoredP1Count}`,
-    '日期｜售/余｜率｜ADR｜时｜累｜昨',
+    snapshot.vendorKey === 'OTHER:住哲云pms' ? '日期｜占用/可售｜占用率｜ADR｜时｜累｜昨' : '日期｜售/余｜率｜ADR｜时｜累｜昨',
     ...rows.map((row) => lineFor(row, compactMode)),
-    '*小时成交均价按相邻快照房费差额推算，仅作观察',
+    snapshot.vendorKey === 'OTHER:住哲云pms' ? '*占用及变化单位为间；ADR按预计房费与收费房晚，首次比较基线待建立' : '*小时成交均价按相邻快照房费差额推算，仅作观察',
     '',
     adviceHeading,
     ...adviceLines,

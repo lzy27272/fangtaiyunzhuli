@@ -1,4 +1,5 @@
 import { goldenSwanOrderLines } from './golden-swan-order-lines.mjs'
+import { zhuzheCloudOrderLines } from './zhuzhe-cloud-order-lines.mjs'
 
 const MAX_MESSAGE_BYTES = 1900
 const DISPLAY_DAYS = 15
@@ -215,7 +216,7 @@ export const createCombinedOperationsWeComPayloads = ({
     futureAdvice(rows),
   ]
   const orderBudget = MAX_MESSAGE_BYTES - Buffer.byteLength([...beforeOrders, ...afterOrders].join('\n'), 'utf8') - 1
-  const nativeOrders = goldenSwanOrderLines(snapshot, { maxBytes: orderBudget })
+  const nativeOrders = zhuzheCloudOrderLines(snapshot, { maxBytes: orderBudget }) ?? goldenSwanOrderLines(snapshot, { maxBytes: orderBudget })
   const orders = nativeOrders ? [...nativeOrders.daily, ...nativeOrders.hourly]
     : [...hourlyLines(monitor), dailyOrderLine(snapshot)]
   return [buildPayload([...beforeOrders, ...orders, ...afterOrders])]

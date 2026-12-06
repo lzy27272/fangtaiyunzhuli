@@ -46,6 +46,8 @@ import { createGoldenSwanMobileRepair } from './golden-swan-mobile-repair.mjs'
 import { createGoldenSwanWeComRepair, resolveGoldenSwanCaptchaTarget } from './golden-swan-wecom-repair.mjs'
 import { renderGoldenSwanMobileRepairPage, renderGoldenSwanMobileRepairClientScript } from './golden-swan-mobile-repair-page.mjs'
 import { collectGoldenSwanOrders } from './golden-swan-orders.mjs'
+import { isZhuzheCloudHotel, parseZhuzheCloudContext, readZhuzheCloudText, ZHUZHE_CLOUD_VENDOR_KEY } from './zhuzhe-cloud-cookie-collector.mjs'
+import { collectZhuzheCloudSnapshot, defaultZhuzheCloudSources } from './zhuzhe-cloud-snapshot.mjs'
 import {
   collectGoldenSwanReports,
   goldenSwanStoreFor,
@@ -204,6 +206,7 @@ import {
   acquireMessageKeyDeliveryClaim,
 } from './wecom/src/delivery-claim.mjs'
 import {
+  createFutureBookingWeComPayloads,
   createFutureBookingWeComPayloadsWithAi,
 } from './wecom/src/future-booking-brief.mjs'
 import {
@@ -1296,6 +1299,9 @@ const ensureReportSourcesForEveryHotel = () => {
   if (hotels.length === 0) return
   const { primary, sources } = ensurePrimaryReportSourceTemplate()
   for (const hotel of hotels) {
+    if (isZhuzheCloudHotel(hotel) && !(reportSourcesByHotel.get(hotel.hotelId)?.length)) {
+      reportSourcesByHotel.set(hotel.hotelId, defaultZhuzheCloudSources())
+    }
     if (reportSourcesByHotel.has(hotel.hotelId)) continue
     // A missing Yilian entry is migration evidence, not permission to create a
     // contract. Keep it absent until migrateEmptyYilianReportSources has
@@ -1453,7 +1459,8 @@ const decorateReportSources = (hotelId, sources) => {
   const secrets = secretsForHotel(hotelId)
   const hotel = hotels.find((candidate) => candidate.hotelId === hotelId)
   return sources.map((source) => {
-    const secret = secrets[source.sourceId]
+    const secret = isZhuzheCloudHotel(hotel) && pmsLoginSecretFor(hotelId)?.cookie
+      ? pmsLoginSecretsByHotel.get(hotelId) : secrets[source.sourceId]
     return {
       ...source,
       cookieConfigured: Boolean(secret),
@@ -1589,7 +1596,7 @@ const normalizeZhuzhePortalUrl = (value) => {
 }
 
 const pmsAuthModesFor = (hotel) => {
-  if (hotel?.pmsSystemCode === 'MEITUAN_BIEYANGHONG') return ['COOKIE']
+  if (hotel?.pmsSystemCode === 'MEITUAN_BIEYANGHONG' || isZhuzheCloudHotel(hotel)) return ['COOKIE']
   if (hotel?.pmsSystemCode === 'OTHER' && !isZhuzhePmsPilot(hotel)) {
     return ['PASSWORD', 'COOKIE']
   }
@@ -1642,6 +1649,7 @@ const readPmsLoginSecret = (hotelId, record) => {
   }
   return {
     authMode, password, cookie,
+    zhuzheCloudNativeHotelId: typeof value.zhuzheCloudNativeHotelId === 'string' && /^\d{1,20}$/u.test(value.zhuzheCloudNativeHotelId) ? value.zhuzheCloudNativeHotelId : null,
     portalUrl: typeof value.portalUrl === 'string' ? value.portalUrl : null,
   }
 }
@@ -1910,6 +1918,7 @@ const applyPmsLoginUpdate = (hotel, secret, update) => {
   return {
     ...(password ?? {}),
     ...(cookie ? { cookie } : {}),
+    ...(isZhuzheCloudHotel(hotel) && secret?.zhuzheCloudNativeHotelId ? { zhuzheCloudNativeHotelId: secret.zhuzheCloudNativeHotelId } : {}),
     ...(portalUrl ? { portalUrl } : {}),
     // Keep existing password records readable by existing browser workers.
     ...(authMode === (password ? 'PASSWORD' : cookie ? 'COOKIE' : 'NONE') ? {} : { authMode }),
@@ -1959,7 +1968,7 @@ const pmsLoginConfigFor = (hotelId) => {
     availableAuthModes: pmsAuthModesFor(hotel),
     passwordConfigured,
     cookieConfigured,
-    adapterReady: hotel?.pmsSystemCode !== 'OTHER' || isZhuzhe016ShadowScope(hotel) || isGoldenSwanHotel(hotel),
+    adapterReady: hotel?.pmsSystemCode !== 'OTHER' || isZhuzhe016ShadowScope(hotel) || isGoldenSwanHotel(hotel) || isZhuzheCloudHotel(hotel),
     configured: !trustedDeviceMode && (authMode === 'PASSWORD' && passwordConfigured
       || authMode === 'COOKIE' && cookieConfigured),
     updatedAt: serverCookieMode
@@ -5705,6 +5714,7 @@ const selectedHotel = (hotelId) => {
 
 const assertCurrentPmsSnapshot = (hotelId, snapshot) => {
   const hotel = selectedHotel(hotelId)
+  if (isZhuzheCloudHotel(hotel) && snapshot?.vendorKey !== ZHUZHE_CLOUD_VENDOR_KEY) throw new Error('PMS_SYSTEM_SNAPSHOT_OBSOLETE')
   if (hotel.pmsChangedAt && (
     snapshot?.sourceSystem !== hotel.pmsSystemCode
     || !Number.isFinite(Date.parse(snapshot?.observedAt ?? ''))
@@ -7041,6 +7051,67 @@ const collectGoldenSwanLiveFor = async (hotelId, { publishSnapshot, otaRefreshDu
   return { ...result, otaRefreshes }
 }
 
+const collectZhuzheCloudLiveFor = async (hotelId, { publishSnapshot, otaRefreshDueOnly }) => {
+  const hotel = selectedHotel(hotelId), credentials = pmsLoginSecretFor(hotelId)
+  if (credentials?.authMode !== 'COOKIE' || !credentials.cookie) throw new Error('ZHUZHE_CLOUD_SESSION_REQUIRED')
+  const version = hotel.rowVersion, record = pmsLoginSecretsByHotel.get(hotelId)
+  const previousSources = reportSourcesByHotel.get(hotelId)
+  const sources = previousSources?.length ? previousSources : defaultZhuzheCloudSources()
+  const signature = pmsSourcesSignature(hotelId)
+  const assertUnchanged = () => {
+    if (selectedHotel(hotelId) !== hotel || hotel.rowVersion !== version
+      || !isZhuzheCloudHotel(hotel) || pmsSourcesSignature(hotelId) !== signature
+      || pmsLoginSecretsByHotel.get(hotelId) !== record || pmsSystemChangeBlockedHotelIds.has(hotelId)) {
+      throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
+    }
+  }
+  const context = parseZhuzheCloudContext(await readZhuzheCloudText(fetch, credentials.cookie, '/top.html'))
+  const nativeHotelId = credentials.zhuzheCloudNativeHotelId ?? context.nativeHotelId
+  const result = await collectZhuzheCloudSnapshot({ hotel, sources, cookie: credentials.cookie,
+    expectedNativeHotelId: nativeHotelId, secretKey: pseudonymSecretKey,
+    previousSnapshots: liveSnapshotStore[hotelId] ?? [] })
+  assertUnchanged()
+  if (publishSnapshot) {
+    if (!credentials.zhuzheCloudNativeHotelId) {
+      const next = encryptCookie(JSON.stringify({ ...(credentials.password ?? {}), cookie: credentials.cookie,
+        authMode: 'COOKIE', ...(credentials.portalUrl ? { portalUrl: credentials.portalUrl } : {}),
+        zhuzheCloudNativeHotelId: nativeHotelId }), cookieSecretKey, pmsLoginScope(hotelId))
+      pmsLoginSecretsByHotel.set(hotelId, next)
+      try { persistPmsLoginSecrets() } catch {
+        pmsLoginSecretsByHotel.set(hotelId, record)
+        throw new Error('PMS_LOGIN_CONFIG_PERSIST_FAILED')
+      }
+    }
+    {
+      reportSourcesByHotel.set(hotelId, sources)
+      try { persistReportSources() } catch {
+        if (previousSources) reportSourcesByHotel.set(hotelId, previousSources)
+        else reportSourcesByHotel.delete(hotelId)
+        throw new Error('REPORT_SOURCE_PERSIST_FAILED')
+      }
+    }
+    result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
+    appendAndPersistSnapshot(liveSnapshotStore, liveSnapshotPath, result.snapshot)
+    recordAnalyticsSnapshot(result.snapshot)
+    businessDayControlsByHotel.set(hotelId, { businessDate: result.snapshot.businessDate,
+      mode: 'PMS_CONFIRMED', source: 'ZHUZHE_CLOUD_NATIVE_CONTEXT', businessDateStartedAt: null,
+      updatedAt: new Date().toISOString() })
+    persistBusinessDayControls()
+    if (!hotel.collectionEnabled && result.snapshot.completeness === 'COMPLETE') {
+      hotel.collectionEnabled = true
+      hotel.rowVersion += 1
+      try { persistSimulationHotels() } catch {
+        hotel.collectionEnabled = false
+        hotel.rowVersion -= 1
+        throw new Error('PMS_SYSTEM_CHANGE_PERSIST_FAILED')
+      }
+    }
+  }
+  const otaRefreshes = publishSnapshot
+    ? await refreshEnabledOtaSourcesFor(hotelId, { dueOnly: otaRefreshDueOnly }) : []
+  return { ...result, otaRefreshes }
+}
+
 const collectLiveFor = async (
   hotelId,
   { otaRefreshDueOnly = false, publishSnapshot = true, forecastRepairOnly = false, goldenSwanRepairOnly = false,
@@ -7073,6 +7144,7 @@ const collectLiveFor = async (
     if (isGoldenSwanHotel(hotel)) {
       return collectGoldenSwanLiveFor(hotelId, { publishSnapshot, otaRefreshDueOnly, goldenSwanRepairOnly })
     }
+    if (isZhuzheCloudHotel(hotel)) return collectZhuzheCloudLiveFor(hotelId, { publishSnapshot, otaRefreshDueOnly })
     if (hotel.pmsSystemCode === 'OTHER') {
       throw new Error('PMS_ADAPTER_NOT_READY')
     }
@@ -7368,6 +7440,7 @@ const scheduledCollectionTick = async () => {
       if (
         Object.keys(secretsForHotel(hotel.hotelId)).length === 0
         && !luopanConfig.enabled
+        && !(isZhuzheCloudHotel(hotel) && pmsLoginSecretFor(hotel.hotelId)?.cookie)
       ) {
         continue
       }
@@ -7480,6 +7553,8 @@ const deliverWeComSnapshot = async ({
   beforeNetwork = null,
 }) => {
   assertCurrentPmsSnapshot(hotelId, snapshot)
+  if (isZhuzheCloudHotel(selectedHotel(hotelId)) && (snapshot?.completeness !== 'COMPLETE'
+    || snapshot.businessDateBasis !== 'PMS_CONFIRMED' || snapshot.nativeContractVersion !== 1)) throw new Error('ZHUZHE_CLOUD_BRIEF_NOT_READY')
   if (isGoldenSwanHotel(selectedHotel(hotelId))
     && (snapshot?.vendorKey !== 'OTHER:金天鹅' || snapshot.completeness !== 'COMPLETE'
       || snapshot.businessDateBasis !== 'PMS_CONFIRMED')) {
@@ -13333,6 +13408,7 @@ const briefFor = (hotelId, { forecast = false } = {}) => {
       || snapshot.businessDateBasis !== 'PMS_CONFIRMED')) return null
   const payloads = zhuzheRealtime
     ? (forecast ? createZhuzhe016FutureWeComPayloads : createZhuzhe016WeComPayloads)({ hotel, snapshot })
+    : forecast && isZhuzheCloudHotel(hotel) ? createFutureBookingWeComPayloads(hotel, snapshot)
     : createReportMonitorWeComPayloads(
         monitorFromSnapshot(snapshot, hotel, null, hotSellingRoomTypesFor(hotelId).roomTypeCodes),
         {
@@ -16982,7 +17058,7 @@ const server = createServer(async (request, response) => {
       }
       if (request.method === 'GET' && suffix === '/briefs') {
         const brief = briefFor(hotelId)
-        const forecast = isZhuzhe016ShadowScope(selected) ? briefFor(hotelId, { forecast: true }) : null
+        const forecast = isZhuzhe016ShadowScope(selected) || isZhuzheCloudHotel(selected) ? briefFor(hotelId, { forecast: true }) : null
         json(response, 200, { data: [brief, forecast].filter(Boolean) })
         return
       }
@@ -17143,6 +17219,7 @@ const server = createServer(async (request, response) => {
                     || error.message.startsWith('PMS_LOGIN_')
                     || error.message.startsWith('PMS_VENDOR_')
                     || error.message.startsWith('GOLDEN_SWAN_')
+                    || error.message.startsWith('ZHUZHE_CLOUD_')
                     || error.message.startsWith('PMS_BUSINESS_DATE_')
                     || error.message.startsWith('PMS_COOKIE_')
                     || error.message.startsWith('REPORT_SOURCE_')

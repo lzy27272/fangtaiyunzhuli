@@ -19,6 +19,7 @@ import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
 import { GoldenSwanLoginPanel } from './GoldenSwanLoginPanel'
 import { GoldenSwanMobileRepairLink } from './GoldenSwanMobileRepairLink'
 import { isGoldenSwanVendor } from '../domain/goldenSwan'
+import { isZhuzheCloudVendor } from '../domain/zhuzheCloud'
 import {
   businessCodeLabel,
   businessErrorMessage,
@@ -323,18 +324,19 @@ export function StoreRepairPanel({
 
   if (pmsSystemCode === 'OTHER') {
     const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
+    const zhuzheCloud = isZhuzheCloudVendor({ pmsSystemCode, pmsSystemName })
     return (
       <div className="repair-access-layout">
       <section className="content-panel repair-access-intro">
         <span className="role-icon"><Icon name="settings" /></span>
         <div>
-          <h2>PMS 登录配置</h2>
-          <p>{canConfigure
+          <h2>{zhuzheCloud ? '本店 Cookie 配置' : 'PMS 登录配置'}</h2>
+          <p>{zhuzheCloud ? '在采集配置中保存或更新本店 Cookie，再采集核对结果；保存凭据不代表验证通过。' : canConfigure
             ? '可先配置本店登录网址和账号密码，或保存 Cookie。采集配置中可查看厂家报表接口及验证结果。'
             : '请联系平台管理员配置本店登录网址、账号密码或 Cookie，并完成报表采集验证。'}</p>
-          {canConfigure && onConfigurePms ? <button className="text-link" type="button" onClick={onConfigurePms}>配置登录网址 / 账号密码 / Cookie</button> : null}
+          {canConfigure && onConfigurePms ? <button className="text-link" type="button" onClick={onConfigurePms}>{zhuzheCloud ? '配置本店 Cookie' : '配置登录网址 / 账号密码 / Cookie'}</button> : null}
         </div>
-        <Status tone={goldenSwan ? 'info' : 'warning'}>{goldenSwan
+        <Status tone={goldenSwan || zhuzheCloud ? 'info' : 'warning'}>{zhuzheCloud ? '以本店实际采集结果为准' : goldenSwan
           ? canConfigure ? '登录状态见下方' : '请联系管理员核对登录状态'
           : '待适配'}</Status>
       </section>

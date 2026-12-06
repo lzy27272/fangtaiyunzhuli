@@ -40,6 +40,7 @@ import {
 } from '../domain/pmsRepair'
 import { isZhuzhePilotStore, zhuzheReportStatus } from '../domain/zhuzhePilot'
 import { hasGoldenSwanSnapshot } from '../domain/goldenSwan'
+import { hasZhuzheCloudSnapshot } from '../domain/zhuzheCloud'
 import { isHourlyForecastPilot } from '../api/hourlyForecast'
 import {
   loadTrustedDeviceStatus,
@@ -141,8 +142,11 @@ function otaState(source: (OtaSourceView & { platformState?: OtaOperatingStateVi
   return { tone: state.tone, label: state.label }
 }
 
+const hasFormalOtherPmsSnapshot = (summary: HotelSummary) =>
+  hasGoldenSwanSnapshot(summary.hotel, summary.monitor) || hasZhuzheCloudSnapshot(summary.hotel, summary.monitor)
+
 function pmsRepairState(summary: HotelSummary) {
-  if (summary.hotel.pmsSystemCode === 'OTHER' && !hasGoldenSwanSnapshot(summary.hotel, summary.monitor)) {
+  if (summary.hotel.pmsSystemCode === 'OTHER' && !hasFormalOtherPmsSnapshot(summary)) {
     return { required: false, reasons: [] as PmsRepairReason[] }
   }
   const evaluated = evaluatePmsRepair({
@@ -165,15 +169,15 @@ function pmsState(summary: HotelSummary): { tone: Tone; label: string } {
   if (isZhuzhePilotStore(summary.hotel)) {
     return zhuzheReportStatus(summary.monitor?.pmsReadOnlyHealth)
   }
-  if (summary.hotel.pmsSystemCode === 'OTHER' && !hasGoldenSwanSnapshot(summary.hotel, summary.monitor)) {
+  if (summary.hotel.pmsSystemCode === 'OTHER' && !hasFormalOtherPmsSnapshot(summary)) {
     return { tone: 'warning', label: '待接入' }
   }
-  if (hasGoldenSwanSnapshot(summary.hotel, summary.monitor)
+  if (hasFormalOtherPmsSnapshot(summary)
     && summary.monitor?.completeness === 'PARTIAL'
     && !pmsRepairState(summary).reasons.includes('PMS_DATA_STALE')) {
     return { tone: 'warning', label: '部分数据可用' }
   }
-  if (hasGoldenSwanSnapshot(summary.hotel, summary.monitor)
+  if (hasFormalOtherPmsSnapshot(summary)
     && summary.monitor?.completeness === 'COMPLETE'
     && summary.monitor.businessDateBasis !== 'PMS_CONFIRMED') {
     return { tone: 'warning', label: '营业日待核验' }
@@ -237,7 +241,7 @@ function directTarget(summary: HotelSummary): {
     if (state === 'FAILED' || state === 'STALE') {
       return { tab: 'overview', label: '检查住哲采集' }
     }
-  } else if (summary.hotel.pmsSystemCode === 'OTHER' && !hasGoldenSwanSnapshot(summary.hotel, summary.monitor)) {
+  } else if (summary.hotel.pmsSystemCode === 'OTHER' && !hasFormalOtherPmsSnapshot(summary)) {
     return {
       tab: 'collection',
       label: '完善PMS接入',
@@ -714,12 +718,11 @@ export function StoreDetailPage({
       }
       const run = await triggerLiveCollection(context)
       if (!isCurrentOperation()) return
-      setNotice(
-        run.status === 'SUCCEEDED'
-          ? '采集已完成，仅更新数据，不自动群发。可在“播报记录”中确认后补发最新正式播报。'
-          : `采集完成：${businessCodeLabel(run.status)}；仅更新数据，不自动群发。`,
-      )
       await refresh()
+      if (!isCurrentOperation()) return
+      const collectionResult = `采集结果：${run.successfulSourceCount}/${run.sourceCount} 个来源可用（${businessCodeLabel(run.status)}）；仅更新数据，不自动群发。`
+      if (run.status === 'SUCCEEDED') setNotice(collectionResult)
+      else setError(collectionResult)
     } catch (cause) {
       if (
         controller.signal.aborted
