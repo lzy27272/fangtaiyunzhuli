@@ -15,7 +15,7 @@ function component(name, imports = {}) {
   })
   const exports = {}
   runInNewContext(outputText, { exports, Error, URL,
-    require: id => imports[id] ?? require(id) })
+    require: id => imports[id] ?? (id === '../domain/zhuzheCloud' ? component('domain/zhuzheCloud.ts') : require(id)) })
   return exports
 }
 const fields = component('components/PmsAuthFields.tsx')
@@ -25,6 +25,30 @@ const config = {
   adapterReady: false, loginMode: 'CONTROLLED_BROWSER', loginExecutionEnabled: false,
 }
 const context = { tenantId: 'synthetic-tenant', hotelId: 'synthetic-017' }
+
+test('Zhuzhe Cloud requires an independent native hotel declaration, then keeps the binding read-only', async () => {
+  const view = panel({ ...config, availableAuthModes: ['COOKIE'], adapterReady: true }, true, '住哲云PMS')
+  view.edit({ authMode: 'COOKIE', cookie: 'example-session=example-cookie' })
+  await view.submit()
+  assert.equal(view.calls.length, 0)
+  const idInput = () => find(view.render(), el => el.type === 'input' && el.props['aria-label'] === 'PMS酒店编号（首次核对）')
+  idInput().props.onChange({ target: { value: '123456' } })
+  await view.submit()
+  assert.equal(view.calls.length, 0)
+  find(view.render(), el => el.type === 'input' && el.props.type === 'checkbox').props.onChange({ target: { checked: true } })
+  await view.submit()
+  assert.equal(view.calls.length, 1)
+  assert.equal(view.calls[0].payload.expectedNativeHotelId, '123456')
+  assert.equal(view.calls[0].payload.confirmStoreBinding, true)
+  const bound = panel({ ...config, availableAuthModes: ['COOKIE'], adapterReady: true, nativeHotelId: '123456' }, true, '住哲云PMS')
+  bound.edit({ authMode: 'COOKIE', cookie: 'example-session=example-new-cookie' })
+  const locked = find(bound.render(), el => el.type === 'input' && el.props['aria-label'] === 'PMS酒店编号（首次核对）')
+  assert.equal(locked.props.readOnly, true)
+  assert.equal(locked.props.value, '123456')
+  await bound.submit()
+  assert.equal(bound.calls[0].payload.expectedNativeHotelId, undefined)
+})
+
 const copy = value => JSON.parse(JSON.stringify(value))
 
 function find(element, predicate) {
@@ -37,7 +61,7 @@ function find(element, predicate) {
   return null
 }
 
-function panel(current = config, canConfigure = true) {
+function panel(current = config, canConfigure = true, vendorName = 'Synthetic PMS') {
   const state = [], calls = [], saved = []
   let index = 0
   const { PmsLoginConfigPanel } = component('pages/PmsLoginConfigPanel.tsx', {
@@ -58,7 +82,7 @@ function panel(current = config, canConfigure = true) {
   const render = () => {
     index = 0
     return PmsLoginConfigPanel({ context, canConfigure, pmsSystemCode: 'OTHER',
-      vendorName: 'Synthetic PMS', config: current, onSaved: value => saved.push(value) })
+      vendorName, config: current, onSaved: value => saved.push(value) })
   }
   const edit = values => {
     const control = find(render(), element => element.type === fields.PmsAuthFields)

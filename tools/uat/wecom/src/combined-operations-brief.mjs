@@ -192,7 +192,7 @@ export const createCombinedOperationsWeComPayloads = ({
   const cumulativeValues = rows
     .map((row) => finiteNumber(row?.cumulativeNetRoomNights))
     .filter((value) => value !== null)
-  const totalCumulative = cumulativeValues.length > 0
+  const totalCumulative = cumulativeValues.length > 0 && (snapshot?.vendorKey !== 'OTHER:住哲云pms' || cumulativeValues.length === rows.length)
     ? cumulativeValues.reduce((sum, value) => sum + value, 0)
     : null
   const beforeOrders = [
@@ -201,7 +201,7 @@ export const createCombinedOperationsWeComPayloads = ({
     `⏰截止 ${localHour(snapshot?.observedAt)}`
       + `｜营业日 ${shortDate(snapshot?.businessDate)}`
       + `｜${sourceStatus(monitor)}`,
-    `📌今日｜售/余 ${compact(sold)}/${compact(available)}`
+    (snapshot?.vendorKey === 'OTHER:住哲云pms' ? `📌今日｜预计房晚${compact(sold, 1)}间夜｜可售${compact(available)}间` : `📌今日｜售/余 ${compact(sold)}/${compact(available)}`)
       + `｜率${compact(rate)}%｜ADR${money(metricNumber(monitor?.metrics?.adr))}`,
     `房费${money(metricNumber(monitor?.metrics?.totalRevenue))}`
       + `｜RevPAR${money(metricNumber(monitor?.metrics?.revPar))}`,
@@ -209,7 +209,7 @@ export const createCombinedOperationsWeComPayloads = ({
   const afterOrders = [
     `📊当日+未来14天｜时净${signed(totalHourly, 1)}`
       + `｜累净${signed(totalCumulative, 1)}`,
-    '日期｜售/余｜率｜ADR｜时/累/昨',
+    snapshot?.vendorKey === 'OTHER:住哲云pms' ? '日期｜占用/可售｜占用率｜ADR｜时/累/昨' : '日期｜售/余｜率｜ADR｜时/累/昨',
     ...rows.map(futureRowLine),
     '🤖运营建议',
     todayAdvice(monitor),

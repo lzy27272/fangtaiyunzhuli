@@ -1868,6 +1868,13 @@ const notifyGoldenSwanMobileRepair = async (hotel, { requesterSha256 = null, req
 }
 
 const applyPmsLoginUpdate = (hotel, secret, update) => {
+  let nativeHotelId = secret?.zhuzheCloudNativeHotelId ?? null
+  if (Object.hasOwn(update, 'expectedNativeHotelId') || Object.hasOwn(update, 'confirmStoreBinding')) {
+    if (!isZhuzheCloudHotel(hotel) || !['KEEP', 'REPLACE'].includes(update.action)
+      || update.confirmStoreBinding !== true || typeof update.expectedNativeHotelId !== 'string' || !/^\d{1,20}$/u.test(update.expectedNativeHotelId)
+      || nativeHotelId && nativeHotelId !== update.expectedNativeHotelId) throw new Error('ZHUZHE_CLOUD_STORE_SCOPE_MISMATCH')
+    nativeHotelId = update.expectedNativeHotelId
+  }
   const { action } = update
   const requestedMode = update.authMode ?? (action === 'REPLACE' ? 'PASSWORD' : null)
   const previousMode = secret?.authMode ?? 'NONE'
@@ -1914,11 +1921,11 @@ const applyPmsLoginUpdate = (hotel, secret, update) => {
     }
   }
   const authMode = action === 'CLEAR' ? (mode === previousMode ? 'NONE' : previousMode) : mode
-  if (!password && !cookie && !portalUrl && authMode === 'NONE') return null
+  if (!password && !cookie && !portalUrl && !nativeHotelId && authMode === 'NONE') return null
   return {
     ...(password ?? {}),
     ...(cookie ? { cookie } : {}),
-    ...(isZhuzheCloudHotel(hotel) && secret?.zhuzheCloudNativeHotelId ? { zhuzheCloudNativeHotelId: secret.zhuzheCloudNativeHotelId } : {}),
+    ...(isZhuzheCloudHotel(hotel) && nativeHotelId ? { zhuzheCloudNativeHotelId: nativeHotelId } : {}),
     ...(portalUrl ? { portalUrl } : {}),
     // Keep existing password records readable by existing browser workers.
     ...(authMode === (password ? 'PASSWORD' : cookie ? 'COOKIE' : 'NONE') ? {} : { authMode }),
@@ -1966,6 +1973,7 @@ const pmsLoginConfigFor = (hotelId) => {
     portalUrl,
     authMode,
     availableAuthModes: pmsAuthModesFor(hotel),
+    ...(isZhuzheCloudHotel(hotel) ? { nativeHotelId: secret?.zhuzheCloudNativeHotelId ?? null } : {}),
     passwordConfigured,
     cookieConfigured,
     adapterReady: hotel?.pmsSystemCode !== 'OTHER' || isZhuzhe016ShadowScope(hotel) || isGoldenSwanHotel(hotel) || isZhuzheCloudHotel(hotel),
@@ -7065,23 +7073,14 @@ const collectZhuzheCloudLiveFor = async (hotelId, { publishSnapshot, otaRefreshD
       throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
     }
   }
-  const context = parseZhuzheCloudContext(await readZhuzheCloudText(fetch, credentials.cookie, '/top.html'))
-  const nativeHotelId = credentials.zhuzheCloudNativeHotelId ?? context.nativeHotelId
+  const nativeHotelId = credentials.zhuzheCloudNativeHotelId
+  if (!nativeHotelId) throw new Error('ZHUZHE_CLOUD_STORE_BINDING_REQUIRED')
   const result = await collectZhuzheCloudSnapshot({ hotel, sources, cookie: credentials.cookie,
     expectedNativeHotelId: nativeHotelId, secretKey: pseudonymSecretKey,
     previousSnapshots: liveSnapshotStore[hotelId] ?? [] })
   assertUnchanged()
   if (publishSnapshot) {
-    if (!credentials.zhuzheCloudNativeHotelId) {
-      const next = encryptCookie(JSON.stringify({ ...(credentials.password ?? {}), cookie: credentials.cookie,
-        authMode: 'COOKIE', ...(credentials.portalUrl ? { portalUrl: credentials.portalUrl } : {}),
-        zhuzheCloudNativeHotelId: nativeHotelId }), cookieSecretKey, pmsLoginScope(hotelId))
-      pmsLoginSecretsByHotel.set(hotelId, next)
-      try { persistPmsLoginSecrets() } catch {
-        pmsLoginSecretsByHotel.set(hotelId, record)
-        throw new Error('PMS_LOGIN_CONFIG_PERSIST_FAILED')
-      }
-    }
+
     {
       reportSourcesByHotel.set(hotelId, sources)
       try { persistReportSources() } catch {
@@ -16565,6 +16564,13 @@ const server = createServer(async (request, response) => {
         }
         const current = pmsLoginSecretsByHotel.get(hotelId)
         const credentials = applyPmsLoginUpdate(selected, pmsLoginSecretFor(hotelId), credentialUpdate)
+        const versionBeforeValidation = selected.rowVersion
+        if (isZhuzheCloudHotel(selected) && credentials?.cookie && credentials.zhuzheCloudNativeHotelId) {
+          const actual = parseZhuzheCloudContext(await readZhuzheCloudText(fetch, credentials.cookie, '/top.html'))
+          if (actual.nativeHotelId !== credentials.zhuzheCloudNativeHotelId) throw new Error('ZHUZHE_CLOUD_STORE_SCOPE_MISMATCH')
+          if (selectedHotel(hotelId) !== selected || selected.rowVersion !== versionBeforeValidation
+            || pmsLoginSecretsByHotel.get(hotelId) !== current) throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
+        }
         const changed = credentialUpdate.action !== 'KEEP'
           || credentialUpdate.authMode !== undefined || credentialUpdate.portalUrl !== undefined
         if (changed) {

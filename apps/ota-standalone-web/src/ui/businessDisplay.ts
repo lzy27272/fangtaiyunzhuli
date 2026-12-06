@@ -53,6 +53,7 @@ const BUSINESS_CODE_LABELS: Record<string, string> = {
   REPORT_SOURCE_COOKIE_REQUIRED: '需要更新登录凭据',
   REPORT_SOURCE_ENABLED_REQUIRED: '需要启用报表采集',
   ZHUZHE_CLOUD_SESSION_REQUIRED: '住哲云 PMS 登录已失效，请更新本店 Cookie 后重新采集',
+  ZHUZHE_CLOUD_STORE_BINDING_REQUIRED: '请先在本店登录配置中核对 PMS 酒店编号并确认绑定',
   ZHUZHE_CLOUD_STORE_SCOPE_MISMATCH: 'Cookie 对应的酒店与本店绑定不一致，请核对门店后更新',
   ZHUZHE_CLOUD_REPORT_CONFIG_INVALID: '本店住哲云报表配置不完整，请恢复厂家标准接口后重新采集',
   ZHUZHE_CLOUD_BUSINESS_DATE_CHANGED: '采集过程中发生夜审或营业日变化，请重新采集',

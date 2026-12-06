@@ -117,7 +117,7 @@ test('complete independent snapshot supports both templates and source reuse wit
   assert.equal(result.snapshot.futureBookingChanges.daily.length, 15)
   const lines = zhuzheCloudOrderLines(result.snapshot)
   assert.match(lines.daily.join('\n'), /新增0房单／0组单/)
-  assert.match(lines.hourly.join('\n'), /首次基线/)
+  assert.match(lines.hourly.join('\n'), /同口径基线/)
   assert.equal(result.snapshot.hourlyDelta.totals, null)
   result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
   assert.equal(result.snapshot.pmsReportSourceProof.definitions.length, 4)

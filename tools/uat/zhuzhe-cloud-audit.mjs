@@ -50,14 +50,16 @@ export async function readZhuzheCloudCancellationEvents({ cookie, scope, date, s
     || Buffer.byteLength(cookie) > 16384) fail('SESSION_REQUIRED')
   const hash = value => createHmac('sha256', secretKey)
     .update(JSON.stringify(['ZHUZHE_CLOUD_AUDIT_V1', scope.tenantId, scope.hotelId, scope.vendorHotelCode, value])).digest('hex')
+  const chinaDay = value => new Date(value.getTime() + 8 * 3600000).toISOString().slice(0, 10)
+  const scanDates = [...new Set([date, chinaDay(now), chinaDay(new Date(now.getTime() - 3600000))])]
   const events = []
-  for (const action of ACTIONS) {
+  for (const sourceDate of scanDates) for (const action of ACTIONS) {
     const readPage = async page => {
       const response = await fetchImpl(ORIGIN + '/logManager.html', {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(12000),
         headers: { Cookie: cookie, 'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8' },
         body: new URLSearchParams({ 'systemLogSearch.person': '', 'systemLogSearch.simpleid': '',
-          'systemLogSearch.actions': action, 'systemLogSearch.startDate': date, 'systemLogSearch.endDate': date,
+          'systemLogSearch.actions': action, 'systemLogSearch.startDate': sourceDate, 'systemLogSearch.endDate': sourceDate,
           'systemLogSearch.ip': '', 'systemLogSearch.roomNum': '', page: String(page), pageSize: '50',
           searchFlag: '1', searchUuid: '' }),
       })
@@ -74,7 +76,7 @@ export async function readZhuzheCloudCancellationEvents({ cookie, scope, date, s
           chunks.push(value)
         }
       } finally { reader.releaseLock() }
-      return parseZhuzheCloudAuditPage(Buffer.concat(chunks).toString('utf8'), { action, date, hash })
+      return parseZhuzheCloudAuditPage(Buffer.concat(chunks).toString('utf8'), { action, date: sourceDate, hash })
     }
     const first = await readPage(1), rows = [...first.events]
     if (rows.length !== Math.min(50, first.total)) fail('PAGINATION_INVALID')
@@ -90,7 +92,7 @@ export async function readZhuzheCloudCancellationEvents({ cookie, scope, date, s
   const completed = events.filter(event => event.success && Date.parse(event.occurredAt) <= now.getTime())
   return { basis: 'NATIVE_SUCCESSFUL_CANCELLATION_ACTIONS', unit: 'AUDIT_EVENT', date,
     observedAt: new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 19) + '+08:00',
-    totalActions: completed.length,
+    coveredDates: scanDates, totalActions: completed.filter(event => event.occurredAt.slice(0, 10) === date).length,
     lastHourActions: completed.filter(event => Date.parse(event.occurredAt) > now.getTime() - 3600000).length,
     events: completed }
 }

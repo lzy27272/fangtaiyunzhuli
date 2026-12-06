@@ -185,6 +185,7 @@ export interface ReportSourceInput {
 export type PmsAuthMode = 'PASSWORD' | 'COOKIE' | 'NONE'
 
 export interface PmsLoginConfigView {
+  nativeHotelId?: string | null
   configured: boolean
   updatedAt: string | null
   portalUrl?: string | null
@@ -303,10 +304,10 @@ export interface ZhuzheShadowRequestView {
 }
 
 export type PmsLoginCredentialUpdate =
-  | { action: 'KEEP'; authMode?: PmsAuthMode; portalUrl?: string }
+  | { action: 'KEEP'; authMode?: PmsAuthMode; portalUrl?: string; expectedNativeHotelId?: string; confirmStoreBinding?: boolean }
   | { action: 'CLEAR'; authMode?: PmsAuthMode }
   | { action: 'REPLACE'; authMode?: 'PASSWORD'; username: string; password: string; portalUrl?: string }
-  | { action: 'REPLACE'; authMode: 'COOKIE'; cookie: string; portalUrl?: string }
+  | { action: 'REPLACE'; authMode: 'COOKIE'; cookie: string; portalUrl?: string; expectedNativeHotelId?: string; confirmStoreBinding?: boolean }
 
 export interface PmsVendorTemplateView {
   template: {
