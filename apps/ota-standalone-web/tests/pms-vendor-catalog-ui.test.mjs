@@ -169,6 +169,75 @@ test('new-store wizard selects both known OTHER vendors, clears previous secrets
   assert.equal(catalogCalls.every(args => args[0] === true && args[1] === undefined), true)
 })
 
+test('custom manufacturer validation explains the blocked step and keeps login details when its name is completed', () => {
+  const react = hooks()
+  const { NewStoreWizard } = compile('pages/NewStoreWizard.tsx', { react: react.react,
+    '../api/auth': {}, '../api/business': {}, '../components/ConsoleUi': ui,
+    '../components/PmsAuthFields': auth, '../components/usePmsVendorCatalog': catalogMock([]),
+    '../ui/businessDisplay': {},
+  })
+  const render = () => { react.reset(); return NewStoreWizard({ session, onCancel() {}, onCreated() {} }) }
+  const next = () => control(render(), 'button', props => props.className === 'primary-button')
+  control(render(), 'input', props => props.placeholder === '请输入门店全称').props.onChange({ target: { value: '合成新店' } })
+  next().props.onClick()
+  control(render(), 'button', props => Boolean(find(props.children?.[1], el => el.type === 'strong' && el.props.children === '其他 PMS 厂家'))).props.onClick()
+  const change = (label, value) => control(render(), label === 'PMS 登录方式' ? 'select' : 'input', props => props['aria-label'] === label).props.onChange({ target: { value } })
+  change('PMS 登录方式', 'PASSWORD')
+  change('PMS 登录网址', 'https://pms.example/')
+  change('PMS 登录账号', 'example-user')
+  change('PMS 登录密码', 'example-password')
+  assert.equal(next().props.disabled, true)
+  const notice = control(render(), 'p', props => props.id === 'wizard-step-error')
+  assert.match(notice.props.children, /请填写 PMS 厂家名称/u)
+  assert.equal(next().props['aria-describedby'], notice.props.id)
+  assert.equal(control(render(), 'input', props => props['aria-label'] === 'PMS 厂家名称').props['aria-invalid'], true)
+  next().props.onClick()
+  assert.ok(find(render(), element => element.type === 'h2' && element.props.children === '选择酒店系统厂家'))
+  change('PMS 厂家名称', '新厂家')
+  change('PMS 厂家名称', '新厂家 PMS')
+  assert.equal(control(render(), 'input', props => props['aria-label'] === 'PMS 登录账号').props.value, 'example-user')
+  assert.equal(control(render(), 'input', props => props['aria-label'] === 'PMS 登录密码').props.value, 'example-password')
+  assert.equal(control(render(), 'input', props => props['aria-label'] === 'PMS 登录网址').props.value, 'https://pms.example/')
+  assert.equal(next().props.disabled, false)
+  assert.equal(find(render(), element => element.props.id === 'wizard-step-error'), null)
+  next().props.onClick()
+  assert.ok(find(render(), element => element.type === 'h2' && element.props.children === '配置 OTA 渠道'))
+  control(render(), 'button', props => props.children === '上一步').props.onClick()
+  assert.equal(control(render(), 'input', props => props['aria-label'] === 'PMS 登录密码').props.value, 'example-password')
+})
+
+test('custom manufacturer still validates the selected login mode while allowing credentials to be configured later', () => {
+  const react = hooks()
+  const { NewStoreWizard } = compile('pages/NewStoreWizard.tsx', { react: react.react,
+    '../api/auth': {}, '../api/business': {}, '../components/ConsoleUi': ui,
+    '../components/PmsAuthFields': auth, '../components/usePmsVendorCatalog': catalogMock([]),
+    '../ui/businessDisplay': {},
+  })
+  const render = () => { react.reset(); return NewStoreWizard({ session, onCancel() {}, onCreated() {} }) }
+  render(); react.state[0] = 1
+  control(render(), 'button', props => Boolean(find(props.children?.[1], el => el.type === 'strong' && el.props.children === '其他 PMS 厂家'))).props.onClick()
+  control(render(), 'input', props => props['aria-label'] === 'PMS 厂家名称').props.onChange({ target: { value: '新厂家' } })
+  const next = () => control(render(), 'button', props => props.className === 'primary-button')
+  const mode = value => control(render(), 'select', props => props['aria-label'] === 'PMS 登录方式').props.onChange({ target: { value } })
+  assert.equal(next().props.disabled, false)
+  mode('PASSWORD')
+  control(render(), 'input', props => props['aria-label'] === 'PMS 登录账号').props.onChange({ target: { value: 'example-user' } })
+  assert.equal(next().props.disabled, true)
+  assert.match(control(render(), 'p', props => props.id === 'wizard-step-error').props.children, /同时填写登录账号和密码/u)
+  mode('COOKIE')
+  assert.equal(next().props.disabled, true)
+  assert.match(control(render(), 'p', props => props.id === 'wizard-step-error').props.children, /填写本店 Cookie/u)
+  control(render(), 'textarea', props => props['aria-label'] === 'PMS Cookie').props.onChange({ target: { value: 'example-session=synthetic' } })
+  assert.equal(next().props.disabled, false)
+  control(render(), 'input', props => props['aria-label'] === 'PMS 厂家名称').props.onChange({ target: { value: '新厂家 PMS' } })
+  assert.equal(control(render(), 'textarea', props => props['aria-label'] === 'PMS Cookie').props.value, 'example-session=synthetic')
+  assert.equal(next().props.disabled, false)
+  mode('NONE')
+  assert.equal(next().props.disabled, false)
+  control(render(), 'input', props => props['aria-label'] === 'PMS 厂家名称').props.onChange({ target: { value: '  ' } })
+  assert.equal(next().props.disabled, true)
+})
+
 test('legacy create entry uses the same catalog and sends OTHER plus manufacturer without forcing credentials', async () => {
   const react = hooks(), catalogCalls = [], writes = []
   const { HotelContextBar } = compile('components/HotelContextBar.tsx', { react: react.react,

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   listManagedAccounts,
   updateManagedAccount,
@@ -79,12 +79,11 @@ export function NewStoreWizard({
     return () => { cancelled = true }
   }, [])
 
-  const canNext = useMemo(() => {
-    if (step === 0) return Boolean(draft.hotelDisplayName.trim())
-    if (step === 1) return !pmsAuthDraftError(pmsAuth)
-      && (draft.pmsSystemCode !== 'OTHER' || Boolean(draft.pmsSystemName.trim()))
-    return true
-  }, [draft, pmsAuth, step])
+  const manufacturerMissing = draft.pmsSystemCode === 'OTHER' && !draft.pmsSystemName.trim()
+  const stepError = step === 0 && !draft.hotelDisplayName.trim() ? '请填写门店名称。'
+    : step === 1 ? manufacturerMissing ? '请填写 PMS 厂家名称，或直接选择上方已有厂家。'
+      : pmsAuthDraftError(pmsAuth) ?? '' : ''
+  const canNext = !stepError
 
   function toggleOta(code: OtaPlatformCode) {
     setSelectedOta((current) => current.includes(code) ? current.filter((item) => item !== code) : [...current, code])
@@ -224,14 +223,13 @@ export function NewStoreWizard({
               }}><span className="choice-radio" /><span><strong>{option.displayName}</strong><small>{pmsVendorDescription(option)}</small></span><Status tone={option.verificationStatus === 'VERIFIED' ? 'ok' : option.verificationStatus === 'UNADAPTED' ? 'warning' : 'info'}>{pmsVendorStatus(option)}</Status></button>)}
             </div>
             {catalog.error ? <p className="field-error" role="alert">{catalog.error}<button className="text-link" type="button" onClick={catalog.reload}>重试厂家目录</button></p> : null}
-            {draft.pmsVendorKey === 'OTHER' ? <label>PMS 厂家名称
-              <input list="new-store-pms-manufacturers" maxLength={80} placeholder="选择已有厂家或填写新厂家"
-                value={draft.pmsSystemName} onChange={(event) => {
-                  setDraft({ ...draft, pmsSystemName: event.target.value })
-                  setPmsAuth(emptyPmsAuthDraft())
-                }} />
+            {draft.pmsVendorKey === 'OTHER' ? <div className="form-grid two"><label>PMS 厂家名称（必填）
+              <input aria-label="PMS 厂家名称" required aria-invalid={manufacturerMissing}
+                aria-describedby={manufacturerMissing ? 'wizard-step-error' : undefined}
+                list="new-store-pms-manufacturers" maxLength={80} placeholder="选择已有厂家或填写新厂家"
+                value={draft.pmsSystemName} onChange={(event) => setDraft({ ...draft, pmsSystemName: event.target.value })} />
               <datalist id="new-store-pms-manufacturers">{knownManufacturers.map((name) => <option key={name} value={name} />)}</datalist>
-            </label> : null}
+            </label></div> : null}
             {draft.pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? <p className="form-note">建店后在本店“Cookie 修复”页粘贴并验证 Cookie。</p> : <PmsAuthFields
               draft={pmsAuth} onChange={setPmsAuth} modes={pmsAuthModes(draft.pmsSystemCode)}
               portalReadOnly={draft.pmsSystemCode !== 'OTHER'} />}
@@ -276,10 +274,11 @@ export function NewStoreWizard({
           </>
         ) : null}
 
+        {stepError ? <p id="wizard-step-error" className="inline-message error" role="alert">{stepError}</p> : null}
         {error ? <div className="inline-message error" role="alert">{error}</div> : null}
         <footer className="wizard-actions">
           <button className="quiet-button" disabled={step === 0 || submitting} type="button" onClick={() => setStep((current) => Math.max(0, current - 1))}>上一步</button>
-          {step < STEPS.length - 1 ? <button className="primary-button" disabled={!canNext} type="button" onClick={() => { setError(''); setStep((current) => current + 1) }}>下一步：{STEPS[step + 1]}<Icon name="arrow" /></button> : <button className="primary-button" disabled={submitting} type="button" onClick={() => void finish()}>{submitting ? '正在创建并校验…' : '创建门店'}</button>}
+          {step < STEPS.length - 1 ? <button className="primary-button" disabled={!canNext} aria-describedby={stepError ? 'wizard-step-error' : undefined} type="button" onClick={() => { if (!canNext) return; setError(''); setStep((current) => current + 1) }}>下一步：{STEPS[step + 1]}<Icon name="arrow" /></button> : <button className="primary-button" disabled={submitting} type="button" onClick={() => void finish()}>{submitting ? '正在创建并校验…' : '创建门店'}</button>}
         </footer>
       </div>
     </section>
