@@ -2,7 +2,8 @@
 
 // Hourly, read-only 016 pilot. Only whitelisted aggregates reach the private status file.
 import { createRequire } from 'node:module'
-import { lstatSync } from 'node:fs'
+import { lstatSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import {
   assertZhuzhe016Pilot,
   probeZhuzhe016FutureRoomstateInContext,
@@ -43,6 +44,22 @@ const HOTEL = Object.freeze({
   pmsSystemCode: 'OTHER',
   pmsSystemName: '住哲（旅智云）',
 })
+const HOTEL_CATALOG_PATH = join(dirname(process.env.OTA_REVIEW_DATA_PATH?.trim() || '/var/lib/sifangguan-ota/report-sources.json'), 'simulation-hotels.json')
+const assertActiveHotel = catalogPath => {
+  let hotels
+  try { hotels = JSON.parse(readFileSync(catalogPath, 'utf8')) }
+  catch { throw new Error('HOTEL_CATALOG_UNAVAILABLE') }
+  if (!Array.isArray(hotels)) throw new Error('HOTEL_CATALOG_UNAVAILABLE')
+  const matches = hotels.filter(hotel => hotel?.hotelId === HOTEL.hotelId)
+  const [hotel] = matches
+  if (matches.length !== 1 || hotel.tenantId !== HOTEL.tenantId
+    || hotel.hotelCode !== HOTEL.hotelCode || hotel.pmsSystemCode !== 'OTHER'
+    || !/住哲|旅智云/u.test(hotel.pmsSystemName ?? '')
+    || hotel.lifecycleStatus === 'DELETED' || Object.hasOwn(hotel, 'deletedAt')
+    || Object.hasOwn(hotel, 'deletedByAccountId') || Object.hasOwn(hotel, 'deleteReasonCode')) {
+    throw new Error('HOTEL_RETIRED')
+  }
+}
 const STATUS_PATH = zhuzhe016ShadowStatusPath(
   '/var/lib/sifangguan-ota/report-sources.json',
 )
@@ -119,13 +136,17 @@ export const refreshZhuzhe016Shadow = async ({
   auditProbe = probeZhuzhe016NightAuditInContext,
   confirmReport = validateZhuzhe016NightAuditGate,
   statusPath = STATUS_PATH,
+  hotelCatalogPath = HOTEL_CATALOG_PATH,
 }) => {
+  const assertActive = () => assertActiveHotel(hotelCatalogPath)
+  assertActive()
   assertZhuzhe016Pilot(HOTEL, HOTEL.vendorHotelCode)
   const existing = loadZhuzhe016ShadowStatus(statusPath, HOTEL, now)
   if (existing.state === 'INVALID') throw new Error('ZHUZHE_SHADOW_STATUS_INVALID')
   let current = existing.state === 'NOT_RUN' ? initialStatus(now) : existing
   const result = {}
   const persist = (section, data, error = null) => {
+    assertActive()
     const at = new Date()
     const next = { ...current, updatedAt: at.toISOString() }
     if (error) {
@@ -178,6 +199,7 @@ export const refreshZhuzhe016Shadow = async ({
       timeout: 180_000,
     })
     void pendingBusiness.catch(() => {})
+    assertActive()
     const recovered = await recoverPms({ page, now })
     if (recovered?.state !== 'PMS_READY') {
       throw new Error(`ZHUZHE_${recovered?.state ?? 'RECOVERY_INVALID'}`)
@@ -257,6 +279,7 @@ export const refreshZhuzhe016Shadow = async ({
     let currentReport = null
     for (const [section, run] of probes) {
       try {
+        assertActive()
         const data = await run()
         persist(section, data)
         if (section === 'businessDaily') currentReport = data
@@ -267,6 +290,7 @@ export const refreshZhuzhe016Shadow = async ({
       if (!businessContext) {
         throw businessContextError ?? new Error('ZHUZHE_BUSINESS_CONTEXT_MISSING')
       }
+      assertActive()
       const audit = await auditProbe({ context, page, businessContext, hotel: HOTEL, now })
       persist('nightAudit', audit)
       if (currentReport) {
@@ -318,11 +342,13 @@ const openBrowser = async chromium => {
 if (process.argv[1]?.endsWith('/zhuzhe-016-shadow-refresh.mjs')) {
   let request = null
   try {
+    assertActiveHotel(HOTEL_CATALOG_PATH)
     request = beginZhuzhe016ShadowRequest(REQUEST_PATHS)
     const require = createRequire(import.meta.url)
     const { chromium } = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright')
     const summary = await refreshZhuzhe016Shadow({ chromium, openBrowser })
     const state = zhuzhe016RefreshRequestState(summary)
+    assertActiveHotel(HOTEL_CATALOG_PATH)
     if (request) finishZhuzhe016ShadowRequest(REQUEST_PATHS, request, state, {
       ...(state === 'SUCCEEDED' ? {} : {
         errorCode: state === 'PARTIAL'
@@ -336,14 +362,16 @@ if (process.argv[1]?.endsWith('/zhuzhe-016-shadow-refresh.mjs')) {
     })}\n`)
     process.exitCode = zhuzhe016RefreshExitCode(summary)
   } catch (error) {
-    if (request) {
-      try {
-        finishZhuzhe016ShadowRequest(REQUEST_PATHS, request, 'FAILED', {
-          errorCode: safeError(error),
-        })
-      } catch { /* Keep the original safe failure code in the journal. */ }
+    if (error?.message !== 'HOTEL_RETIRED') {
+      if (request) {
+        try {
+          finishZhuzhe016ShadowRequest(REQUEST_PATHS, request, 'FAILED', {
+            errorCode: safeError(error),
+          })
+        } catch { /* Keep the original safe failure code in the journal. */ }
+      }
+      process.stderr.write(`${safeError(error)}\n`)
+      process.exitCode = 1
     }
-    process.stderr.write(`${safeError(error)}\n`)
-    process.exitCode = 1
   }
 }

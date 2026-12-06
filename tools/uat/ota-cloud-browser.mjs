@@ -206,7 +206,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
   readForecast = collectForecastSource, readDayClose = collectForecastDayClose,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
-  automaticCollection = false, automaticTimeoutMs = 5 * 60_000 } = {}) => {
+  automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true } = {}) => {
   privateDirectory(root)
   const profiles = join(root, 'profiles'); privateDirectory(profiles)
   const states = join(root, 'snapshots'); privateDirectory(states)
@@ -236,6 +236,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     session.closed = true
     await session.context.close().catch(() => {})
     if (sessions.get(key) === session) sessions.delete(key)
+  }
+  const assertHotelActive = async (pilot, key) => {
+    if (await hotelActive(pilot)) return
+    await close(key)
+    throw new Error('OTA_CLOUD_HOTEL_INACTIVE')
   }
   const readTemplateMetrics = async ({ page, binding, includeBooking, assertScope }) => {
     const datasets = {}, sourceIssues = {}
@@ -281,6 +286,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   const execute = async raw => {
     const body = validateCloudEnvelope(raw), pilot = cloudPilotFor(body), key = cloudProfileId(pilot)
     if (closing) throw new Error('OTA_CLOUD_UNAVAILABLE')
+    await assertHotelActive(pilot, key)
     if (body.action === 'status') return view(pilot, body.actorId)
     if (locks.has(key)) throw new Error('OTA_CLOUD_BUSY')
     locks.add(key)
@@ -302,6 +308,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           } else {
             if (session?.expiresAt <= now()) { await close(key); session = null }
             if (session) throw new Error('OTA_CLOUD_IN_USE')
+            await assertHotelActive(pilot, key)
             temporary = await launch({ chromium, directory: join(profiles, key), pilot, onBlocked: () => {} })
             background.add(temporary.context)
           }
@@ -310,7 +317,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             const deadline = Date.now() + (allowLoading ? CLOUD_LOGIN_READY_WAIT_MS : 0)
             for (;;) {
               if (closing || (!temporary && (session.closed || session.expiresAt <= now()))) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
+              await assertHotelActive(pilot, key)
               const observed = await inspect(page, pilot)
+              await assertHotelActive(pilot, key)
               if (matches(observed)) return
               // The merchant iframe is populated after the initial HTML has loaded.
               if (observed?.state !== 'LOGIN_REQUIRED' || Date.now() >= deadline) {
@@ -345,8 +354,13 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           opening++
           let browser
           try {
+            await assertHotelActive(pilot, key)
             browser = await launch({ chromium, directory: join(profiles, key), pilot,
               onBlocked: origin => { if (blocked.size < 24) blocked.add(origin) } })
+            await assertHotelActive(pilot, key)
+          } catch (error) {
+            await browser?.context.close().catch(() => {})
+            throw error
           } finally { opening-- }
           if (closing) { await browser.context.close().catch(() => {}); throw new Error('OTA_CLOUD_UNAVAILABLE') }
           session = { ...browser, id: randomUUID(), actorId: body.actorId, sequence: 0,
@@ -367,6 +381,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       if (body.action === 'frame') {
         if (!cloudNetworkAllowed(pilot.platformCode, session.page.url())) throw new Error('OTA_CLOUD_NAVIGATION_BLOCKED')
         const jpeg = await session.page.screenshot({ type: 'jpeg', quality: 65, timeout: 8000 })
+        await assertHotelActive(pilot, key)
         if (jpeg.length > 1500000) throw new Error('OTA_CLOUD_FRAME_TOO_LARGE')
         return { ...view(pilot, body.actorId), frame: `data:image/jpeg;base64,${jpeg.toString('base64')}` }
       }
@@ -388,9 +403,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           try { await session.page.keyboard.insertText(input.text) } finally { input.text = '' }
         } else if (input.type === 'key') await session.page.keyboard.press(input.key)
         else await session.page.mouse.wheel(0, input.delta)
+        await assertHotelActive(pilot, key)
         return view(pilot, body.actorId)
       }
       const observed = await inspect(session.page, pilot)
+      await assertHotelActive(pilot, key)
       if (session.closed || sessions.get(key) !== session || session.expiresAt <= now()) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
       const identity = pilot.platformCode === 'MEITUAN' && observed?.state === 'READY' && !validMeituanIdentity(observed)
         ? { state: 'STORE_UNVERIFIED' } : observed
@@ -427,7 +444,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           const deadline = Date.now() + (pilot.store && allowLoading ? 15_000 : 0)
           for (;;) {
             if (session.closed || sessions.get(key) !== session) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
+            await assertHotelActive(pilot, key)
             const current = await inspect(session.page, pilot)
+            await assertHotelActive(pilot, key)
             const matches = pilot.platformCode === 'MEITUAN' ? matchesMeituanPilot(current, identity)
               : JSON.stringify(current) === JSON.stringify(identity)
             if (matches) return
@@ -439,10 +458,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         const options = { page: session.page, pilot, binding: identity, profileId: key,
           assertScope, progress: value => { session.progress = value } }
         const read = async () => {
+          await assertHotelActive(pilot, key)
           if (!pilot.store) return collect(options)
           options.progress({ phase: 'TODAY' })
           const { datasets, sourceIssues } = await readTemplateMetrics({ ...options, includeBooking: true })
-          try { Object.assign(datasets, (await collect(options)).datasets) }
+          try { await assertHotelActive(pilot, key); Object.assign(datasets, (await collect(options)).datasets) }
           catch (error) { sourceIssues.HISTORICAL = cloudError(error) }
           const current = snapshots.get(key)?.latest
           const updated = Object.keys(datasets).length > 0
@@ -477,9 +497,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     const sourceIssues = {}
     const day = shanghaiDay(now())
     let temporary, timeout, expired = false, activeSource = null
-    const assertActive = () => { if (closing || expired) throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
-    const saveLatest = updates => {
-      assertActive()
+    const assertActive = async () => { await assertHotelActive(pilot, key); if (closing || expired) throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
+    const saveLatest = async updates => {
+      await assertActive()
       const current = snapshots.get(key)
       const datasets = { ...automaticDatasetsForDay(current?.latest, day), ...updates }
       save(key, { ...current, binding: saved.binding,
@@ -496,17 +516,19 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       } finally { controller.abort(); background.delete(temporary.context) }
     }
     try {
-      saveLatest({}) // remove prior-day rolling windows before reporting this attempt
+      await saveLatest({}) // remove prior-day rolling windows before reporting this attempt
       const work = async () => {
+        await assertActive()
         temporary = await launch({ chromium, directory: join(profiles, key), pilot, onBlocked: () => {} })
         if (expired) { void temporary.context.close().catch(() => {}); throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
         background.add(temporary.context)
+        await assertActive()
         const assertScope = async () => {
           const deadline = Date.now() + 30_000
           for (;;) {
-            assertActive()
+            await assertActive()
             const current = await inspect(temporary.page, pilot)
-            assertActive()
+            await assertActive()
             if (matchesMeituanPilot(current, expected)) return
             if (current?.state !== 'LOGIN_REQUIRED' || Date.now() >= deadline) {
               throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
@@ -518,8 +540,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         let verified = false
         const loginDeadline = Date.now() + CLOUD_LOGIN_READY_WAIT_MS
         while (Date.now() < loginDeadline) {
-          assertActive()
+          await assertActive()
           const current = await inspect(temporary.page, pilot)
+          await assertActive()
           if (matchesMeituanPilot(current, expected)) { verified = true; break }
           if (current?.state === 'STORE_MISMATCH' || validMeituanIdentity(current)) break
           await delay(500)
@@ -535,19 +558,19 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           if (includeBooking) sources.BOOKING_HOURS = result.datasets.BOOKING_HOURS
             ? { status: 'SUCCESS', updatedAt: new Date(now()).toISOString() }
             : { status: 'FAILED', errorCode: result.sourceIssues.BOOKING_HOURS }
-          saveLatest(result.datasets)
+          await saveLatest(result.datasets)
         } catch (error) {
-          if (expired) throw error
+          if (expired || error?.message === 'OTA_CLOUD_HOTEL_INACTIVE') throw error
           sources.TODAY = { status: 'FAILED', errorCode: cloudError(error) }
           sourceIssues.TODAY = cloudError(error)
         }
-        assertActive()
+        await assertActive()
         activeSource = 'HISTORICAL'
         try {
           const historical = await collect({ page: temporary.page, pilot, binding: saved.binding,
             profileId: key, assertScope, progress: () => {} })
           await assertScope()
-          assertActive()
+          await assertActive()
           if (historical?.status !== 'PARTIAL' || !HISTORICAL_PERIODS.every(period => {
             const dataset = historical.datasets?.[period]
             return dataset?.provider === 'MEITUAN' && dataset.period === period
@@ -559,10 +582,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
               && shanghaiDay(Date.parse(dataset.observedAt)) === day
           })) throw new Error('MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED')
           sources.HISTORICAL = { status: 'CAPTURED_UNVERIFIED', updatedAt: new Date(now()).toISOString() }
-          saveLatest(Object.fromEntries(HISTORICAL_PERIODS
+          await saveLatest(Object.fromEntries(HISTORICAL_PERIODS
             .map(period => [period, historical.datasets[period]])))
         } catch (error) {
-          if (expired) throw error
+          if (expired || error?.message === 'OTA_CLOUD_HOTEL_INACTIVE') throw error
           sources.HISTORICAL = { status: 'FAILED', errorCode: cloudError(error) }
           sourceIssues.HISTORICAL = cloudError(error)
         }
@@ -576,6 +599,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         }, automaticTimeoutMs)
       })
       await Promise.race([work(), deadline])
+      await assertActive()
       const updates = Object.values(sources).filter(source =>
         source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED').length
       const status = updates ? 'PARTIAL' : 'FAILED'
@@ -585,6 +609,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         finishedAt: new Date(now()).toISOString(), status, ...(errorCode ? { errorCode } : {}), sources } })
       return updates > 0
     } catch (error) {
+      if (error?.message === 'OTA_CLOUD_HOTEL_INACTIVE' || !(await hotelActive(pilot))) return false
       if (activeSource && sources[activeSource].status === 'NOT_RUN') {
         sources[activeSource] = { status: 'FAILED', errorCode: cloudError(error) }
       }

@@ -132,6 +132,9 @@ export const createBieyanghongRepairChallengeStore = ({
   }
 
   return {
+    revokeHotel(hotelId) {
+      for (const [hash, record] of recordsByHash) if (record.hotelId === hotelId) recordsByHash.delete(hash)
+    },
     create({ hotelId, hotelCode, hotelName, challengeTtlMs = ttlMs }) {
       if (
         typeof hotelId !== 'string'

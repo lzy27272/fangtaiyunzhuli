@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -14,6 +14,12 @@ const scope = {
   tenantId: '10000000-0000-4000-8000-000000000001',
   hotelId: '48bc55e5-c57c-4b4c-bda0-2d4f8bb81be8',
   hotelCode: '016', vendorHotelCode: '8061028',
+}
+const activeHotel = { ...scope, pmsSystemCode: 'OTHER', pmsSystemName: '住哲（旅智云）' }
+const catalogFor = root => {
+  const path = join(root, 'simulation-hotels.json')
+  writeFileSync(path, JSON.stringify([activeHotel]))
+  return path
 }
 const now = new Date()
 const chinaDate = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
@@ -52,13 +58,49 @@ const browser = ({ expireBodyOnNavigation = false, bodyUnavailable = false } = {
   return context
 }
 
+test('a deleted hotel stops the shadow worker before opening its browser', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-retired-'))
+  try {
+    const hotelCatalogPath = catalogFor(root)
+    const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
+    writeFileSync(hotelCatalogPath, JSON.stringify([{ ...activeHotel, lifecycleStatus: 'DELETED' }]))
+    await assert.rejects(refreshZhuzhe016Shadow({
+      now, statusPath, hotelCatalogPath,
+      openBrowser: async () => assert.fail('retired hotel opened the PMS browser'),
+    }), { message: 'HOTEL_RETIRED' })
+    assert.equal(existsSync(statusPath), false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
+test('deletion during a vendor read prevents persisting or running later probes', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-retired-in-flight-'))
+  try {
+    const hotelCatalogPath = catalogFor(root)
+    const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
+    const context = browser()
+    let closed = false
+    context.close = async () => { closed = true }
+    await assert.rejects(refreshZhuzhe016Shadow({
+      now, statusPath, hotelCatalogPath,
+      openBrowser: async () => context, recoverPms: ready,
+      liveKpiProbe: async () => {
+        writeFileSync(hotelCatalogPath, JSON.stringify([{ ...activeHotel, lifecycleStatus: 'DELETED' }]))
+        return liveKpi()
+      },
+      roomstateProbe: async () => assert.fail('retired hotel read room state'),
+    }), { message: 'HOTEL_RETIRED' })
+    assert.equal(closed, true)
+    assert.equal(existsSync(statusPath), false)
+  } finally { rmSync(root, { recursive: true, force: true }) }
+})
+
 test('live metrics and night audit use the business date captured before navigation', async () => {
   const root = mkdtempSync(join(tmpdir(), 'zhuzhe-shadow-refresh-'))
   try {
     let received
     let receivedLive
     const outcome = await refreshZhuzhe016Shadow({
-      now, statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
+      now, hotelCatalogPath: catalogFor(root), statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
       openBrowser: async () => browser({ expireBodyOnNavigation: true }),
       recoverPms: ready,
       liveKpiProbe: async args => {
@@ -87,7 +129,7 @@ test('business response failure leaves independent sections readable and records
   try {
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
     const outcome = await refreshZhuzhe016Shadow({
-      now, statusPath, openBrowser: async () => browser({ bodyUnavailable: true }),
+      now, hotelCatalogPath: catalogFor(root), statusPath, openBrowser: async () => browser({ bodyUnavailable: true }),
       recoverPms: ready,
       liveKpiProbe: async () => assert.fail('wrongly attempted live KPI probe'),
       roomstateProbe: async () => roomstate(),
@@ -182,7 +224,7 @@ test('first failed login writes five scoped failure states without inventing zer
   try {
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
     const outcome = await refreshZhuzhe016Shadow({
-      now, statusPath, openBrowser: async () => browser(),
+      now, hotelCatalogPath: catalogFor(root), statusPath, openBrowser: async () => browser(),
       recoverPms: async ({ page }) => ({ state: 'LOGIN_REQUIRED', page }),
       roomstateProbe: async () => { throw new Error('must-not-run') },
     })
@@ -205,7 +247,7 @@ test('failed refresh preserves old section while other verified sections update'
   try {
     const statusPath = join(root, 'zhuzhe-016-shadow-status.json')
     const options = {
-      now, statusPath, openBrowser: async () => browser(),
+      now, hotelCatalogPath: catalogFor(root), statusPath, openBrowser: async () => browser(),
       recoverPms: ready,
       liveKpiProbe: async () => liveKpi(),
       orderProbe: async () => orders(), reportProbe: async () => report(),
@@ -251,7 +293,7 @@ test('seeds compatible old forecasts and preserves the history when a new observ
     assert.equal(loadZhuzhe016ShadowStatus(statusPath, scope, now).forecastHistory, undefined)
 
     const options = {
-      now, statusPath, openBrowser: async () => browser(),
+      now, hotelCatalogPath: catalogFor(root), statusPath, openBrowser: async () => browser(),
       recoverPms: ready,
       liveKpiProbe: async () => liveKpi(),
       orderProbe: async () => orders(), reportProbe: async () => report(), auditProbe: async () => audit(),
@@ -294,7 +336,7 @@ test('night audit gate failure leaves the new report as an unverified candidate'
       completedAuditModifiedAt: null, completedAuditModifiedAtFormat: null,
     }
     const outcome = await refreshZhuzhe016Shadow({
-      now, statusPath, openBrowser: async () => browser(),
+      now, hotelCatalogPath: catalogFor(root), statusPath, openBrowser: async () => browser(),
       recoverPms: ready,
       liveKpiProbe: async () => liveKpi(),
       roomstateProbe: async () => roomstate(),
@@ -316,7 +358,7 @@ test('recovered official PMS tab is passed to every read-only probe', async () =
     const nextPage = { goto: async () => {}, context: () => context }
     const probePages = []
     const outcome = await refreshZhuzhe016Shadow({
-      now, statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
+      now, hotelCatalogPath: catalogFor(root), statusPath: join(root, 'zhuzhe-016-shadow-status.json'),
       openBrowser: async () => context,
       recoverPms: async () => ({ state: 'PMS_READY', page: nextPage }),
       liveKpiProbe: async ({ page }) => { probePages.push(page); return liveKpi() },

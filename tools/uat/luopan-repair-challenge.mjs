@@ -151,6 +151,9 @@ export const createLuopanRepairChallengeStore = ({
   }
 
   return {
+    revokeHotel(hotelId) {
+      for (const [hash, record] of recordsByHash) if (record.hotelId === hotelId) recordsByHash.delete(hash)
+    },
     create({ hotelId, hotelCode, hotelName }) {
       if (
         typeof hotelId !== 'string'

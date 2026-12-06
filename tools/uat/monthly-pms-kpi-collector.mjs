@@ -692,9 +692,18 @@ export const collectMonthlyPmsKpi = async ({
   outputPath,
 }) => {
   const period = validateMonth(periodStart, periodEnd)
-  const hotels = readJson(hotelDirectoryPath)
-  const hotel = hotels.find((item) => item.hotelId === hotelId)
-  if (!hotel) throw new Error('HOTEL_NOT_FOUND')
+  const resolveActiveHotel = () => {
+    const hotels = readJson(hotelDirectoryPath)
+    const matches = Array.isArray(hotels) ? hotels.filter(item => item?.hotelId === hotelId) : []
+    if (matches.length !== 1) throw new Error('HOTEL_NOT_FOUND')
+    const [hotel] = matches
+    if (hotel.lifecycleStatus === 'DELETED' || Object.hasOwn(hotel, 'deletedAt')
+      || Object.hasOwn(hotel, 'deletedByAccountId') || Object.hasOwn(hotel, 'deleteReasonCode')) {
+      throw new Error('HOTEL_RETIRED')
+    }
+    return hotel
+  }
+  const hotel = resolveActiveHotel()
   const sourcesByHotel = readJson(reportSourcesPath)
   const encryptedByHotel = readJson(cookieSecretsPath)
   const source = (sourcesByHotel[hotelId] ?? []).find((item) => {
@@ -719,6 +728,9 @@ export const collectMonthlyPmsKpi = async ({
     cookie,
     periodStart: period.from,
   })
+  const currentHotel = resolveActiveHotel()
+  if (currentHotel.tenantId !== hotel.tenantId || currentHotel.hotelCode !== hotel.hotelCode
+    || (currentHotel.pmsChangedAt ?? null) !== (hotel.pmsChangedAt ?? null)) throw new Error('HOTEL_SCOPE_CHANGED')
   const summary = summarizeJy07MonthlyOccupancy({
     root,
     periodStart: period.from,

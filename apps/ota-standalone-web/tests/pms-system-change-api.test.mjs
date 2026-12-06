@@ -135,6 +135,124 @@ async function call(app, suffix, body, token = app.token) {
 const change = (code, version = 4, extra = {}) => ({ expectedRowVersion: version,
   pmsSystemCode: code, confirmChange: true, reasonCode: 'CHANGE_HOTEL_PMS_SYSTEM', ...extra })
 
+const deleteCommand = (confirmHotelCode = '009', expectedRowVersion = 4) => ({
+  confirmHotelCode, expectedRowVersion, confirmDelete: true, reasonCode: 'DELETE_HOTEL_FROM_CONSOLE',
+})
+
+test('admin deletion preserves history and numbering, including an empty active directory after restart', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hotel-delete-isolation-'))
+  let app
+  try {
+    await seed(root)
+    const historical = await readJson(root, 'live-report-snapshots.json')
+    app = await start(root)
+    const activeProbe = (headers = {}, body = { tenantId, hotelId }) => fetch(`${app.origin}/internal/ota-cloud/hotel-active`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body),
+    })
+    assert.equal((await activeProbe()).status, 204)
+    for (const headers of [{ 'X-Forwarded-For': '127.0.0.1' }, { Forwarded: 'for=127.0.0.1' }, { Origin: 'https://example.invalid' }]) {
+      assert.equal((await activeProbe(headers)).status, 404)
+    }
+    assert.equal((await activeProbe({}, { tenantId, hotelId, extra: true })).status, 400)
+    assert.equal((await activeProbe({}, { tenantId, hotelId: [hotelId] })).status, 400)
+    assert.equal((await activeProbe({}, { tenantId: '10000000-0000-4000-8000-000000000007', hotelId })).status, 404)
+    const other = { ...app, scoped: app.scoped.replace(hotelId, otherHotelId) }
+    const oldOther = await call(other, '/pms-system')
+    const wrongTenant = { ...app, scoped: app.scoped.replace(tenantId, '10000000-0000-4000-8000-000000000007') }
+    assert.equal((await call(wrongTenant, '/lifecycle/delete', deleteCommand())).status, 404)
+    assert.equal((await call(app, '/lifecycle/delete', deleteCommand('010'))).status, 400)
+    assert.equal((await call(app, '/lifecycle/delete', deleteCommand('009', 3))).status, 409)
+    const removed = await call(app, '/lifecycle/delete', deleteCommand())
+    assert.equal(removed.status, 200, JSON.stringify(removed.body))
+    assert.equal(removed.body.data.hotelId, hotelId)
+    assert.equal(removed.body.data.resultingRowVersion, 5)
+    const tombstone = (await readJson(root, 'simulation-hotels.json')).find(row => row.hotelId === hotelId)
+    assert.equal(tombstone.lifecycleStatus, 'DELETED')
+    assert.equal(tombstone.collectionEnabled, false)
+    assert.equal(tombstone.messageEnabled, false)
+    assert.equal(tombstone.deletedAt, removed.body.data.deletedAt)
+    assert.ok(tombstone.deletedByAccountId)
+    const audit = (await readFile(join(root, 'security-audit.jsonl'), 'utf8')).trim().split('\n').map(JSON.parse)
+    assert.ok(audit.some(entry => entry.hotelId === hotelId && entry.action === 'HOTEL_DELETED'
+      && entry.outcome === 'SUCCEEDED' && entry.actorAccountId === tombstone.deletedByAccountId))
+    assert.equal((await call(app, '/pms-system')).status, 404)
+    assert.equal((await activeProbe()).status, 404)
+    assert.deepEqual(await call(other, '/pms-system'), oldOther)
+    assert.equal((await call(other, '/lifecycle/delete', deleteCommand('010'))).status, 200)
+    await stop(app)
+    app = await start(root)
+    const directory = async () => await (await fetch(`${app.origin}/api/v1/ota/simulation/hotels`, {
+      headers: { Authorization: `Bearer ${app.token}` },
+    })).json()
+    assert.deepEqual((await directory()).data.hotels, [])
+    assert.equal((await activeProbe()).status, 404)
+    assert.equal((await call(app, '/pms-system')).status, 404)
+    const create = code => fetch(`${app.origin}/api/v1/ota/simulation/hotels`, { method: 'POST',
+      headers: { Authorization: `Bearer ${app.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() },
+      body: JSON.stringify({ hotelCode: code, hotelDisplayName: 'Synthetic replacement', timezone: 'Asia/Shanghai',
+        pmsSystemCode: 'OTHER', pmsSystemName: 'Synthetic PMS', reasonCode: 'CREATE_SIMULATION_HOTEL' }),
+    })
+    assert.equal((await (await create('009')).json()).code, 'SIMULATION_HOTEL_CODE_CONFLICT')
+    const crossTenantReuse = await fetch(`${app.origin}/api/v1/ota/simulation/hotels`, { method: 'POST',
+      headers: { Authorization: `Bearer ${app.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ hotelCode: '009', tenantCode: 'OTHER_TENANT', tenantDisplayName: 'Synthetic other tenant',
+        hotelDisplayName: 'Synthetic replacement', timezone: 'Asia/Shanghai', pmsSystemCode: 'OTHER',
+        pmsSystemName: 'Synthetic PMS', reasonCode: 'CREATE_SIMULATION_HOTEL' }),
+    })
+    assert.equal((await crossTenantReuse.json()).code, 'SIMULATION_HOTEL_CODE_CONFLICT')
+    assert.equal((await create(undefined)).status, 201)
+    assert.deepEqual((await directory()).data.hotels.map(row => row.hotelCode), ['011'])
+    assert.deepEqual(await readJson(root, 'live-report-snapshots.json'), historical)
+    assert.ok((await readJson(root, 'report-sources.json'))[hotelId].some(row => row.sourceId === sourceId))
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
+test('deletion refuses a scoped manager and waits for in-flight writes', { timeout: 15_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hotel-delete-busy-'))
+  let app, pending
+  try {
+    await seed(root)
+    app = await start(root)
+    const account = await fetch(`${app.origin}/api/v1/auth/accounts`, { method: 'POST',
+      headers: { Authorization: `Bearer ${app.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'delete-test-operator', displayName: 'Synthetic operator',
+        password: 'example-Operator-Password-42', roles: ['OTA_OPERATION_MANAGER'], hotelIds: [hotelId] }) })
+    assert.equal(account.status, 201)
+    const login = await fetch(`${app.origin}/api/v1/auth/login`, { method: 'POST',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: 'delete-test-operator', password: 'example-Operator-Password-42' }) })
+    assert.equal((await call(app, '/lifecycle/delete', deleteCommand(), (await login.json()).accessToken)).status, 403)
+    pending = httpRequest(`${app.scoped}/pms-login-config`, { method: 'POST',
+      headers: { Authorization: `Bearer ${app.token}`, 'Content-Type': 'application/json', 'Idempotency-Key': randomUUID() } })
+    pending.on('error', () => {})
+    const finished = new Promise(resolve => pending.on('response', response => { response.resume(); response.on('end', resolve) }))
+    pending.write('{"reasonCode":')
+    await new Promise(resolve => setTimeout(resolve, 80))
+    const busy = await call(app, '/lifecycle/delete', deleteCommand())
+    assert.deepEqual(busy, { status: 409, body: { code: 'HOTEL_DELETE_BUSY' } })
+    assert.equal((await call(app, '/pms-system')).status, 200)
+    pending.end('"UPDATE_PMS_LOGIN_CREDENTIALS","credentialUpdate":{"action":"KEEP"}}')
+    await finished
+  } finally { pending?.destroy(); await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
+test('failed directory persistence leaves deletion unapplied and permits an explicit retry', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'hotel-delete-persist-fail-'))
+  let app
+  try {
+    await seed(root)
+    app = await start(root)
+    const before = await readJson(root, 'simulation-hotels.json')
+    const blocker = join(root, `simulation-hotels.json.${app.child.pid}.tmp`)
+    await mkdir(blocker)
+    const failed = await call(app, '/lifecycle/delete', deleteCommand())
+    assert.deepEqual(failed, { status: 500, body: { code: 'HOTEL_DELETE_PERSIST_FAILED' } })
+    assert.deepEqual(await readJson(root, 'simulation-hotels.json'), before)
+    assert.equal((await call(app, '/pms-system')).body.data.rowVersion, 4)
+    await rename(blocker, join(root, 'directory-write-blocker'))
+    assert.equal((await call(app, '/lifecycle/delete', deleteCommand())).status, 200)
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
 test('PMS change archives the retained 50 snapshots from a realistic 100-snapshot input larger than an HTTP Cookie', { timeout: 20_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'pms-change-realistic-history-'))
   let app

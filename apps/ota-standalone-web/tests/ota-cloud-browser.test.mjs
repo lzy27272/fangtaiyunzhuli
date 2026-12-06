@@ -35,6 +35,52 @@ const fixture = async (options = {}) => {
   return { manager, root, opened, input, cleanup: async () => { await manager.closeAll(); await rm(root, { recursive: true, force: true }) } }
 }
 
+test('retired cloud hotel cannot open, inspect, or forecast with an existing session', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  let active = true
+  const f = await fixture({ hotelActive: async scope => scope.hotelId !== pilot.hotelId || active })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    active = false
+    await assert.rejects(f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId })), /OTA_CLOUD_HOTEL_INACTIVE/)
+    assert.equal(f.opened[0].context.closed, true)
+    await assert.rejects(f.manager.execute(request(pilot, { action: 'open' })), /OTA_CLOUD_HOTEL_INACTIVE/)
+    await assert.rejects(f.manager.execute(request(pilot, { action: 'forecast-source', actorId: CLOUD_FORECAST_ACTOR_ID })), /OTA_CLOUD_HOTEL_INACTIVE/)
+    assert.equal(f.opened.length, 1)
+    assert.equal((await f.manager.execute(request())).status, 'NOT_CONNECTED')
+  } finally { await f.cleanup() }
+})
+
+test('retirement during automatic source read closes browser and preserves saved history', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  const clock = Date.parse('2026-11-24T02:26:00.000Z')
+  let active = true, beforeRetirement
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    hotelActive: async scope => scope.hotelId !== pilot.hotelId || active,
+    readForecast: async ({ assertScope }) => {
+      await assertScope()
+      beforeRetirement = await readFile(snapshotPath, 'utf8')
+      active = false
+      return { live: { period: 'LIVE', businessDate: '2026-11-24', observedAt: new Date(clock).toISOString(), exposure: 5, browse: 4, paid: 3 } }
+    },
+    collect: async () => assert.fail('retired hotel read historical reports'),
+  })
+  const snapshotPath = join(f.root, 'snapshots', `${cloudProfileId(pilot)}.json`)
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick({ startup: true }), false)
+    assert.ok(beforeRetirement)
+    assert.equal(await readFile(snapshotPath, 'utf8'), beforeRetirement)
+    assert.equal(f.opened.length, 2)
+    assert.equal(f.opened[1].context.closed, true)
+    assert.equal(await f.manager.autoTick({ startup: true }), false)
+    assert.equal(f.opened.length, 2)
+    assert.equal(await readFile(snapshotPath, 'utf8'), beforeRetirement)
+  } finally { await f.cleanup() }
+})
+
 test('cloud Chrome retains Xvfb authorization but never inherits application secrets', () => {
   const result = cloudBrowserEnvironment({ DISPLAY: ':99', XAUTHORITY: '/tmp/synthetic-Xauthority',
     PATH: '/usr/bin', OTA_REVIEW_SECRET_KEY: 'never-forward', OTA_CLOUD_TOKEN: 'never-forward' })

@@ -281,6 +281,18 @@ test('a single-store phone link repairs and reads PMS without console login or c
     const network = (await readFile(join(root, 'network.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line))
     assert.equal(network.length, 12)
     assert.ok(network.every(call => call.gateway))
+    const oldLink = await storeRequest(app, loginPath, issue)
+    assert.equal(oldLink.status, 200)
+    const oldToken = oldLink.body.data.path.split('#')[1]
+    assert.equal((await mobile('/status', oldToken)).status, 200)
+    const version = (await storeRequest(app, '/pms-system')).body.data.rowVersion
+    const deletion = await storeRequest(app, '/lifecycle/delete', { expectedRowVersion: version,
+      confirmHotelCode: '017', confirmDelete: true, reasonCode: 'DELETE_HOTEL_FROM_CONSOLE' })
+    assert.equal(deletion.status, 200, JSON.stringify(deletion.body))
+    assert.equal((await mobile('/status', oldToken)).status, 404)
+    assert.equal((await mobile('/prepare', oldToken, {})).status, 404)
+    assert.equal((await storeRequest(app, loginPath, issue)).status, 404)
+    assert.equal((await readFile(join(root, 'network.jsonl'), 'utf8')).trim().split('\n').length, network.length)
   } finally {
     if (app?.child.exitCode === null) { app.child.kill(); await once(app.child, 'exit') }
     await rm(root, { recursive: true, force: true })

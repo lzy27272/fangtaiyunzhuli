@@ -8,8 +8,17 @@ const require = createRequire(import.meta.url)
 if (process.platform !== 'linux' || process.getuid() === 0 || existsSync(CLOUD_SOCKET)) throw new Error('OTA_CLOUD_RUNTIME_UNSAFE')
 const chromium = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright').chromium
 const automaticCollection = process.env.OTA_009_CLOUD_AUTO_COLLECTION_ENABLED === 'true'
+const hotelActive = async ({ tenantId, hotelId }) => {
+  try {
+    const response = await fetch('http://127.0.0.1:8091/internal/ota-cloud/hotel-active', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tenantId, hotelId }), signal: AbortSignal.timeout(2000), redirect: 'error',
+    })
+    return response.status === 204
+  } catch { return false }
+}
 const manager = createCloudBrowserManager({ root: '/var/lib/sifangguan-ota-cloud', chromium,
-  automaticCollection })
+  automaticCollection, hotelActive })
 const runAutomaticCollection = (options = {}) => void manager.autoTick(options).catch(error => {
   process.stderr.write(`${JSON.stringify({ event: 'OTA_009_CLOUD_AUTO_COLLECTION_FAILED', code: cloudError(error) })}\n`)
 })

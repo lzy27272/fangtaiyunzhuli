@@ -629,6 +629,11 @@ const hotels = [
   },
 ]
 
+const deletedHotelsById = new Map()
+const registeredHotels = () => [...hotels, ...deletedHotelsById.values()]
+const registeredHotelFor = hotelId => deletedHotelsById.get(hotelId)
+  ?? hotels.find(hotel => hotel.hotelId === hotelId)
+
 const adapters = [
   {
     code: 'CTRIP_SIM',
@@ -839,6 +844,8 @@ const normalizeSimulationHotel = (candidate) => {
   const ownershipType = HOTEL_OWNERSHIP_TYPES.has(candidate.ownershipType)
     ? candidate.ownershipType
     : 'DIRECT'
+  const deleted = candidate.lifecycleStatus === 'DELETED' || Object.hasOwn(candidate, 'deletedAt')
+    || Object.hasOwn(candidate, 'deletedByAccountId') || Object.hasOwn(candidate, 'deleteReasonCode')
   if (
     !SIMULATION_HOTEL_ID.test(candidate.tenantId)
     || !SIMULATION_HOTEL_ID.test(candidate.hotelId)
@@ -871,12 +878,12 @@ const normalizeSimulationHotel = (candidate) => {
     pmsSystemCode,
     pmsSystemName,
     timezone,
-    lifecycleStatus:
+    lifecycleStatus: deleted ? 'DELETED' :
       typeof candidate.lifecycleStatus === 'string'
       && /^[A-Z][A-Z0-9_]{2,39}$/.test(candidate.lifecycleStatus)
         ? candidate.lifecycleStatus
         : 'PILOT',
-    collectionEnabled: candidate.collectionEnabled !== false,
+    collectionEnabled: !deleted && candidate.collectionEnabled !== false,
     messageEnabled: false,
     configuredMockConnectors: Number.isInteger(candidate.configuredMockConnectors)
       ? Math.min(Math.max(candidate.configuredMockConnectors, 0), 3)
@@ -889,6 +896,11 @@ const normalizeSimulationHotel = (candidate) => {
       && Number.isFinite(Date.parse(candidate.pmsChangedAt))
       ? { pmsChangedAt: candidate.pmsChangedAt }
       : {}),
+    ...(deleted ? {
+      deletedAt: typeof candidate.deletedAt === 'string' && Number.isFinite(Date.parse(candidate.deletedAt)) ? candidate.deletedAt : null,
+      deletedByAccountId: typeof candidate.deletedByAccountId === 'string' ? candidate.deletedByAccountId : null,
+      deleteReasonCode: candidate.deleteReasonCode === 'DELETE_HOTEL_FROM_CONSOLE' ? candidate.deleteReasonCode : null,
+    } : {}),
   }
 }
 
@@ -970,7 +982,7 @@ const normalizeSimulationHotelInput = (body) => {
 }
 
 const nextSimulationHotelCode = () => {
-  const highest = hotels.reduce((maximum, hotel) => {
+  const highest = registeredHotels().reduce((maximum, hotel) => {
     if (!/^\d{3}$/.test(hotel.hotelCode)) return maximum
     return Math.max(maximum, Number(hotel.hotelCode))
   }, 0)
@@ -978,33 +990,27 @@ const nextSimulationHotelCode = () => {
   return String(highest + 1).padStart(3, '0')
 }
 
-const persistSimulationHotels = () => {
+const persistSimulationHotels = (records = registeredHotels()) => {
   if (!simulationHotelPath) return
   mkdirSync(dirname(simulationHotelPath), { recursive: true })
   const temporaryPath = `${simulationHotelPath}.${process.pid}.tmp`
   writeFileSync(
     temporaryPath,
-    `${JSON.stringify(hotels, null, 2)}\n`,
+    `${JSON.stringify(records, null, 2)}\n`,
     { encoding: 'utf8', mode: 0o600 },
   )
   renameSync(temporaryPath, simulationHotelPath)
 }
 
 if (simulationHotelPath && existsSync(simulationHotelPath)) {
-  try {
-    const persistedHotels = JSON.parse(readFileSync(simulationHotelPath, 'utf8'))
-    if (Array.isArray(persistedHotels)) {
-      const restored = persistedHotels
-        .map(normalizeSimulationHotel)
-        .filter((hotel) => hotel !== null)
-        .slice(0, 100)
-      if (restored.length > 0) {
-        hotels.splice(0, hotels.length, ...restored)
-      }
-    }
-  } catch {
-    process.stderr.write('REVIEW_SIMULATION_HOTEL_STORE_IGNORED\n')
+  const persistedHotels = JSON.parse(readFileSync(simulationHotelPath, 'utf8'))
+  if (!Array.isArray(persistedHotels)) throw new Error('REVIEW_SIMULATION_HOTEL_STORE_INVALID')
+  const restored = persistedHotels.map(normalizeSimulationHotel)
+  if (restored.some(hotel => !hotel)) throw new Error('REVIEW_SIMULATION_HOTEL_STORE_INVALID')
+  for (const hotel of restored) {
+    if (hotel.lifecycleStatus === 'DELETED') deletedHotelsById.set(hotel.hotelId, hotel)
   }
+  hotels.splice(0, hotels.length, ...restored.filter(hotel => !deletedHotelsById.has(hotel.hotelId)).slice(0, 100))
 }
 
 const trustedDeviceEligible = (hotel) =>
@@ -1287,6 +1293,7 @@ const ensurePrimaryReportSourceTemplate = () => {
 }
 
 const ensureReportSourcesForEveryHotel = () => {
+  if (hotels.length === 0) return
   const { primary, sources } = ensurePrimaryReportSourceTemplate()
   for (const hotel of hotels) {
     if (reportSourcesByHotel.has(hotel.hotelId)) continue
@@ -3163,7 +3170,7 @@ if (dataPath && existsSync(dataPath)) {
     if (persisted && typeof persisted === 'object' && !Array.isArray(persisted)) {
       const restored = new Map()
       for (const [hotelId, sources] of Object.entries(persisted)) {
-        if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+        if (!registeredHotelFor(hotelId)) continue
         const normalized = normalizeReportSources(
           sources.map((source) => ({
             ...source,
@@ -3195,7 +3202,7 @@ if (existsSync(cookieSecretsPath)) {
     }
     {
       for (const [hotelId, sourceSecrets] of Object.entries(persistedSecrets)) {
-        if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+        if (!registeredHotelFor(hotelId)) continue
         if (!sourceSecrets || typeof sourceSecrets !== 'object' || Array.isArray(sourceSecrets)) {
           invalidCookieSecretHotelIds.add(hotelId)
           unreadableCookieSecretsByHotel.set(hotelId, sourceSecrets)
@@ -3232,7 +3239,7 @@ if (pmsLoginSecretPath && existsSync(pmsLoginSecretPath)) {
       && !Array.isArray(persistedCredentials)
     ) {
       for (const [hotelId, record] of Object.entries(persistedCredentials)) {
-        if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+        if (!registeredHotelFor(hotelId)) continue
         try {
           readPmsLoginSecret(hotelId, record)
           pmsLoginSecretsByHotel.set(hotelId, record)
@@ -3258,7 +3265,7 @@ if (yilianRepairStatusPath && existsSync(yilianRepairStatusPath)) {
     ) {
       let recoveredInterruptedStatus = false
       for (const [hotelId, status] of Object.entries(persistedStatuses)) {
-        const hotel = hotels.find((candidate) => candidate.hotelId === hotelId)
+        const hotel = registeredHotelFor(hotelId)
         if (hotel?.pmsSystemCode !== 'YILIAN_CLOUD') continue
         const normalized = normalizeYilianRepairStatus(status)
         const pendingRunningResult =
@@ -3339,7 +3346,7 @@ if (luopanBrowserConfigPath && existsSync(luopanBrowserConfigPath)) {
       && !Array.isArray(persistedConfigs)
     ) {
       for (const [hotelId, config] of Object.entries(persistedConfigs)) {
-        if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+        if (!registeredHotelFor(hotelId)) continue
         luopanBrowserConfigsByHotel.set(
           hotelId,
           normalizeLuopanBrowserConfig(config),
@@ -3362,7 +3369,7 @@ if (luopanSessionSecretPath && existsSync(luopanSessionSecretPath)) {
       && !Array.isArray(persistedSessions)
     ) {
       for (const [hotelId, record] of Object.entries(persistedSessions)) {
-        if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+        if (!registeredHotelFor(hotelId)) continue
         const plaintext = decryptCookie(
           record,
           cookieSecretKey,
@@ -3390,7 +3397,7 @@ if (otaSourceConfigPath && existsSync(otaSourceConfigPath)) {
       && !Array.isArray(persistedConfigs)
     ) {
       for (const [hotelId, sources] of Object.entries(persistedConfigs)) {
-        if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+        if (!registeredHotelFor(hotelId)) continue
         otaSourcesByHotel.set(
           hotelId,
           normalizeOtaSources(sources, [], { persisted: true }),
@@ -3442,7 +3449,7 @@ if (otaRoomTypeCatalogPath && existsSync(otaRoomTypeCatalogPath)) {
         persistedCatalogs,
       )) {
         if (
-          !hotels.some((hotel) => hotel.hotelId === hotelId)
+          !registeredHotelFor(hotelId)
           || !sourceCatalogs
           || typeof sourceCatalogs !== 'object'
           || Array.isArray(sourceCatalogs)
@@ -3565,7 +3572,7 @@ if (otaSourceSecretPath && existsSync(otaSourceSecretPath)) {
         persistedSecrets,
       )) {
         if (
-          !hotels.some((hotel) => hotel.hotelId === hotelId)
+          !registeredHotelFor(hotelId)
           || !sourceSecrets
           || typeof sourceSecrets !== 'object'
           || Array.isArray(sourceSecrets)
@@ -3591,7 +3598,7 @@ if (businessDayControlPath && existsSync(businessDayControlPath)) {
     )
     for (const [hotelId, control] of Object.entries(persistedControls)) {
       if (
-        !hotels.some((hotel) => hotel.hotelId === hotelId)
+        !registeredHotelFor(hotelId)
         || !control
         || typeof control !== 'object'
         || !/^\d{4}-\d{2}-\d{2}$/.test(control.businessDate)
@@ -3684,7 +3691,7 @@ if (hotSellingRoomTypePath && existsSync(hotSellingRoomTypePath)) {
     )
     for (const [hotelId, config] of Object.entries(persistedHotRooms)) {
       if (
-        !hotels.some((hotel) => hotel.hotelId === hotelId)
+        !registeredHotelFor(hotelId)
         || !config
         || typeof config !== 'object'
         || !Array.isArray(config.roomTypeCodes)
@@ -3729,7 +3736,7 @@ if (roomTypeMappingPath && existsSync(roomTypeMappingPath)) {
       persistedMappings,
     )) {
       if (
-        !hotels.some((hotel) => hotel.hotelId === hotelId)
+        !registeredHotelFor(hotelId)
         || !mappingConfig
         || typeof mappingConfig !== 'object'
       ) continue
@@ -4401,7 +4408,7 @@ const normalizeStoredWeComRepairBotConfig = (
   }
   const hotelAllowedUserIdSha256s = Object.fromEntries(
     Object.entries(persistedHotelFingerprints)
-      .filter(([hotelId]) => hotels.some((hotel) => hotel.hotelId === hotelId))
+      .filter(([hotelId]) => registeredHotelFor(hotelId))
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([hotelId, values]) => {
         const fingerprints = [...new Set(
@@ -5183,7 +5190,7 @@ if (weComConfigPath && existsSync(weComConfigPath)) {
     const persisted = JSON.parse(readFileSync(weComConfigPath, 'utf8'))
     for (const [hotelId, config] of Object.entries(persisted)) {
       if (
-        !hotels.some((hotel) => hotel.hotelId === hotelId)
+        !registeredHotelFor(hotelId)
         || !config
         || typeof config !== 'object'
       ) {
@@ -5200,7 +5207,7 @@ if (weComSecretPath && existsSync(weComSecretPath)) {
   try {
     const persisted = JSON.parse(readFileSync(weComSecretPath, 'utf8'))
     for (const [hotelId, record] of Object.entries(persisted)) {
-      if (!hotels.some((hotel) => hotel.hotelId === hotelId)) continue
+      if (!registeredHotelFor(hotelId)) continue
       const webhook = decryptCookie(
         record,
         cookieSecretKey,
@@ -5691,7 +5698,9 @@ const selectedHotel = (hotelId) => {
   if (pmsSystemChangeBlockedHotelIds.has(hotelId)) {
     throw new Error('PMS_SYSTEM_CHANGE_RECOVERY_REQUIRED')
   }
-  return hotels.find((hotel) => hotel.hotelId === hotelId) ?? hotels[0]
+  const hotel = hotelId == null ? hotels[0] : hotels.find(candidate => candidate.hotelId === hotelId)
+  if (!hotel) throw new Error('REVIEW_HOTEL_NOT_FOUND')
+  return hotel
 }
 
 const assertCurrentPmsSnapshot = (hotelId, snapshot) => {
@@ -7578,6 +7587,7 @@ const deliverWeComSnapshot = async ({
     await durableDeliveryClaim.markLedgerPersisted(delivery.deliveryId)
     if (typeof beforeNetwork === 'function') await beforeNetwork(delivery)
     for (let index = 0; index < payloads.length; index += 1) {
+      selectedHotel(hotelId)
       let result
       try {
         result = await sendWeComGroupRobotMessage({
@@ -7644,7 +7654,7 @@ const deliverWeComSnapshot = async ({
     )
     return delivery
   })()
-  weComDeliveryLocks.set(messageKey, operation)
+  weComDeliveryLocks.set(messageKey, Object.assign(operation, { hotelId }))
   try {
     return await operation
   } finally {
@@ -7660,6 +7670,7 @@ const deliverWeComAuditNotice = async ({
   content,
   bodyPreview,
 }) => {
+  selectedHotel(hotelId)
   assertWeComDeliveryLedgerReady()
   const existing = weComDeliveriesByKey.get(messageKey)
   if (existing) return existing
@@ -7722,6 +7733,7 @@ const deliverWeComAuditNotice = async ({
     await durableDeliveryClaim.markLedgerPersisted(delivery.deliveryId)
     let result
     try {
+      selectedHotel(hotelId)
       result = await sendWeComGroupRobotMessage({
         rawWebhook: webhook,
         payload: {
@@ -7782,7 +7794,7 @@ const deliverWeComAuditNotice = async ({
     )
     return delivery
   })()
-  weComDeliveryLocks.set(messageKey, operation)
+  weComDeliveryLocks.set(messageKey, Object.assign(operation, { hotelId }))
   try {
     return await operation
   } finally {
@@ -7804,6 +7816,7 @@ const deliverWeComRepairBotDirectMessage = async ({
   businessDate = null,
   cutoffAt = null,
 }) => {
+  selectedHotel(hotelId)
   assertWeComDeliveryLedgerReady()
   const existing = weComDeliveriesByKey.get(messageKey)
   if (existing) return existing
@@ -7947,6 +7960,7 @@ const deliverWeComRepairBotDirectMessage = async ({
       credentials: weComRepairBotCredentials,
       allowedUserIds,
       deliver: (userId, partIndex) => {
+        selectedHotel(hotelId)
         if (captcha) {
           return weComRepairBotRuntime.sendCaptcha({
             userId,
@@ -8032,7 +8046,7 @@ const deliverWeComRepairBotDirectMessage = async ({
     )
     return delivery
   })()
-  weComDeliveryLocks.set(messageKey, operation)
+  weComDeliveryLocks.set(messageKey, Object.assign(operation, { hotelId }))
   try {
     return await operation
   } finally {
@@ -13876,12 +13890,46 @@ const pmsSystemChangeBusy = (hotelId) => {
     futureDemandRiskDeliveryQueues,
   ]
   return (pmsHotelWriteRequestsByHotel.get(hotelId) ?? 0) > 0
+    || [...weComDeliveryLocks.values()].some(operation => operation.hotelId === hotelId)
+    || [...weComDeliveryLocks.keys()].some(key => String(key).startsWith(`ota-hourly-forecast:${hotelId}:`))
     || scopedLocks.some((locks) => [...locks.keys()].some((key) =>
     key === hotelId || String(key).startsWith(`${hotelId}:`)))
     // These operations use client operation keys rather than hotel keys.
     || weComManualReplayLocks.size > 0 || weComHotSellingRetryLocks.size > 0
     || bieyanghongTargetedRecoveryLocks.size > 0
     || scheduledHotSellingDeliveryWorkflowRunning
+}
+
+const deleteHotelFromConsole = ({ hotelId, tenantId, body, principal }) => {
+  const index = hotels.findIndex(hotel => hotel.hotelId === hotelId && hotel.tenantId === tenantId)
+  if (index < 0) throw new Error('REVIEW_HOTEL_NOT_FOUND')
+  const hotel = hotels[index]
+  if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirmDelete !== true
+    || body.confirmHotelCode !== hotel.hotelCode || body.reasonCode !== 'DELETE_HOTEL_FROM_CONSOLE'
+    || !Number.isSafeInteger(body.expectedRowVersion) || body.expectedRowVersion < 1) {
+    throw new Error('HOTEL_DELETE_CONFIRMATION_INVALID')
+  }
+  if (hotel.rowVersion !== body.expectedRowVersion) throw new Error('HOTEL_DELETE_VERSION_CONFLICT')
+  const goldenLogin = isGoldenSwanHotel(hotel) ? goldenSwanLoginManager.status({ hotel })?.state : null
+  if (pmsSystemChangeBlockedHotelIds.has(hotelId) || pmsSystemChangeBusy(hotelId) || goldenSwanMobileNoticeLocks.has(hotelId)
+    || ['PREPARING', 'VERIFYING'].includes(goldenLogin)) throw new Error('HOTEL_DELETE_BUSY')
+  if (!simulationHotelPath) throw new Error('HOTEL_DELETE_PERSIST_FAILED')
+  const deletedAt = new Date().toISOString()
+  const tombstone = { ...hotel, lifecycleStatus: 'DELETED', collectionEnabled: false, messageEnabled: false,
+    deletedAt, deletedByAccountId: principal.id, deleteReasonCode: body.reasonCode, rowVersion: hotel.rowVersion + 1 }
+  try { persistSimulationHotels(registeredHotels().map(record => record.hotelId === hotelId ? tombstone : record)) }
+  catch { throw new Error('HOTEL_DELETE_PERSIST_FAILED') }
+  deletedHotelsById.set(hotelId, tombstone)
+  hotels.splice(index, 1)
+  goldenSwanMobileRepair.revokeHotel(hotelId)
+  if (isGoldenSwanHotel(hotel)) goldenSwanLoginManager.revokeHotel(hotel)
+  goldenSwanReauthSignatures.delete(hotelId)
+  goldenSwanSavedChallenges.delete(hotelId)
+  goldenSwanMobileNoticeTimes.delete(hotelId)
+  luopanRepairChallengeStore.revokeHotel(hotelId)
+  bieyanghongRepairChallengeStore.revokeHotel(hotelId)
+  trustedDeviceIntakeStores.delete(hotelId)
+  return { hotelId, deletedAt, resultingRowVersion: tombstone.rowVersion }
 }
 
 const applyPmsSystemChangeState = (transaction) => {
@@ -14241,6 +14289,25 @@ const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${host}:${port}`)
     const path = url.pathname
 
+    if (path === '/internal/ota-cloud/hotel-active') {
+      const peer = request.socket.remoteAddress
+      if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(peer)
+        || Object.keys(request.headers).some(name => name === 'forwarded' || name.startsWith('x-forwarded-')
+          || ['x-real-ip', 'origin', 'referer'].includes(name))) {
+        response.writeHead(404, { 'Cache-Control': 'no-store' }); response.end(); return
+      }
+      if (request.method !== 'POST' || url.search || request.headers['content-type'] !== 'application/json') {
+        response.writeHead(400, { 'Cache-Control': 'no-store' }); response.end(); return
+      }
+      const body = await readBody(request)
+      const valid = body && typeof body === 'object' && !Array.isArray(body)
+        && Object.keys(body).sort().join(',') === 'hotelId,tenantId'
+        && typeof body.tenantId === 'string' && typeof body.hotelId === 'string'
+        && SIMULATION_HOTEL_ID.test(body.tenantId) && SIMULATION_HOTEL_ID.test(body.hotelId)
+      const active = valid && hotels.some(hotel => hotel.hotelId === body.hotelId && hotel.tenantId === body.tenantId)
+      response.writeHead(!valid ? 400 : active ? 204 : 404, { 'Cache-Control': 'no-store' }); response.end(); return
+    }
+
     // Public only for WeCom's signed, encrypted contact-change protocol; not a login bypass.
     if (path === '/api/v1/wecom-repair-directory/callback'
       && ['GET', 'POST'].includes(request.method)) {
@@ -14500,6 +14567,7 @@ const server = createServer(async (request, response) => {
       if (inFlightLegacyCollection) {
         await inFlightLegacyCollection.catch(() => {})
       }
+      if (selectedHotel(hotel.hotelId) !== hotel) throw new Error('TRUSTED_DEVICE_SCOPE_NOT_APPROVED')
       const configMaterial = trustedDeviceConfigMaterial(hotel)
       intakeStore.consumeScopeReceipt({
         deviceId: device.deviceId,
@@ -15252,10 +15320,10 @@ const server = createServer(async (request, response) => {
       && path === '/api/v1/ota/pms-vendors'
     ) {
       if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
-      const catalogTenantId = url.searchParams.get('tenantId') ?? hotels[0]?.tenantId
+      const catalogTenantId = url.searchParams.get('tenantId') ?? registeredHotels()[0]?.tenantId
       if ([...url.searchParams.keys()].some(key => key !== 'tenantId')
         || url.searchParams.getAll('tenantId').length > 1
-        || !hotels.some(hotel => hotel.tenantId === catalogTenantId)) {
+        || !registeredHotels().some(hotel => hotel.tenantId === catalogTenantId)) {
         json(response, 400, { code: 'PMS_VENDOR_CATALOG_TENANT_INVALID' }); return
       }
       json(response, 200, { data: { tenantId: catalogTenantId,
@@ -15290,7 +15358,7 @@ const server = createServer(async (request, response) => {
       const body = await readBody(request)
       if (body.pmsSystemCode === 'OTHER' && body.pmsAuthMode === 'PASSWORD' && !body.pmsPortalUrl) {
         const tenant = body.tenantCode
-          ? hotels.find(hotel => hotel.tenantCode === body.tenantCode) : hotels[0]
+          ? registeredHotels().find(hotel => hotel.tenantCode === body.tenantCode) : registeredHotels()[0]
         const template = pmsVendorTemplateFor({ tenantId: tenant?.tenantId,
           pmsSystemCode: body.pmsSystemCode, pmsSystemName: body.pmsSystemName })
         if (template?.portalUrl) body.pmsPortalUrl = template.portalUrl
@@ -15300,9 +15368,9 @@ const server = createServer(async (request, response) => {
       const hotelCode = input.hotelCode ?? nextSimulationHotelCode()
       const requestedTenant = input.tenantCode === null
         ? null
-        : hotels.find((hotel) => hotel.tenantCode === input.tenantCode)
+        : registeredHotels().find((hotel) => hotel.tenantCode === input.tenantCode)
       const tenant = input.tenantCode === null
-        ? hotels[0] ?? null
+        ? registeredHotels()[0] ?? null
         : requestedTenant ?? null
       if (
         input.tenantCode !== null
@@ -15335,6 +15403,9 @@ const server = createServer(async (request, response) => {
           },
         })
         return
+      }
+      if ([...deletedHotelsById.values()].some(hotel => hotel.hotelCode === hotelCode)) {
+        throw new Error('SIMULATION_HOTEL_CODE_CONFLICT')
       }
       if (hotels.length >= 100) {
         throw new Error('SIMULATION_HOTEL_LIMIT_REACHED')
@@ -15450,6 +15521,15 @@ const server = createServer(async (request, response) => {
       }
       request.pmsSystemWriteScope = {
         hotelId, changedAt: selected.pmsChangedAt ?? null,
+      }
+
+      if (suffix === '/lifecycle/delete' && request.method === 'POST') {
+        if (!isPlatformAdmin(requestPrincipal)) { rejectForbidden(response); return }
+        const result = deleteHotelFromConsole({ hotelId, tenantId: requestTenantId, body: await readBody(request), principal: requestPrincipal })
+        try { auditSecurityEvent({ action: 'HOTEL_DELETED', outcome: 'SUCCEEDED',
+          request, principal: requestPrincipal, hotelId, reasonCode: 'DELETE_HOTEL_FROM_CONSOLE' }) }
+        catch { process.stderr.write('REVIEW_HOTEL_DELETE_AUDIT_APPEND_FAILED\n') }
+        json(response, 200, { data: result }); return
       }
 
       if (suffix === '/pms-system' && ['GET', 'POST'].includes(request.method)) {
@@ -17055,6 +17135,8 @@ const server = createServer(async (request, response) => {
                 : typeof error?.message === 'string'
                   && (
                     error.message.startsWith('SIMULATION_')
+                    || error.message.startsWith('HOTEL_DELETE_')
+                    || error.message === 'REVIEW_HOTEL_NOT_FOUND'
                     || error.message === 'PMS_ADAPTER_NOT_READY'
                     || error.message.startsWith('PMS_SYSTEM_')
                     || error.message === 'PMS_FUTURE_DATA_NOT_READY'
@@ -17080,8 +17162,10 @@ const server = createServer(async (request, response) => {
            : 'REVIEW_API_FAILED_CLOSED'
     json(
       response,
-      [
+      code === 'REVIEW_HOTEL_NOT_FOUND' ? 404 : [
         'OCCUPANCY_TARGET_VERSION_CONFLICT',
+        'HOTEL_DELETE_VERSION_CONFLICT',
+        'HOTEL_DELETE_BUSY',
         'PMS_SYSTEM_VERSION_CONFLICT',
         'PMS_SYSTEM_CHANGE_BUSY',
         'PMS_SYSTEM_SNAPSHOT_OBSOLETE',
@@ -17103,6 +17187,7 @@ const server = createServer(async (request, response) => {
         : ['WECOM_DELIVERY_LEDGER_UNAVAILABLE', 'PMS_SYSTEM_CHANGE_RECOVERY_REQUIRED'].includes(code)
           ? 503
         : [
+          'HOTEL_DELETE_PERSIST_FAILED',
           'OCCUPANCY_TARGET_PERSIST_FAILED',
           'OCCUPANCY_TARGET_STORE_UNAVAILABLE',
           'HOT_SELLING_ROOM_TYPES_PERSIST_FAILED',

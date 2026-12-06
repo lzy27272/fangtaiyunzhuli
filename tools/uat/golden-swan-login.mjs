@@ -440,8 +440,18 @@ export function createGoldenSwanLoginManager({
     return session
   }
 
+  function revokeHotel(hotel) {
+    const key = scopeKey(hotel)
+    const challenge = challenges.get(key)
+    if (!challenge) return
+    challenges.delete(key)
+    clearTimeout(challenge.expiryTimer)
+    challenge.session = null
+    void closeBrowser(challenge)
+  }
+
   return { prepare, status: ({ hotel, challengeId, configSignature }) => {
     const challenge = find(hotel, challengeId, configSignature)
     return challenge ? publicChallenge(challenge) : null
-  }, submit, takeSession }
+  }, submit, takeSession, revokeHotel }
 }

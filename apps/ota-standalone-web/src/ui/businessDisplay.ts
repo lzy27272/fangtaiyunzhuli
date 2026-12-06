@@ -1,4 +1,7 @@
 const BUSINESS_CODE_LABELS: Record<string, string> = {
+  HOTEL_DELETE_BUSY: '门店有采集、发送或配置任务正在执行，请完成后重试。',
+  HOTEL_DELETE_VERSION_CONFLICT: '门店资料已变化，请刷新门店状态并重新确认。',
+  HOTEL_DELETE_CONFIRMATION_INVALID: '删除确认信息不符，请核对门店编号并重新确认。',
   ACTIVE: '正常使用',
   AVAILABLE: '数据可用',
   UNAVAILABLE: '数据不可用',

@@ -100,20 +100,23 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
   const [mobileMenu, setMobileMenu] = useState(false)
   const repairLinkHandled = useRef(false)
   const forecastLinkHandled = useRef(false)
+  const directorySequence = useRef(0)
 
   const platformAdmin = session.account.roles.includes('PLATFORM_ADMIN')
   const canConfigure = platformAdmin
   const canRevenueConfigure = platformAdmin || session.account.roles.includes('OTA_OPERATION_MANAGER')
 
   const refreshHotels = useCallback(async () => {
+    const sequence = ++directorySequence.current
     setLoadingDirectory(true); setDirectoryError('')
     try {
       const rows = await loadAuthorizedHotels()
+      if (sequence !== directorySequence.current) return
       const allowed = session.account.hotelIds === null ? rows : rows.filter((hotel) => session.account.hotelIds?.includes(hotel.hotelId))
       setHotels(allowed)
       setSelectedHotel((current) => current ? allowed.find((hotel) => hotel.hotelId === current.hotelId) ?? null : null)
-    } catch (cause) { setDirectoryError(cause instanceof Error ? cause.message : '门店目录读取失败') }
-    finally { setLoadingDirectory(false) }
+    } catch (cause) { if (sequence === directorySequence.current) setDirectoryError(cause instanceof Error ? cause.message : '门店目录读取失败') }
+    finally { if (sequence === directorySequence.current) setLoadingDirectory(false) }
   }, [session.account.hotelIds])
   useEffect(() => { void refreshHotels() }, [refreshHotels])
   useEffect(() => {
@@ -207,7 +210,13 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     <main className="console-main">
       {loadingDirectory && page !== 'security' ? <LoadingState label="正在载入授权门店…" /> : null}
       {page === 'stores' ? <StoreOverviewPage hotels={hotels} loadingDirectory={loadingDirectory} directoryError={directoryError} canCreate={platformAdmin} onCreate={() => navigate('new-store')} onOpen={openHotel} onOpenException={() => navigate('exceptions')} onRefreshDirectory={() => void refreshHotels()} /> : null}
-      {page === 'store-detail' && selectedHotel ? <StoreDetailPage key={`${selectedHotel.hotelId}-${storeNavigationSequence}`} hotel={selectedHotel} initialTab={selectedTab} initialCollectionSection={selectedCollectionSection} initialOtaAttentionPlatformCode={selectedOtaAttentionPlatformCode} initialOtaAttentionSourceId={selectedOtaAttentionSourceId} canConfigure={canConfigure} canRevenueConfigure={canRevenueConfigure} onBack={() => navigate('stores')} onOpenExceptions={() => navigate('exceptions')} onOpenPeoplePermissions={() => openPeople('wecom')} onHotelChanged={(updated) => {
+      {page === 'store-detail' && selectedHotel ? <StoreDetailPage key={`${selectedHotel.hotelId}-${storeNavigationSequence}`} hotel={selectedHotel} initialTab={selectedTab} initialCollectionSection={selectedCollectionSection} initialOtaAttentionPlatformCode={selectedOtaAttentionPlatformCode} initialOtaAttentionSourceId={selectedOtaAttentionSourceId} canConfigure={canConfigure} canRevenueConfigure={canRevenueConfigure} canDelete={platformAdmin} onHotelDeleted={(removed) => {
+        directorySequence.current += 1
+        setHotels((current) => current.filter((hotel) => hotel.hotelId !== removed.hotelId || hotel.tenantId !== removed.tenantId))
+        setSelectedHotel(null)
+        navigate('stores')
+        void refreshHotels()
+      }} onBack={() => navigate('stores')} onOpenExceptions={() => navigate('exceptions')} onOpenPeoplePermissions={() => openPeople('wecom')} onHotelChanged={(updated) => {
         setHotels((current) => current.map((hotel) => hotel.hotelId === updated.hotelId ? updated : hotel))
         setSelectedHotel((current) => current?.hotelId === updated.hotelId ? updated : current)
       }} /> : null}

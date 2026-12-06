@@ -2133,6 +2133,17 @@ export function loadPmsSystem(context: HotelContext): Promise<SimulationHotelVie
   return authenticatedRequest(scopedPath(context, '/pms-system'))
 }
 
+export function deleteHotel(context: HotelContext, input: {
+  expectedRowVersion: number
+  confirmHotelCode: string
+}): Promise<{ hotelId: string; deletedAt: string; resultingRowVersion: number }> {
+  return postCommand(scopedPath(context, '/lifecycle/delete'), {
+    ...input,
+    confirmDelete: true,
+    reasonCode: 'DELETE_HOTEL_FROM_CONSOLE',
+  })
+}
+
 export function changePmsSystem(context: HotelContext, input: {
   pmsSystemCode: PmsSystemCode
   pmsSystemName?: string

@@ -122,6 +122,7 @@ function createBrowserBoundaryFixture() {
       challenge.session = null
       return session
     },
+    revokeHotel(hotel) { pending.delete(hotel.hotelId) },
   }
 }
 

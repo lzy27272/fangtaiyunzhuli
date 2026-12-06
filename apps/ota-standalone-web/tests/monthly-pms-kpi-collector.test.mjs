@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { summarizeMonthlyRows } from '../../../tools/uat/monthly-pms-kpi-collector.mjs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { collectMonthlyPmsKpi, summarizeMonthlyRows } from '../../../tools/uat/monthly-pms-kpi-collector.mjs'
+
+test('monthly PMS collection rejects a deleted hotel before reading source credentials', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'monthly-pms-retired-'))
+  try {
+    const hotelDirectoryPath = join(directory, 'simulation-hotels.json')
+    writeFileSync(hotelDirectoryPath, JSON.stringify([
+      { hotelId: 'archived-hotel', lifecycleStatus: 'DELETED' },
+      { hotelId: 'active-hotel', lifecycleStatus: 'PILOT' },
+    ]))
+    const outputPath = join(directory, 'monthly-pms-output.json')
+    await assert.rejects(collectMonthlyPmsKpi({
+      hotelId: 'archived-hotel', hotelDirectoryPath, outputPath,
+      periodStart: '2026-02-01', periodEnd: '2026-02-28',
+      reportSourcesPath: join(directory, 'missing-sources.json'),
+      cookieSecretsPath: join(directory, 'missing-credentials.json'),
+    }), { message: 'HOTEL_RETIRED' })
+    assert.equal(existsSync(outputPath), false)
+  } finally { rmSync(directory, { recursive: true, force: true }) }
+})
 
 const row = (date, sold, available, reported = sold / (sold + available)) => ({
   estimatedDate: date,

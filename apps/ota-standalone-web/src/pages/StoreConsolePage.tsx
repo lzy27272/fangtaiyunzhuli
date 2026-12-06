@@ -74,6 +74,7 @@ import {
 import { OtaSourceConfigPanel } from './OtaSourceConfigPanel'
 import { StoreRepairPanel } from './StoreRepairPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
+import { StoreDeletionButton } from './StoreDeletionButton'
 const OccupancyReviewPanel = lazy(() => import('./OccupancyReviewPanel').then((module) => ({ default: module.OccupancyReviewPanel })))
 const HourlyForecastPanel = lazy(() => import('./HourlyForecastPanel').then((module) => ({ default: module.HourlyForecastPanel })))
 
@@ -468,10 +469,12 @@ export function StoreDetailPage({
   initialOtaAttentionPlatformCode = null,
   canConfigure,
   canRevenueConfigure,
+  canDelete = false,
   onBack,
   onOpenExceptions,
   onOpenPeoplePermissions,
   onHotelChanged,
+  onHotelDeleted,
 }: {
   hotel: SimulationHotelView
   initialTab?: StoreTab
@@ -480,10 +483,12 @@ export function StoreDetailPage({
   initialOtaAttentionPlatformCode?: OtaPlatformCode | null
   canConfigure: boolean
   canRevenueConfigure: boolean
+  canDelete?: boolean
   onBack: () => void
   onOpenExceptions: () => void
   onOpenPeoplePermissions: () => void
   onHotelChanged: (hotel: SimulationHotelView) => void
+  onHotelDeleted?: (hotel: SimulationHotelView) => void
 }) {
   const context = useMemo<HotelContext>(() => ({ tenantId: hotel.tenantId, hotelId: hotel.hotelId }), [hotel])
   const hourlyForecastPilot = isHourlyForecastPilot(context)
@@ -832,7 +837,7 @@ export function StoreDetailPage({
         <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
           if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
           void refresh()
-        }}><Icon name="refresh" />刷新状态</button><button className="quiet-button" type="button" onClick={() => canConfigure ? setTab('collection') : openRepair()}><Icon name={canConfigure ? 'settings' : 'shield'} />{canConfigure ? '门店设置' : repairTabLabel}</button></div>
+        }}><Icon name="refresh" />刷新状态</button><button className="quiet-button" type="button" onClick={() => canConfigure ? setTab('collection') : openRepair()}><Icon name={canConfigure ? 'settings' : 'shield'} />{canConfigure ? '门店设置' : repairTabLabel}</button>{canDelete && onHotelDeleted ? <StoreDeletionButton key={contextKey} hotel={hotel} canDelete={canDelete} onDeleted={onHotelDeleted} /> : null}</div>
       </div>
 
       <div className="store-health-bar">
