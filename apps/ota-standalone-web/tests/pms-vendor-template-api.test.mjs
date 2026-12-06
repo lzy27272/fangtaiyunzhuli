@@ -181,7 +181,7 @@ test('the admin catalog lists verified manufacturers and creates a named OTHER s
     assert.equal(response.status, 200)
     const data = (await response.json()).data
     assert.equal(data.tenantId, tenantId)
-    assert.deepEqual(data.vendors.map(item => item.vendorKey), [vendor, 'LUOPAN_CLOUD', 'YILIAN_CLOUD', 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER'])
+    assert.deepEqual(data.vendors.map(item => item.vendorKey), ['OTHER:住哲云pms', vendor, 'LUOPAN_CLOUD', 'YILIAN_CLOUD', 'OTHER:住哲', 'OTHER:金天鹅', 'OTHER'])
     const option = data.vendors.find(item => item.vendorKey === 'OTHER:金天鹅')
     assert.equal(option.verificationStatus, 'VERIFIED')
     assert.equal(option.pmsSystemCode, 'OTHER')
