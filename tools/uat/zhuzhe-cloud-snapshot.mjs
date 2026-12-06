@@ -19,6 +19,22 @@ export const defaultZhuzheCloudSources = () => ZHUZHE_CLOUD_DEFINITIONS.map(def 
 const observed = now => new Date(now.getTime() + 8 * 3600000).toISOString().slice(0, 19) + '+08:00'
 const fail = code => { throw new Error('ZHUZHE_CLOUD_' + code) }
 
+const financialDelta = (current, comparable) => {
+  const fields = ['roomFee', 'adr', 'revPar', 'roomNights']
+  const candidate = comparable.filter(previous => previous.businessDate === current.businessDate)
+    .map(previous => ({ previous, elapsed: Date.parse(current.observedAt) - Date.parse(previous.observedAt) }))
+    .filter(({ previous, elapsed }) => elapsed >= 45 * 60000 && elapsed <= 135 * 60000
+      && fields.some(key => Number.isFinite(current.overview?.[key]) && Number.isFinite(previous.overview?.[key])))
+    .sort((left, right) => left.elapsed - right.elapsed)[0]
+  if (!candidate) return null
+  const { previous, elapsed } = candidate
+  const metricDelta = Object.fromEntries(fields.map(key => [key,
+    Number.isFinite(current.overview?.[key]) && Number.isFinite(previous.overview?.[key])
+      ? Number((current.overview[key] - previous.overview[key]).toFixed(2)) : null]))
+  return { basis: 'HOURLY_SNAPSHOT_DIFF', aggregationWindow: elapsed >= 90 * 60000 ? 'TWO_HOUR' : 'HOURLY',
+    intervalStartAt: previous.observedAt, intervalEndAt: current.observedAt, totals: null, byChannel: null, metricDelta }
+}
+
 export async function collectZhuzheCloudSnapshot({ hotel, cookie, expectedNativeHotelId, secretKey,
   sources, previousSnapshots = [], fetchImpl = fetch, now = new Date() }) {
   if (!Array.isArray(sources) || sources.length !== ZHUZHE_CLOUD_DEFINITIONS.length
@@ -65,6 +81,7 @@ export async function collectZhuzheCloudSnapshot({ hotel, cookie, expectedNative
       sourceCode: `ZHUZHE_CLOUD_${kind}_${source.sourceId.slice(0, 8)}`, reportType: source.reportType,
       observedAt: report.observedAt, ingestedAt: report.observedAt, completeness: 'COMPLETE', errorCode: null })),
   }, previousSnapshots: comparable, now })
+  snapshot.hourlyDelta = financialDelta(snapshot, comparable) ?? snapshot.hourlyDelta
   return { snapshot, monitor: monitorFromSnapshot(snapshot, hotel),
     run: { runId: snapshot.collectionRunId, status: 'SUCCEEDED', businessDate: snapshot.businessDate,
       requestedAt: report.observedAt, completedAt: observed(now), outboundDeliveryAttempted: false, sourceCount: enabled.length,

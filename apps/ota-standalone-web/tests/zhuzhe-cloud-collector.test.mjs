@@ -20,11 +20,15 @@ test('audit success is counted as a timestamped action and financial forecast ch
   const next = await collectZhuzheCloudSnapshot({ ...options, sources, now: new Date('2026-12-06T07:00:00Z'),
     previousSnapshots: [first.snapshot], fetchImpl: fixture().fetchImpl })
   assert.equal(next.snapshot.nativeOrders.interval.totals.additionalVisible, 0)
+  assert.equal(next.snapshot.hourlyDelta.basis, 'HOURLY_SNAPSHOT_DIFF')
+  assert.equal(next.snapshot.hourlyDelta.metricDelta.roomNights, 0)
+  assert.equal(next.snapshot.hourlyDelta.totals, null)
   assert.ok(next.snapshot.futureBookingChanges.daily.every(row => row.inferredHourlyAdr === null))
   assert.equal(next.snapshot.nativeOrders.interval.totals.transitionedToCanceled, 0)
   const stale = await collectZhuzheCloudSnapshot({ ...options, sources, now: new Date('2026-12-06T07:00:00Z'),
     previousSnapshots: [{ ...first.snapshot, nativeScopeFingerprint: 'other-store' }], fetchImpl: fixture().fetchImpl })
   assert.equal(stale.snapshot.nativeOrders.interval, null)
+  assert.equal(stale.snapshot.hourlyDelta.metricDelta, null)
 })
 
 const now = new Date('2026-12-06T06:00:00Z')

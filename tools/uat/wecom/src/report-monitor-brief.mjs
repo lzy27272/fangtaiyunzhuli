@@ -442,7 +442,7 @@ export const createReportMonitorWeComPayloads = (
     ? `净售卖${netSellPoints === null ? '?' : `${netSellPoints >= 0 ? '+' : ''}${netSellPoints.toFixed(1)}`}点`
       + `｜新增${numberText(hourlyTotals.newRoomNights)}`
       + `｜取消${numberText(hourlyTotals.canceledRoomNights)}`
-    : '同PMS基线待建立'
+    : snapshot?.vendorKey === 'OTHER:住哲云pms' ? '订单变化见采集间隔汇报' : '同PMS基线待建立'
   const inventoryText =
     monitor.inventory?.length > 0
       ? soldOutCount === monitor.inventory.length
