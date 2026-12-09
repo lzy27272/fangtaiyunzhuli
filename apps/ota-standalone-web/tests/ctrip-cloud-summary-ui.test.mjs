@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { runInNewContext } from 'node:vm'
+import test from 'node:test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import ts from 'typescript'
+
+const require = createRequire(import.meta.url)
+const source = readFileSync(new URL('../src/pages/OtaCloudBrowserPanel.tsx', import.meta.url), 'utf8')
+  .replace('function AutomaticAttempt(', 'export function AutomaticAttempt(')
+const exports = {}
+runInNewContext(ts.transpileModule(source, {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+}).outputText, { exports, Date, Intl, require: id => id === '../api/business' ? {} : require(id) })
+const render = view => renderToStaticMarkup(createElement(exports.CtripCloudDataSummary, { view }))
+const renderAttempt = view => renderToStaticMarkup(createElement(exports.AutomaticAttempt, { view }))
+const days = Array.from({ length: 30 }, (_, i) => ({
+  date: new Date(Date.parse('2026-11-09T00:00:00Z') + i * 86400000).toISOString().slice(0, 10),
+  pageViews: 100, visitors: 20, orders: 2, conversionPercent: 5,
+}))
+const fixture = () => ({ platformCode: 'CTRIP', automationEnabled: true,
+  latest: { status: 'COMPLETE', completedAt: '2026-12-08T16:15:00.000Z', datasets: {
+    traffic: { status: 'COMPLETE', data: { startDate: '2026-11-09', endDate: '2026-12-08',
+      live: { scope: 'TODAY_LIVE', visitors: 62, competitorVisitors: 80, rank: 3, previousVisitors: 51 },
+      own: structuredClone(days), competitorAverage: days.map(day => ({ ...day, pageViews: 80, visitors: 10, orders: 1, conversionPercent: 6 })) } },
+    inventory: { status: 'COMPLETE', data: { startDate: '2026-12-09', endDate: '2026-12-22', rooms: [{ days: [{ available: null }] }] } },
+    reviews: { status: 'COMPLETE', data: { total: 1355, rating: 4.84, location: 4.9, facilities: 4.8, service: 4.85, room: 4.82, unreplied: 0 } },
+    ordersByBooking: { status: 'COMPLETE', data: { startDate: '2026-11-09', endDate: '2026-12-08', effectiveOrders: 1137, roomNights: 1533, pendingModificationOrders: 1 } },
+    ordersByArrival: { status: 'PARTIAL', data: { startDate: '2026-11-09', endDate: '2026-12-08', effectiveOrders: 1087, roomNights: 1452 } },
+  } },
+})
+const period = (html, label) => html.match(new RegExp(`<section><h6>${label}[^]*?</section>`))?.[0] ?? ''
+
+test('Ctrip uses actual platform fields and Shanghai collection date without inventing exposure or payment metrics', () => {
+  const html = render(fixture())
+  assert.match(html, /携程平台口径，与美团曝光\/支付口径不同/u)
+  assert.match(html, /平台实时访客 · 采集日 2026-12-09/u)
+  assert.match(html, /<dt>浏览访客人数<\/dt><dd>62人/u)
+  assert.match(html, /<dt>竞争圈平均访客人数<\/dt><dd>80人/u)
+  assert.match(html, /<dt>平台访客排名<\/dt><dd>3<\/dd>/u)
+  assert.match(html, /平台前值（日期待核）/u)
+  assert.doesNotMatch(html, /<dt>曝光|支付订单数|同行排名 3\/|昨日访客 51/u)
+})
+
+test('historical totals and daily averages cover the same exact dates; cross-day rates are not averaged', () => {
+  const html = render(fixture())
+  const week = period(html, '采集日前7天'), month = period(html, '采集日前30天'), yesterday = period(html, '采集日前一天')
+  assert.match(week, /2026-12-02 至 2026-12-08/u)
+  assert.match(week, /<dt>浏览次数<\/dt><dd>700次/u)
+  assert.match(week, /本店日均 100次 · 竞争圈日均 80次/u)
+  assert.match(month, /<dt>浏览次数<\/dt><dd>3,000次/u)
+  assert.match(week, /<dt>平台转化率<\/dt><dd>—<\/dd>/u)
+  assert.match(week, /未核验跨日口径，不平均每日转化率/u)
+  assert.match(yesterday, /<dt>平台转化率<\/dt><dd>5%<\/dd>/u)
+  assert.match(yesterday, /竞争圈 6%/u)
+})
+
+test('missing values, missing dates and duplicate dates do not turn into period zeros or shorter-window totals', () => {
+  for (const change of [
+    data => { data.own.at(-1).visitors = null },
+    data => { data.own.pop() },
+    data => { data.own[data.own.length - 2].date = data.own.at(-1).date },
+  ]) {
+    const view = fixture()
+    change(view.latest.datasets.traffic.data)
+    const week = period(render(view), '采集日前7天')
+    assert.match(week, /<dt>浏览访客人数<\/dt><dd>—人/u)
+    assert.match(week, /本店日均 —人 · 竞争圈日均 10人/u)
+    assert.doesNotMatch(week, /<dt>浏览访客人数<\/dt><dd>0人/u)
+  }
+})
+
+test('verified zero stays zero while inventory nulls and unavailable dataset fields stay unknown', () => {
+  const view = fixture()
+  view.latest.datasets.traffic.data.own.at(-1).orders = 0
+  view.latest.datasets.traffic.data.own.at(-1).conversionPercent = 0
+  view.latest.datasets.traffic.data.live.visitors = 0
+  view.latest.datasets.traffic.data.live.rank = 0
+  const html = render(view), yesterday = period(html, '采集日前一天')
+  assert.match(yesterday, /<dt>平台订单数<\/dt><dd>0单/u)
+  assert.match(yesterday, /<dt>平台转化率<\/dt><dd>0%/u)
+  assert.match(html, /<dt>平台访客排名<\/dt><dd>—<\/dd>/u)
+  assert.match(html, /渠道未启用可售数量时不显示为0，也不作为实体房量/u)
+  assert.match(html, /待处理修改单 — 笔/u)
+})
+
+test('order scope and review count stay distinct from Ctrip-only channel and actual stayed KPI', () => {
+  const html = render(fixture())
+  assert.match(html, /携程商家后台全部渠道订单/u)
+  assert.match(html, /已确认\/入住订单 1,137 笔，预订间夜 1,533；待处理修改单 1 笔/u)
+  assert.match(html, /不是实际入住KPI分母/u)
+  assert.match(html, /累计点评 1,355 条；累计值不是当月好评数量/u)
+  assert.match(html, /<dt>未回复点评<\/dt><dd>0条/u)
+  assert.doesNotMatch(html, /本月好评 1,355|携程订单 1,137/u)
+})
+
+test('failed traffic is never rendered as complete card values and another platform is not rendered as Ctrip', () => {
+  const view = fixture()
+  view.latest.datasets.traffic.status = 'FAILED'
+  view.latest.datasets.traffic.error = 'CTRIP_DATA_LOGIN_REQUIRED'
+  const html = render(view)
+  assert.match(html, /携程登录已失效/u)
+  assert.doesNotMatch(html, /平台实时访客|62人/u)
+  assert.equal(render({ ...view, platformCode: 'MEITUAN' }), '')
+})
+
+test('automatic attempt describes all five Ctrip sources and partial order coverage', () => {
+  const html = renderAttempt({ ...fixture(), lastAutomaticAttempt: {
+    attemptedAt: '2026-12-09T10:15:00Z', status: 'PARTIAL', sources: {
+      inventory: { status: 'SUCCESS' }, reviews: { status: 'SUCCESS' }, traffic: { status: 'SUCCESS' },
+      ordersByBooking: { status: 'PARTIAL' }, ordersByArrival: { status: 'FAILED', errorCode: 'CTRIP_DATA_DATE_MISMATCH' },
+    },
+  } })
+  assert.match(html, /本轮部分数据已更新/u)
+  assert.match(html, /房态已更新；评价汇总已更新；流量与竞争圈已更新/u)
+  assert.match(html, /预订日期订单部分已读取，完整性待核对/u)
+  assert.match(html, /入住日期订单未更新：携程返回的数据日期/u)
+  assert.doesNotMatch(html, /曝光|支付|试点数据/u)
+})

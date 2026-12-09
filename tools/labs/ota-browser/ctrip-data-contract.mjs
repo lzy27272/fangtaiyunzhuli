@@ -136,11 +136,16 @@ export const normalizeCtripOrderPage = (root, hotelIds, basis, window) => {
     dataAssert(typeof row.sourceType === 'string' && /^[A-Za-z0-9_-]{1,32}$/u.test(row.sourceType))
     dataAssert(typeof row.orderStatusType === 'string' && /^[A-Za-z]{1,32}$/u.test(row.orderStatusType))
     dataAssert(typeof row.formDateOriginal === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/u.test(row.formDateOriginal))
+    // The official 002 response identifies this as an unprocessed modification,
+    // not a cancellation or a confirmed stay. Unknown Pending variants stay unknown.
+    const pendingModification = row.orderStatusType === 'Pending' && row.orderType === 'M'
+      && row.orderTypeDesc === '修改' && row.orderStatus === 1 && row.orderStatusDesc === '待处理'
     return { key: `${row.sourceType}:${dataId(row.orderId)}`, record: `${row.sourceType}:${dataId(row.formId)}`,
       changedAt: row.formDateOriginal, date, status: row.orderStatusType,
       inWindow: date >= window.startDate && date <= window.endDate,
       quantity: count(row.quantity), nights: /^\d+$/u.test(String(row.liveDays)) ? count(Number(row.liveDays)) : fail(),
-      effective: EFFECTIVE.has(row.orderStatusType), known: EFFECTIVE.has(row.orderStatusType) || EXCLUDED.has(row.orderStatusType)
+      pendingModification,
+      effective: EFFECTIVE.has(row.orderStatusType), known: pendingModification || EFFECTIVE.has(row.orderStatusType) || EXCLUDED.has(row.orderStatusType)
         // Observed Changed + orderType S + description 无效 identifies the obsolete
         // original of a rebooking, not a still-effective modified reservation.
         || (row.orderStatusType === 'Changed' && row.orderType === 'S' && row.orderTypeDesc === '无效') }
@@ -156,11 +161,12 @@ export const aggregateCtripOrders = (rows, { total, fetched, pages, complete, ba
   }
   const daily = windowDays(window).map(date => ({ date, effectiveOrders: 0, roomNights: 0 }))
   const byDay = new Map(daily.map(row => [row.date, row]))
-  let effectiveOrders = 0, roomNights = 0, excludedOrders = 0, unknownOrders = 0, outsideWindowOrders = 0
+  let effectiveOrders = 0, roomNights = 0, excludedOrders = 0, unknownOrders = 0, outsideWindowOrders = 0, pendingModificationOrders = 0
   const statusCounts = Object.create(null)
   for (const row of orders.values()) {
     if (row.inWindow === false) { outsideWindowOrders++; continue }
     statusCounts[row.status] = (statusCounts[row.status] || 0) + 1
+    if (row.pendingModification === true) pendingModificationOrders++
     if (!row.known) unknownOrders++
     else if (!row.effective) excludedOrders++
     else { effectiveOrders++; roomNights += row.quantity * row.nights
@@ -169,7 +175,7 @@ export const aggregateCtripOrders = (rows, { total, fetched, pages, complete, ba
   return { basis, startDate: window.startDate, endDate: window.endDate, timezone: window.timezone,
     scope: 'EBOOKING_ALL_ORDERS', totalRecords: total, fetchedRecords: fetched, pages,
     uniqueOrders: orders.size, effectiveOrders, roomNights, excludedOrders, unknownOrders,
-    outsideWindowOrders, statusCounts,
+    outsideWindowOrders, pendingModificationOrders, statusCounts,
     paginationComplete: complete && fetched === total, complete: complete && fetched === total && unknownOrders === 0,
     issue: issue || (unknownOrders ? 'UNRECOGNIZED_ORDER_STATUS' : null), daily }
 }

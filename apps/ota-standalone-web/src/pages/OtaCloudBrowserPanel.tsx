@@ -18,6 +18,12 @@ const ERRORS: Record<string, string> = {
   MEITUAN_DATA_FORECAST_UPDATE_STALE: '平台今日实时数据更新过久，本轮未采用。',
   MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED: '平台今日实时数据的日期或时间未核实，本轮未采用。',
   OTA_CLOUD_INPUT_SEQUENCE: '操作顺序已变化，请关闭控制画面并重新打开。',
+  CTRIP_DATA_LOGIN_REQUIRED: '携程登录已失效，请在云端官方窗口重新登录。',
+  CTRIP_DATA_SCOPE_MISMATCH: '携程页面门店与绑定门店不一致，已停止读取。',
+  CTRIP_DATA_SCHEMA_CHANGED: '携程数据格式或订单状态待核验，未按零值处理。',
+  CTRIP_DATA_DATE_MISMATCH: '携程返回的数据日期与请求日期不一致，未采用。',
+  CTRIP_DATA_PROVIDER_REJECTED: '携程暂未接受读取，请核对官方页面登录状态。',
+  CTRIP_DATA_READ_FAILED: '携程数据未能完整读取，请稍后重试。',
 }
 
 const MEITUAN_SOURCE_LABELS = {
@@ -32,6 +38,9 @@ const sameMinute = (a?: string, b?: string) => {
   const second = b ? Date.parse(b) : NaN
   return Number.isFinite(first) && Number.isFinite(second) && Math.floor(first / 60_000) === Math.floor(second / 60_000)
 }
+
+const CTRIP_SOURCE_LABELS = { inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈',
+  ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as const
 type CloudCard = { id: string; label: string; displayValue: string | null; suffix?: string; scale?: string;
   rank?: { position: number; peers: number } | null;
   comparisons?: { kind: string; label: string; values: string[]; scale?: string }[]; peerSourceUpdatedAt?: string }
@@ -44,23 +53,104 @@ const comparisonText = (item: NonNullable<CloudCard['comparisons']>[number], suf
 function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
   const attempt = view.lastAutomaticAttempt
   if (!view.automationEnabled || !attempt) return null
-  const label = (key: 'TODAY' | 'BOOKING_HOURS' | 'HISTORICAL') => {
+  const label = (key: 'TODAY' | 'BOOKING_HOURS' | 'HISTORICAL' | keyof typeof CTRIP_SOURCE_LABELS) => {
     const source = attempt.sources?.[key]
-    const name = MEITUAN_SOURCE_LABELS[key]
+    const name = { ...MEITUAN_SOURCE_LABELS, ...CTRIP_SOURCE_LABELS }[key]
     if (!source) return null
     if (source.status === 'CAPTURED_UNVERIFIED') return `${name}已读取，平台日期口径待核`
     if (source.status === 'SUCCESS') return `${name}已更新`
     if (source.status === 'NOT_RUN') return `${name}未读取`
+    if (source.status === 'PARTIAL') return `${name}部分已读取，完整性待核对`
     return `${name}未更新：${ERRORS[source.errorCode ?? ''] ?? source.errorCode ?? '请检查官方登录'}`
   }
   const state = attempt.status === 'RUNNING' ? '正在读取'
+    : view.platformCode === 'CTRIP' ? (attempt.status === 'SUCCESS' ? '本轮采集完成' : attempt.status === 'PARTIAL' ? '本轮部分数据已更新' : '本轮未更新')
     : attempt.status === 'SUCCESS' ? '已更新经核验的试点数据，完整经营数据仍待验收'
       : attempt.status === 'PARTIAL' ? '本轮有试点数据读取，完整经营数据仍待验收' : '本轮未更新'
-  return <p role="status">最近自动采集：{new Date(attempt.finishedAt ?? attempt.attemptedAt).toLocaleString('zh-CN')} · {state}
-    {attempt.sources ? `；${[label('TODAY'), label('BOOKING_HOURS'), label('HISTORICAL')].filter(Boolean).join('；')}` : null}</p>
+  return <p role="status">最近自动采集：{new Date(attempt.finishedAt ?? attempt.attemptedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} · {state}
+    {attempt.sources ? `；${(view.platformCode === 'CTRIP'
+      ? (Object.keys(CTRIP_SOURCE_LABELS) as (keyof typeof CTRIP_SOURCE_LABELS)[]).map(label)
+      : [label('TODAY'), label('BOOKING_HOURS'), label('HISTORICAL')]).filter(Boolean).join('；')}` : null}</p>
 }
 type Point = { x: number; y: number }
+type CtripTrafficDay = { date: string; pageViews: number | null; visitors: number | null;
+  orders: number | null; conversionPercent: number | null }
+const ctripNumber = (value: unknown, digits = 0) => typeof value === 'number' && Number.isFinite(value) && value >= 0
+  ? value.toLocaleString('zh-CN', { maximumFractionDigits: digits }) : '—'
+const ctripDay = (value?: string) => value && Number.isFinite(Date.parse(value))
+  ? new Date(Date.parse(value) + 8 * 3600_000).toISOString().slice(0, 10) : null
+
+function CtripTrafficSummary({ data, completedAt }: { data: Record<string, unknown>; completedAt?: string }) {
+  const live = data.live as { scope?: string; visitors?: number; competitorVisitors?: number; rank?: number; previousVisitors?: number } | undefined
+  const endDate = typeof data.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.endDate) ? data.endDate : null
+  const metrics = [{ field: 'pageViews', label: '浏览次数', unit: '次' },
+    { field: 'visitors', label: '浏览访客人数', unit: '人' }, { field: 'orders', label: '平台订单数', unit: '单' }] as const
+  return <>
+    <p>携程平台口径，与美团曝光/支付口径不同。访客排名为携程返回值，不补造同行总数。</p>
+    {live?.scope === 'TODAY_LIVE' ? <section><h6>平台实时访客 · 采集日 {ctripDay(completedAt) ?? '日期待核'}</h6><dl>
+      <div><dt>浏览访客人数</dt><dd>{ctripNumber(live.visitors)}人</dd></div>
+      <div><dt>竞争圈平均访客人数</dt><dd>{ctripNumber(live.competitorVisitors)}人</dd></div>
+      <div><dt>平台访客排名</dt><dd>{typeof live.rank === 'number' && live.rank > 0 ? ctripNumber(live.rank) : '—'}</dd></div>
+      <div><dt>平台前值（日期待核）</dt><dd>{ctripNumber(live.previousVisitors)}人</dd></div>
+    </dl></section> : null}
+    {endDate ? ([1, 7, 30] as const).map(days => {
+      const last = Date.parse(`${endDate}T00:00:00Z`)
+      if (!Number.isFinite(last)) return null
+      const dates = Array.from({ length: days }, (_, i) => new Date(last - (days - 1 - i) * 86400_000).toISOString().slice(0, 10))
+      const select = (series: unknown) => {
+        if (!Array.isArray(series)) return []
+        return series.filter((row): row is CtripTrafficDay => row && typeof row === 'object' && dates.includes(row.date))
+          .sort((a, b) => a.date.localeCompare(b.date))
+      }
+      const own = select(data.own), peers = select(data.competitorAverage)
+      const total = (rows: CtripTrafficDay[], field: typeof metrics[number]['field']) =>
+        rows.length === dates.length && rows.every((row, i) => row.date === dates[i]
+          && typeof row[field] === 'number' && Number.isFinite(row[field]) && row[field]! >= 0)
+          ? rows.reduce((sum, row) => sum + row[field]!, 0) : null
+      const singleRate = (rows: CtripTrafficDay[]) => days === 1 && rows.length === 1 && rows[0].date === endDate
+        ? ctripNumber(rows[0].conversionPercent, 2) : '—'
+      return <section key={days}><h6>{days === 1 ? '采集日前一天' : `采集日前${days}天`} · {dates[0]} 至 {endDate}</h6><dl>
+        {metrics.map(metric => {
+          const ownTotal = total(own, metric.field), peerTotal = total(peers, metric.field)
+          return <div key={metric.field}><dt>{metric.label}</dt><dd>{ctripNumber(ownTotal, 2)}{metric.unit}</dd>
+            <p><small>本店日均 {ctripNumber(ownTotal == null ? null : ownTotal / days, 2)}{metric.unit} · 竞争圈日均 {ctripNumber(peerTotal == null ? null : peerTotal / days, 2)}{metric.unit}</small></p>
+          </div>
+        })}
+        <div><dt>平台转化率</dt><dd>{singleRate(own)}{singleRate(own) === '—' ? '' : '%'}</dd>
+          {days === 1 ? <p><small>竞争圈 {singleRate(peers)}{singleRate(peers) === '—' ? '' : '%'}</small></p> : <p><small>未核验跨日口径，不平均每日转化率。</small></p>}
+        </div>
+      </dl><small>整段日期或数值有缺失时显示 —；浏览访客跨日累计不代表去重人数。</small></section>
+    }) : null}
+  </>
+}
+
+export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
+  if (view.platformCode !== 'CTRIP') return null
+  if (!view.latest) return <p>尚无携程云端采集结果。完成登录并核对门店后，可执行首次采集。</p>
+  return <div className="ota-cloud-results">
+    <p>最近一次读取：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '尚无成功结果'} · {view.latest.status === 'COMPLETE' ? '本次采集完成' : '部分数据待确认'}。</p>
+    {Object.entries(CTRIP_SOURCE_LABELS).map(([key, label]) => {
+      const dataset = view.latest?.datasets[key] as { status?: string; error?: string; data?: Record<string, unknown> } | undefined
+      const data = dataset?.data, complete = dataset?.status === 'COMPLETE'
+      const value = (field: string, digits = 0) => ctripNumber(data?.[field], digits)
+      const summary = key.startsWith('ordersBy') && data
+        ? `携程商家后台全部渠道订单；${String(data.startDate)} 至 ${String(data.endDate)}。已确认/入住订单 ${value('effectiveOrders')} 笔，预订间夜 ${value('roomNights')}；待处理修改单 ${value('pendingModificationOrders')} 笔。不是实际入住KPI分母。`
+        : key === 'inventory' && Array.isArray(data?.rooms) ? `${data.rooms.length} 个房型；${String(data.startDate)} 至 ${String(data.endDate)}。渠道未启用可售数量时不显示为0，也不作为实体房量。` : null
+      return <section key={key}><h5>{label}</h5><span>{complete ? '已完成采集' : dataset?.status === 'PARTIAL' ? '部分已读取，完整性待核对' : '尚未完整读取'}</span>
+        {dataset?.error ? <p>{ERRORS[dataset.error] ?? '来源读取未完成，请核对官方登录及数据格式。'}</p> : null}
+        {summary ? <p>{summary}</p> : null}
+        {key === 'traffic' && data && complete ? <CtripTrafficSummary data={data} completedAt={view.latest?.completedAt} /> : null}
+        {key === 'reviews' && data && complete ? <><p>累计点评 {value('total')} 条；累计值不是当月好评数量。</p><dl>
+          {([['rating', '综合评分'], ['location', '位置'], ['facilities', '设施'], ['service', '服务'], ['room', '房间']] as const).map(([field, name]) => <div key={field}><dt>{name}</dt><dd>{value(field, 2)}分</dd></div>)}
+          <div><dt>未回复点评</dt><dd>{value('unreplied')}条</dd></div>
+        </dl></> : null}
+      </section>
+    })}
+  </div>
+}
+
 function DataSummary({ view }: { view: OtaCloudBrowserView }) {
+  if (view.platformCode === 'CTRIP') return <CtripCloudDataSummary view={view} />
   if (!view.latest) return <p>尚无云端采集结果。完成登录并核对门店后，可执行首次采集。</p>
   return <div className="ota-cloud-results">
     <p>最近一次成功读取：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN') : '尚无成功结果'} · {view.latest.status === 'COMPLETE' ? '本次采集完成' : '部分数据待确认'}。</p>

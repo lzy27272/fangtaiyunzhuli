@@ -115,6 +115,27 @@ test('Changed orders count as excluded only when the provider explicitly identif
   }
 })
 
+test('the observed pending modification is counted separately, never as confirmed stay or cancellation', () => {
+  const pending = { orderStatusType: 'Pending', orderType: 'M', orderTypeDesc: '修改', orderStatus: 1, orderStatusDesc: '待处理' }
+  const summarize = patch => {
+    const page = normalizeCtripOrderPage(soa({ total: 2, orderList: [order(0), order(1, patch)] }), [internalId], 'OrderDate', window)
+    return aggregateCtripOrders(page.rows, { total: 2, fetched: 2, pages: 1, complete: true, basis: 'OrderDate', window })
+  }
+  const result = summarize(pending)
+  assert.equal(result.complete, true)
+  assert.equal(result.effectiveOrders, 1)
+  assert.equal(result.roomNights, 2)
+  assert.equal(result.pendingModificationOrders, 1)
+  assert.equal(result.statusCounts.Canceled, undefined)
+  assert.equal(result.statusCounts.Pending, 1)
+  for (const patch of [{ orderType: 'F' }, { orderTypeDesc: '其他' }, { orderStatus: 100 }, { orderStatusDesc: '其他' }]) {
+    const unknown = summarize({ ...pending, ...patch })
+    assert.equal(unknown.complete, false)
+    assert.equal(unknown.pendingModificationOrders, 0)
+    assert.equal(unknown.unknownOrders, 1)
+  }
+})
+
 test('traffic preserves nulls and requires exact 30-day alignment, not relative 31-day quick filter', () => {
   const root = trafficRoot(); root.data.uvDataList[0] = null
   const data = normalizeCtripTraffic(root, window)

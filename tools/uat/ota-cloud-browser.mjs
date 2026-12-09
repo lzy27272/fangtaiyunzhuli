@@ -41,6 +41,13 @@ const validMeituanIdentity = value => value?.state === 'READY'
 const matchesMeituanPilot = (identity, expected) => validMeituanIdentity(identity) && expected
   && identity.poiId === expected.poiId && identity.partnerId === expected.partnerId
   && compactName(identity.propertyName) === compactName(expected.propertyName)
+const validCtripBinding = (identity, pilot) => CLOUD_PILOTS.includes(pilot)
+  && pilot.hotelCode === '002' && pilot.platformCode === 'CTRIP' && identity?.state === 'READY'
+  && typeof identity.hotelId === 'string' && /^[1-9]\d{0,14}$/.test(identity.hotelId)
+  && compactName(identity.propertyName) === compactName(pilot.propertyName)
+const matchesCtripBinding = (identity, expected, pilot) => validCtripBinding(identity, pilot)
+  && validCtripBinding(expected, pilot) && identity.hotelId === expected.hotelId
+const CTRIP_DATASETS = ['inventory', 'reviews', 'traffic', 'ordersByBooking', 'ordersByArrival']
 const projectAutomaticToday = (live, ms, comparisons) => {
   const observed = Date.parse(live?.observedAt), updated = Date.parse(live?.sourceUpdatedAt)
   if (live?.period !== 'LIVE' || live.businessDate !== shanghaiDay(ms)
@@ -308,8 +315,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         ? { propertyName: session.candidate.propertyName } : null,
       lastAutomaticAttempt: saved?.lastAutomaticAttempt ?? null,
       blockedOrigins: owned ? [...session.blocked].slice(0, 24) : [],
-      automationEnabled: automaticCollection && pilot.platformCode === 'MEITUAN'
-        && (!pilot.store || Boolean(saved?.binding)),
+      automationEnabled: automaticCollection && (pilot.platformCode === 'MEITUAN'
+        ? (!pilot.store || Boolean(saved?.binding)) : validCtripBinding(saved?.binding, pilot)),
       alertsEnabled: false, acceptance: 'CLOUD_PILOT_NOT_PRODUCTION_ACCEPTED' }
   }
   const execute = async raw => {
@@ -545,13 +552,16 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   }
   const collectAutomatic = async (pilot, slotKey) => {
     const key = cloudProfileId(pilot), saved = snapshots.get(key)
+    const ctrip = pilot.platformCode === 'CTRIP'
     const expected = pilot.store ? saved?.binding : pilot
-    if (!matchesMeituanPilot(saved?.binding, expected) || sessions.has(key) || locks.has(key)
+    if (!(ctrip ? validCtripBinding(saved?.binding, pilot) : matchesMeituanPilot(saved?.binding, expected))
+      || sessions.has(key) || locks.has(key)
       || (saved.lastAutomaticAttempt?.slotKey === slotKey
         && saved.lastAutomaticAttempt.status !== 'RUNNING')) return false
     locks.add(key)
     const attemptedAt = new Date(now()).toISOString()
-    const sources = { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' } }
+    const sources = ctrip ? Object.fromEntries(CTRIP_DATASETS.map(name => [name, { status: 'NOT_RUN' }]))
+      : { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' } }
     const sourceIssues = {}
     const day = shanghaiDay(now())
     let temporary, timeout, expired = false, activeSource = null
@@ -574,7 +584,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       } finally { controller.abort(); background.delete(temporary.context) }
     }
     try {
-      await saveLatest({}) // remove prior-day rolling windows before reporting this attempt
+      if (ctrip) {
+        await assertActive()
+        save(key, { ...saved, lastAutomaticAttempt: { slotKey, attemptedAt, status: 'RUNNING', sources } })
+      } else await saveLatest({}) // remove prior-day rolling windows before reporting this attempt
       const work = async () => {
         await assertActive()
         temporary = await launch({ chromium, directory: join(profiles, key), pilot, onBlocked: () => {} })
@@ -587,7 +600,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             await assertActive()
             const current = await inspect(temporary.page, pilot)
             await assertActive()
-            if (matchesMeituanPilot(current, expected)) return
+            if (ctrip ? matchesCtripBinding(current, saved.binding, pilot) : matchesMeituanPilot(current, expected)) return
             if (current?.state !== 'LOGIN_REQUIRED' || Date.now() >= deadline) {
               throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
             }
@@ -601,11 +614,40 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           await assertActive()
           const current = await inspect(temporary.page, pilot)
           await assertActive()
-          if (matchesMeituanPilot(current, expected)) { verified = true; break }
-          if (current?.state === 'STORE_MISMATCH' || validMeituanIdentity(current)) break
+          if (ctrip ? matchesCtripBinding(current, saved.binding, pilot) : matchesMeituanPilot(current, expected)) { verified = true; break }
+          if (current?.state === 'STORE_MISMATCH' || (ctrip ? current?.state === 'READY' : validMeituanIdentity(current))) break
           await delay(500)
         }
         if (!verified) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+        if (ctrip) {
+          const result = await collect({ page: temporary.page, pilot, binding: saved.binding,
+            profileId: key, assertScope, progress: () => {} })
+          await assertScope()
+          await assertActive()
+          const completed = Date.parse(result?.completedAt), started = Date.parse(result?.startedAt)
+          if (result?.version !== 1 || result.hotelId !== saved.binding.hotelId || result.profileId !== key
+            || !['COMPLETE', 'PARTIAL'].includes(result.status) || result.window?.today !== day
+            || !Number.isFinite(started) || !Number.isFinite(completed) || completed < started
+            || started < Date.parse(attemptedAt) || completed > now() + 60_000 || shanghaiDay(completed) !== day
+            || !CTRIP_DATASETS.every(name => ['COMPLETE', 'PARTIAL', 'FAILED'].includes(result.datasets?.[name]?.status))
+            || (result.status === 'COMPLETE' && CTRIP_DATASETS.some(name => result.datasets[name].status !== 'COMPLETE'))) {
+            throw new Error('CTRIP_DATA_SCHEMA_CHANGED')
+          }
+          for (const name of CTRIP_DATASETS) {
+            const dataset = result.datasets[name]
+            if (dataset.status === 'COMPLETE') sources[name] = { status: 'SUCCESS', updatedAt: result.completedAt }
+            else {
+              const errorCode = cloudError(new Error(dataset.error ?? 'CTRIP_DATA_INCOMPLETE'))
+              sources[name] = { status: dataset.status === 'PARTIAL' ? 'PARTIAL' : 'FAILED', errorCode,
+                ...(dataset.status === 'PARTIAL' ? { updatedAt: result.completedAt } : {}) }
+              sourceIssues[name] = errorCode
+            }
+          }
+          if (Object.values(sources).some(source => source.status !== 'FAILED')) {
+            save(key, { ...snapshots.get(key), binding: saved.binding, latest: { ...result, readyForAlerts: false } })
+          }
+          return
+        }
         activeSource = 'TODAY'
         try {
           const includeBooking = Boolean(pilot.store && !automaticDatasetsForDay(saved.latest, day).BOOKING_HOURS)
@@ -659,8 +701,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       await Promise.race([work(), deadline])
       await assertActive()
       const updates = Object.values(sources).filter(source =>
-        source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED').length
-      const status = updates ? 'PARTIAL' : 'FAILED'
+        source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED' || source.status === 'PARTIAL').length
+      const status = ctrip && Object.values(sources).every(source => source.status === 'SUCCESS')
+        ? 'SUCCESS' : updates ? 'PARTIAL' : 'FAILED'
       const errorCode = Object.values(sources).find(source => source.errorCode)?.errorCode
       const current = snapshots.get(key)
       save(key, { ...current, latest: { ...current.latest, sourceIssues }, lastAutomaticAttempt: { slotKey, attemptedAt,
@@ -672,6 +715,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         sources[activeSource] = { status: 'FAILED', errorCode: cloudError(error) }
       }
       const errorCode = cloudError(error)
+      if (ctrip) for (const name of CTRIP_DATASETS) {
+        if (sources[name].status === 'NOT_RUN') sources[name] = { status: 'FAILED', errorCode }
+      }
       const updates = Object.values(sources).filter(source =>
         source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED').length
       const current = snapshots.get(key)
@@ -690,7 +736,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     if (!slotKey) return false
     automaticRunning = true
     try {
-      const pilots = [...CLOUD_PILOTS.filter(pilot => pilot.platformCode === 'MEITUAN'),
+      const pilots = [...CLOUD_PILOTS,
         ...[...snapshots.values()].filter(value => value.scope).map(value => cloudPilotFor(value.scope))]
       let updated = false
       for (const pilot of pilots) {

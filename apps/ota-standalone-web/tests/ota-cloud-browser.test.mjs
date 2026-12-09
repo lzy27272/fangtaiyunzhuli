@@ -36,6 +36,170 @@ const fixture = async (options = {}) => {
   return { manager, root, opened, input, cleanup: async () => { await manager.closeAll(); await rm(root, { recursive: true, force: true }) } }
 }
 
+const ctripResult = (clock, { binding, profileId }, partial = false) => ({
+  version: 1, hotelId: binding.hotelId, profileId, startedAt: new Date(clock).toISOString(),
+  completedAt: new Date(clock).toISOString(), window: { today: '2026-12-09' },
+  status: partial ? 'PARTIAL' : 'COMPLETE', datasets: Object.fromEntries(
+    ['inventory', 'reviews', 'traffic', 'ordersByBooking', 'ordersByArrival'].map(name => [name,
+      partial && name.startsWith('ordersBy')
+        ? { status: 'PARTIAL', data: { paginationComplete: true, complete: false, issue: 'UNRECOGNIZED_ORDER_STATUS' } }
+        : { status: 'COMPLETE', data: {} }])),
+})
+
+test('002 Ctrip schedules its bound isolated session, preserves partial orders and records failed slots across restarts', async () => {
+  const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  let clock = Date.parse('2026-12-09T02:26:00Z'), mode = 'COMPLETE', reads = 0
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    readForecast: async () => assert.fail('Ctrip must not call a Meituan data reader'),
+    collect: async options => {
+      reads++
+      await options.assertScope()
+      if (mode === 'FAIL') throw new Error('CTRIP_DATA_LOGIN_REQUIRED')
+      return ctripResult(clock, options, mode === 'PARTIAL')
+    } })
+  let restarted
+  try {
+    assert.equal((await f.manager.execute(request(pilot))).automationEnabled, false)
+    assert.equal(await f.manager.autoTick(), false)
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    assert.equal((await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))).automationEnabled, true)
+    assert.equal(await f.manager.autoTick(), false)
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), true)
+    const complete = await f.manager.execute(request(pilot))
+    assert.equal(reads, 1)
+    assert.equal(complete.latest.status, 'COMPLETE')
+    assert.equal(complete.latest.readyForAlerts, false)
+    assert.equal(complete.lastAutomaticAttempt.status, 'SUCCESS')
+    assert.deepEqual(Object.values(complete.lastAutomaticAttempt.sources).map(value => value.status), Array(5).fill('SUCCESS'))
+    assert.equal(f.opened[1].directory, f.opened[0].directory)
+    assert.equal(f.opened[1].context.closed, true)
+    assert.equal(await f.manager.autoTick(), false)
+    clock += 2 * 60 * 60_000; mode = 'PARTIAL'
+    assert.equal(await f.manager.autoTick(), true)
+    const partial = await f.manager.execute(request(pilot))
+    assert.equal(partial.latest.status, 'PARTIAL')
+    assert.equal(partial.lastAutomaticAttempt.status, 'PARTIAL')
+    assert.equal(partial.lastAutomaticAttempt.sources.ordersByBooking.status, 'PARTIAL')
+    assert.equal(partial.lastAutomaticAttempt.sources.ordersByArrival.errorCode, 'CTRIP_DATA_INCOMPLETE')
+    assert.equal(partial.latest.datasets.ordersByBooking.data.issue, 'UNRECOGNIZED_ORDER_STATUS')
+    clock += 2 * 60 * 60_000; mode = 'FAIL'
+    assert.equal(await f.manager.autoTick(), false)
+    const failed = await f.manager.execute(request(pilot))
+    assert.equal(failed.lastAutomaticAttempt.status, 'FAILED')
+    assert.ok(Object.values(failed.lastAutomaticAttempt.sources).every(value => value.errorCode === 'CTRIP_DATA_LOGIN_REQUIRED'))
+    assert.equal(failed.latest.completedAt, partial.latest.completedAt)
+    assert.deepEqual(failed.latest.datasets, partial.latest.datasets)
+    assert.equal(f.opened.at(-1).context.closed, true)
+    await f.manager.closeAll()
+    restarted = createCloudBrowserManager({ root: f.root, automaticCollection: true, now: () => clock,
+      launch: async () => assert.fail('A failed two-hour slot is already attempted') })
+    assert.equal((await restarted.execute(request(pilot))).automationEnabled, true)
+    assert.equal(await restarted.autoTick({ startup: true }), false)
+  } finally { await restarted?.closeAll(); await f.cleanup() }
+})
+
+test('002 automatic Ctrip reads require both the bound native hotel ID and the official property name before and after collection', async () => {
+  const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  for (const scenario of ['OTHER_ID', 'OTHER_NAME', 'CHANGED_DURING_READ']) {
+    const clock = Date.parse('2026-12-09T02:26:00Z')
+    let identity = ready(pilot), reads = 0
+    const f = await fixture({ automaticCollection: true, now: () => clock,
+      inspect: async () => identity,
+      collect: async options => {
+        reads++; identity = { ...identity, hotelId: '7654321' }
+        return ctripResult(clock, options)
+      } })
+    try {
+      const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+      await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+      await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+      if (scenario === 'OTHER_ID') identity = { ...identity, hotelId: '7654321' }
+      if (scenario === 'OTHER_NAME') identity = { ...identity, propertyName: '另一家酒店' }
+      assert.equal(await f.manager.autoTick(), false)
+      const result = await f.manager.execute(request(pilot))
+      assert.equal(reads, scenario === 'CHANGED_DURING_READ' ? 1 : 0)
+      assert.equal(result.lastAutomaticAttempt.status, 'FAILED')
+      assert.equal(result.lastAutomaticAttempt.errorCode, 'OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+      assert.equal(result.latest?.completedAt, undefined)
+      assert.equal(f.opened.at(-1).context.closed, true)
+    } finally { await f.cleanup() }
+  }
+})
+
+test('002 automatic Ctrip results cannot pass with another profile, hotel, date or a falsely complete source', async () => {
+  const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  for (const field of ['profileId', 'hotelId', 'window', 'datasets']) {
+    const clock = Date.parse('2026-12-09T02:26:00Z')
+    const f = await fixture({ automaticCollection: true, now: () => clock, collect: async options => {
+      const result = ctripResult(clock, options)
+      if (field === 'profileId') result.profileId = 'another-profile'
+      if (field === 'hotelId') result.hotelId = '7654321'
+      if (field === 'window') result.window.today = '2026-12-08'
+      if (field === 'datasets') result.datasets.ordersByBooking.status = 'PARTIAL'
+      return result
+    } })
+    try {
+      const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+      await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+      await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+      assert.equal(await f.manager.autoTick(), false)
+      assert.equal((await f.manager.execute(request(pilot))).lastAutomaticAttempt.errorCode, 'CTRIP_DATA_SCHEMA_CHANGED')
+      assert.equal(f.opened.at(-1).context.closed, true)
+    } finally { await f.cleanup() }
+  }
+})
+
+test('002 timed-out Ctrip collection closes its temporary browser, cannot save late data and allows the next slot', async () => {
+  const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  let clock = Date.parse('2026-12-09T02:26:00Z'), release
+  const f = await fixture({ automaticCollection: true, automaticTimeoutMs: 30, now: () => clock,
+    collect: async options => new Promise(resolve => { release = () => resolve(ctripResult(clock, options)) }) })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), false)
+    const failed = await f.manager.execute(request(pilot))
+    assert.equal(failed.lastAutomaticAttempt.errorCode, 'OTA_CLOUD_COLLECTION_TIMEOUT')
+    assert.equal(failed.busy, false)
+    assert.equal(f.opened.at(-1).context.closed, true)
+    release(); await delay(10)
+    assert.deepEqual((await f.manager.execute(request(pilot))).latest, failed.latest)
+    clock += 2 * 60 * 60_000
+    const next = f.manager.autoTick()
+    for (let count = 0; count < 10 && f.opened.length < 3; count++) await delay(1)
+    release()
+    assert.equal(await next, true)
+    assert.equal(f.opened.at(-1).context.closed, true)
+  } finally { await f.cleanup() }
+})
+
+test('retirement during a Ctrip read closes the profile and cannot commit the result or open it again', async () => {
+  const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  const clock = Date.parse('2026-12-09T02:26:00Z')
+  let active = true, beforeRetirement
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    hotelActive: async scope => scope.hotelId !== pilot.hotelId || active,
+    collect: async options => {
+      beforeRetirement = await readFile(join(f.root, 'snapshots', `${cloudProfileId(pilot)}.json`), 'utf8')
+      active = false
+      return ctripResult(clock, options)
+    } })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    assert.equal(await f.manager.autoTick(), false)
+    const path = join(f.root, 'snapshots', `${cloudProfileId(pilot)}.json`)
+    assert.equal(await readFile(path, 'utf8'), beforeRetirement)
+    assert.equal(f.opened.at(-1).context.closed, true)
+    assert.equal(await f.manager.autoTick(), false)
+    assert.equal(f.opened.length, 2)
+    assert.equal(await readFile(path, 'utf8'), beforeRetirement)
+  } finally { await f.cleanup() }
+})
+
 test('login review reads require a private actor, a confirmed store and an isolated saved session', async () => {
   const pilot = CLOUD_PILOTS.find(value => value.hotelCode === '009')
   const businessDate = '2026-12-09'

@@ -1524,7 +1524,7 @@ export interface OtaCloudBrowserView {
     finishedAt?: string
     status: 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED'
     errorCode?: string
-    sources?: Partial<Record<'HISTORICAL' | 'TODAY' | 'BOOKING_HOURS', { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'FAILED'; errorCode?: string; updatedAt?: string }>>
+    sources?: Partial<Record<'HISTORICAL' | 'TODAY' | 'BOOKING_HOURS' | 'inventory' | 'reviews' | 'traffic' | 'ordersByBooking' | 'ordersByArrival', { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'PARTIAL' | 'FAILED'; errorCode?: string; updatedAt?: string }>>
   } | null
   automationEnabled: boolean
   alertsEnabled: boolean
