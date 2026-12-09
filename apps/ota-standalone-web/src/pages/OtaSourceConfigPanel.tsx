@@ -76,6 +76,16 @@ const otaSourceKind = (source: OtaSourceView): OtaSourceKind => {
   return 'OTHER'
 }
 
+const isMeituanCloudReviewSource = (source: OtaSourceView): boolean => {
+  if (source.platformCode !== 'MEITUAN') return false
+  if (/review|comment|evaluate|evaluation|评价|点评/i.test(source.displayName)) return true
+  try {
+    const endpoint = new URL(source.dataEndpointUrl)
+    return endpoint.origin === 'https://me.meituan.com'
+      && endpoint.pathname === '/api/gw/v1/base/comments/queryGeneralCommentInfo'
+  } catch { return false }
+}
+
 const hasBuiltInReadOnlyEndpoint = (source: OtaSourceView): boolean =>
   source.platformCode === 'FLIGGY'
   && ['ORDER', 'REVIEW'].includes(otaSourceKind(source))
@@ -709,11 +719,11 @@ export function OtaSourceConfigPanel({
         (source) =>
           sourceIdsToRefresh.has(source.sourceId)
           && source.enabled
-          && source.cookieConfigured
-          && (
-            Boolean(source.dataEndpointUrl)
-            || hasBuiltInReadOnlyEndpoint(source)
-          ),
+          && (isMeituanCloudReviewSource(source)
+            || (source.cookieConfigured && (
+              Boolean(source.dataEndpointUrl)
+              || hasBuiltInReadOnlyEndpoint(source)
+            ))),
       )
       if (refreshTargets.length === 0) {
         setNotice(
@@ -774,17 +784,20 @@ export function OtaSourceConfigPanel({
   }
 
   async function refreshOne(sourceId: string) {
+    const cloudReview = sources.some((source) => source.sourceId === sourceId && isMeituanCloudReviewSource(source))
     setRefreshingId(sourceId)
     setError('')
-    setNotice('')
+    setNotice(cloudReview ? '正在通过本门店已核对的云端登录读取美团评价…' : '')
     try {
       const refreshed = await refreshOtaSource(context, sourceId)
       setSources((current) => current.map((source) =>
         source.sourceId === sourceId ? refreshed : source))
-      setNotice(`${refreshed.displayName}已完成只读刷新。`)
+      setNotice(cloudReview ? `${refreshed.displayName}已通过云端登录完成评价读取。` : `${refreshed.displayName}已完成只读刷新。`)
     } catch (cause) {
       await reload()
-      setError(businessErrorMessage(cause, '渠道数据刷新失败'))
+      const code = cause instanceof Error ? cause.message : null
+      const guidance = cloudReview ? otaSourceGuidance(code, true) : null
+      setError(guidance ? `${guidance.reason}。${guidance.action}` : businessErrorMessage(cause, '渠道数据刷新失败'))
     } finally {
       setRefreshingId(null)
       onStatusChanged?.()
@@ -1307,8 +1320,9 @@ export function OtaSourceConfigPanel({
           const index = sources.findIndex(
             (candidate) => candidate.sourceId === source.sourceId,
           )
+          const cloudReview = isMeituanCloudReviewSource(source)
           const guidance = source.lastRefreshStatus === 'FAILED'
-            ? otaSourceGuidance(source.lastErrorCode)
+            ? otaSourceGuidance(source.lastErrorCode, cloudReview)
             : null
           const highlighted =
             attentionSourceId === source.sourceId
@@ -1446,6 +1460,9 @@ export function OtaSourceConfigPanel({
                       : null}
                   </label>
                 ) : null}
+                {cloudReview ? (
+                  <p className="wide-field">采集使用本门店已核对的云端登录与内置评价接口。请在上方云端浏览器完成首次登录和门店核对。</p>
+                ) : <>
                 <label className="wide-field">
                   渠道数据接口地址（可选）
                   <input
@@ -1489,6 +1506,7 @@ export function OtaSourceConfigPanel({
                     <option value="POST">提交请求</option>
                   </select>
                 </label>
+                </>}
                 <label>
                   轮询间隔
                   <select
@@ -1509,7 +1527,7 @@ export function OtaSourceConfigPanel({
                     ))}
                   </select>
                 </label>
-                {source.requestMethod === 'POST' ? (
+                {!cloudReview && source.requestMethod === 'POST' ? (
                   <label className="wide-field">
                     提交内容
                     <textarea
@@ -1525,6 +1543,7 @@ export function OtaSourceConfigPanel({
                     />
                   </label>
                 ) : null}
+                {!cloudReview ? <>
                 <label className="wide-field cookie-field">
                   渠道登录凭据
                   <input
@@ -1648,6 +1667,7 @@ export function OtaSourceConfigPanel({
                     保存时清除该OTA来源账号密码
                   </label>
                 ) : null}
+                </> : null}
               </div>
 
               <div className="ota-refresh-summary">
@@ -1694,16 +1714,20 @@ export function OtaSourceConfigPanel({
                       || loggingInPlatform !== null
                       || refreshingId !== null
                       || source.rowVersion === 0
-                      || (
+                      || (cloudReview && Boolean(dirtySourceIds[source.sourceId]))
+                      || (!cloudReview && (
                         !source.dataEndpointUrl
                         && !hasBuiltInReadOnlyEndpoint(source)
-                      )
+                      ))
                     }
                     type="button"
                     onClick={() => void refreshOne(source.sourceId)}
                   >
-                    {refreshingId === source.sourceId ? '刷新中…' : '立即刷新'}
+                    {refreshingId === source.sourceId
+                      ? cloudReview ? '登录评价采集中…' : '刷新中…'
+                      : cloudReview ? '使用云端登录刷新' : '立即刷新'}
                   </button>
+                  {cloudReview && dirtySourceIds[source.sourceId] ? <small>请先保存当前来源修改，再读取评价。</small> : null}
                 </div>
                 {canConfigure ? (
                   <button

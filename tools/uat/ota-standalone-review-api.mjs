@@ -64,6 +64,7 @@ import {
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
+import { collectMeituanLoginReview, isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
   HOURLY_FORECAST_TENANT_ID, verifiedMeituanDayClose } from './ota-hourly-forecast-pilot.mjs'
 import { projectHourlyPmsByStayDate } from './ota-hourly-pms-evidence.mjs'
@@ -6635,7 +6636,7 @@ const submitOtaControlledLoginAnswer = async (
 
 const safeOtaRefreshErrorCode = (error) => {
   const code = typeof error?.message === 'string' ? error.message : ''
-  return code.startsWith('OTA_') ? code : 'OTA_REFRESH_FAILED'
+  return /^(?:OTA_|MEITUAN_DATA_)[A-Z0-9_]{1,100}$/u.test(code) ? code : 'OTA_REFRESH_FAILED'
 }
 
 const hasEnabledMeituanReviewSource = (hotelId) =>
@@ -6666,6 +6667,11 @@ const refreshOtaSourceFor = async (hotelId, sourceId) => {
       let observedRoomTypes = []
       const collectSource = async (candidateSource) => {
         observedRoomTypes = []
+        if (isMeituanLoginReviewSource(candidateSource)) {
+          return collectMeituanLoginReview({ hotel: selectedHotel(hotelId),
+            businessDate: (liveSnapshotStore[hotelId] ?? []).at(-1)?.businessDate
+              ?? new Date(Date.now() + 8 * 60 * 60_000).toISOString().slice(0, 10) })
+        }
         return collectOtaSource({
           source: candidateSource,
           cookie: otaSecretValuesFor(hotelId, sourceId).cookie,
@@ -6817,7 +6823,7 @@ const refreshOtaPlatformSourcesFor = async (hotelId, platformCode) => {
   const sourceIds = (otaSourcesByHotel.get(hotelId) ?? [])
     .filter((source) => source.enabled && source.platformCode === platformCode)
     .filter((source) => Boolean(
-      source.dataEndpointUrl || builtInFliggyEndpointUrl(source),
+      source.dataEndpointUrl || builtInFliggyEndpointUrl(source) || isMeituanLoginReviewSource(source),
     ))
     .map((source) => source.sourceId)
   const results = []
@@ -6846,7 +6852,7 @@ const refreshEnabledOtaSourcesFor = async (
       && typeof source.dataEndpointUrl === 'string'
       && Boolean(
         source.dataEndpointUrl.trim()
-        || builtInFliggyEndpointUrl(source),
+        || builtInFliggyEndpointUrl(source) || isMeituanLoginReviewSource(source),
       )
       && (!dueOnly || otaSourcePollingDue(source, now, {
         validStayedOrderCountThroughPreviousBusinessDate,
@@ -15716,8 +15722,9 @@ const server = createServer(async (request, response) => {
         if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
         const body = await readBody(request)
         const allowed = new Set(['platformCode', 'action', 'sessionId', 'sequence', 'input'])
+        const interactiveActions = new Set(['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source'])
         const scope = cloudScopesForHotel(selected).find(row => row.platformCode === body?.platformCode)
-        if (!body || Object.keys(body).some(key => !allowed.has(key))
+        if (!body || !interactiveActions.has(body.action) || Object.keys(body).some(key => !allowed.has(key))
           || !scope) {
           json(response, 400, { code: 'OTA_CLOUD_REQUEST_INVALID' }); return
         }

@@ -4,6 +4,7 @@ import { createMeituanLoginNetwork, MEITUAN_LOGIN_PORTAL_URL } from '../labs/ota
 export const CLOUD_VIEWPORT = Object.freeze({ width: 1280, height: 800 })
 export const CLOUD_SOCKET = '/run/sifangguan-ota-cloud/browser.sock'
 export const CLOUD_FORECAST_ACTOR_ID = '90000000-0000-4000-8000-000000000009'
+export const CLOUD_SOURCE_ACTOR_ID = '90000000-0000-4000-8000-000000000010'
 const tenantId = '10000000-0000-4000-8000-000000000001'
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const CLOUD_PILOTS = Object.freeze([
@@ -62,20 +63,28 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close'].includes(body.action)
+    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary'].includes(body.action)
     || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
   const forecast = body.action === 'forecast-source'
   const dayClose = body.action === 'forecast-day-close'
+  const review = body.action === 'review-summary'
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
   if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
   const forecastFlags = ['includeBooking', 'includeRoomNights', 'roomNightsOnly']
   if (forecast) for (const flag of forecastFlags) allowed.add(flag)
-  if (dayClose) allowed.add('businessDate')
+  if (dayClose || review) allowed.add('businessDate')
   if (Object.keys(body).some(k => !allowed.has(k))) throw new Error('OTA_CLOUD_REQUEST_INVALID')
   const backgroundForecast = (forecast || dayClose) && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_FORECAST_ACTOR_ID
+  const backgroundReview = review && !Object.hasOwn(body, 'sessionId') && body.actorId === CLOUD_SOURCE_ACTOR_ID
+  if (review && (!backgroundReview || pilot.platformCode !== 'MEITUAN'
+    || typeof body.businessDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(body.businessDate)
+    || !Number.isFinite(Date.parse(body.businessDate))
+    || new Date(body.businessDate).toISOString().slice(0, 10) !== body.businessDate)) {
+    throw new Error('OTA_CLOUD_REQUEST_INVALID')
+  }
   if (forecast && (pilot.hotelCode !== '009' || pilot.platformCode !== 'MEITUAN'
       || forecastFlags.some(key => Object.hasOwn(body, key) && typeof body[key] !== 'boolean')
       || (Object.hasOwn(body, 'roomNightsOnly') && !backgroundForecast))) {
@@ -87,7 +96,7 @@ export const validateCloudEnvelope = (body) => {
     || new Date(body.businessDate).toISOString().slice(0, 10) !== body.businessDate)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
-  if (!backgroundForecast && !['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
+  if (!backgroundForecast && !backgroundReview && !['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
     throw new Error('OTA_CLOUD_SESSION_REQUIRED')
   }
   if (body.action === 'input') {

@@ -1,4 +1,5 @@
 import { builtInFliggyEndpointUrl } from './fliggy-source-collector.mjs'
+import { isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 
 export const OTA_DEFAULT_POLL_INTERVAL_MINUTES = 120
 export const OTA_INCOMPLETE_RANK_RETRY_MINUTES = 10
@@ -39,6 +40,7 @@ export const otaSourcePollingDue = (
     typeof source.dataEndpointUrl === 'string'
     && !source.dataEndpointUrl.trim()
     && !builtInFliggyEndpointUrl(source)
+    && !isMeituanLoginReviewSource(source)
   ) return false
   if (!OTA_POLL_INTERVAL_OPTIONS_MINUTES.includes(
     source.pollIntervalMinutes,
@@ -51,6 +53,8 @@ export const otaSourcePollingDue = (
     ? now.getTime()
     : new Date(now).getTime()
   if (!Number.isFinite(currentTime)) return false
+  if (isMeituanLoginReviewSource(source) && source.lastRefreshStatus === 'COMPLETE'
+    && !source.lastSummary?.reviewMetrics) return true
   if (
     source.platformCode === 'FLIGGY'
     && source.lastRefreshStatus === 'FAILED'

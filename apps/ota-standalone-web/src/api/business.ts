@@ -478,7 +478,7 @@ export interface OtaReviewMetricsSummary {
     | 'DOUYIN_NATIVE_ATTITUDE'
     | 'FLIGGY_STAR_THRESHOLDS'
   businessDate: string
-  businessDateBasis: 'PMS_CONFIRMED' | 'SYSTEM_DATE_FALLBACK'
+  businessDateBasis: 'PMS_CONFIRMED' | 'SYSTEM_DATE_FALLBACK' | 'CLOUD_REQUESTED_DATE'
   previousBusinessDate: string
   monthStart: string
   monthlyGoodCount: number

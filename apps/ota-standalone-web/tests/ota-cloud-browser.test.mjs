@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createCloudBrowserManager, inspectCloudHotel, cloudBrowserEnvironment } from '../../../tools/uat/ota-cloud-browser.mjs'
-import { CLOUD_FORECAST_ACTOR_ID, CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
+import { CLOUD_FORECAST_ACTOR_ID, CLOUD_SOURCE_ACTOR_ID, CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
   cloudScopesForHotel, validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { meituanRealtimeTimestamp } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
+import { summarizeMeituanCommentPages } from '../../../tools/uat/meituan-comment-browser-collector.mjs'
 
 const actorId = '90000000-0000-4000-8000-000000000001'
 const secondActor = '90000000-0000-4000-8000-000000000002'
@@ -34,6 +35,56 @@ const fixture = async (options = {}) => {
     collect: async () => ({ status: 'COMPLETE', completedAt: new Date().toISOString(), datasets: {} }), ...options })
   return { manager, root, opened, input, cleanup: async () => { await manager.closeAll(); await rm(root, { recursive: true, force: true }) } }
 }
+
+test('login review reads require a private actor, a confirmed store and an isolated saved session', async () => {
+  const pilot = CLOUD_PILOTS.find(value => value.hotelCode === '009')
+  const businessDate = '2026-12-09'
+  const call = { ...request(pilot), actorId: CLOUD_SOURCE_ACTOR_ID, action: 'review-summary', businessDate }
+  assert.throws(() => validateCloudEnvelope({ ...call, actorId }), /REQUEST_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...call, sessionId: actorId }), /REQUEST_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...call, url: 'https://example.com' }), /REQUEST_INVALID/)
+  const metrics = summarizeMeituanCommentPages({ businessDate, businessDateBasis: 'CLOUD_REQUESTED_DATE',
+    pages: [{ total: 1, rows: [{ commentTime: Date.parse('2026-12-08T08:00:00Z'), score: 48 }] }] })
+  let reads = 0
+  const f = await fixture({ now: () => Date.parse('2026-12-09T03:45:00Z'),
+    readReviews: async ({ scope, businessDate: date, assertScope }) => {
+      await assertScope()
+      assert.equal(scope.poiId, pilot.poiId)
+      assert.equal(date, businessDate)
+      reads++
+      return { observedAt: '2026-12-09T03:45:00.000Z', httpStatus: 200, rootType: 'OBJECT',
+        recordPath: '$.data.commentList', recordCount: 1, reviewMetrics: metrics }
+    } })
+  try {
+    await assert.rejects(f.manager.execute(call), /BINDING_REQUIRED/)
+    const open = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: open.sessionId }))
+    await assert.rejects(f.manager.execute(call), /IN_USE/)
+    assert.equal(reads, 0)
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: open.sessionId }))
+    assert.deepEqual((await f.manager.execute(call)).reviewMetrics, metrics)
+    const saved = await f.manager.execute(request(pilot))
+    assert.deepEqual(saved.latest.datasets.reviews.reviewMetrics, metrics)
+    assert.equal(saved.latest.missing.includes('COMPLETE_PERIOD_REVIEWS'), false)
+    assert.equal(f.opened.at(-1).context.closed, true)
+    await assert.rejects(f.manager.execute({ ...call, businessDate: '2026-12-10' }), /DATE_MISMATCH/)
+  } finally { await f.cleanup() }
+})
+
+test('a timed out login review closes its browser and releases the store for retry', async () => {
+  const pilot = CLOUD_PILOTS.find(value => value.hotelCode === '009')
+  const call = { ...request(pilot), actorId: CLOUD_SOURCE_ACTOR_ID, action: 'review-summary', businessDate: '2026-12-09' }
+  const f = await fixture({ now: () => Date.parse('2026-12-09T03:45:00Z'), collectionTimeoutMs: 30,
+    readReviews: async () => new Promise(() => {}) })
+  try {
+    const open = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: open.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: open.sessionId }))
+    await assert.rejects(f.manager.execute(call), /COLLECTION_TIMEOUT/)
+    assert.equal(f.opened.at(-1).context.closed, true)
+    assert.equal((await f.manager.execute(request(pilot))).busy, false)
+  } finally { await f.cleanup() }
+})
 
 test('retired cloud hotel cannot open, inspect, or forecast with an existing session', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')

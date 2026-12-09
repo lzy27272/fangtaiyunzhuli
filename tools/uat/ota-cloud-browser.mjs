@@ -3,7 +3,8 @@ import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFil
 import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
-import { collectMeituanBusiness } from '../labs/ota-browser/meituan-data-engine.mjs'
+import { projectMeituanLoginReviewSummary } from './meituan-login-review.mjs'
+import { collectMeituanBusiness, collectMeituanReviews } from '../labs/ota-browser/meituan-data-engine.mjs'
 import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
   readMeituanYesterdayFunnel } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { inspectMeituanBinding, observeMeituanBinding } from '../labs/ota-browser/meituan-store-binding.mjs'
@@ -62,10 +63,15 @@ const HISTORICAL_PERIODS = ['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']
 const AUTOMATIC_PERIODS = new Set([...HISTORICAL_PERIODS, 'TODAY', 'BOOKING_HOURS'])
 const bookingDataset = booking => ({ provider: 'MEITUAN', period: 'LAST_7_DAYS',
   observedAt: booking.observedAt, status: 'COMPLETE', data: { hours: booking.hours }, readyForAlerts: false })
-const pilotResult = (datasets, completedAt, sourceIssues = {}) => ({
-  status: 'PARTIAL', completedAt, datasets, sourceIssues,
-  missing: ['STAYED_ORDERS', 'COMPLETE_PERIOD_REVIEWS', 'COMPARABLE_COMPETITOR_PRICES'], readyForAlerts: false,
-})
+const pilotResult = (datasets, completedAt, sourceIssues = {}) => {
+  const observed = Date.parse(datasets.reviews?.observedAt), completed = Date.parse(completedAt)
+  const reviewsComplete = datasets.reviews?.reviewMetrics?.paginationComplete === true
+    && Number.isFinite(observed) && Number.isFinite(completed)
+    && shanghaiDay(observed) === shanghaiDay(completed)
+  const missing = ['STAYED_ORDERS', 'COMPARABLE_COMPETITOR_PRICES']
+  if (!reviewsComplete) missing.splice(1, 0, 'COMPLETE_PERIOD_REVIEWS')
+  return { status: 'PARTIAL', completedAt, datasets, sourceIssues, missing, readyForAlerts: false }
+}
 const automaticDatasetsForDay = (latest, day) => Object.fromEntries(
   Object.entries(latest?.datasets ?? {}).filter(([period, dataset]) =>
     !AUTOMATIC_PERIODS.has(period) || (Number.isFinite(Date.parse(dataset?.observedAt))
@@ -204,7 +210,7 @@ const collectForecastDayClose = async ({ page, scope, businessDate, assertScope,
 
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
   launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
-  readForecast = collectForecastSource, readDayClose = collectForecastDayClose,
+  readForecast = collectForecastSource, readDayClose = collectForecastDayClose, readReviews = collectMeituanReviews,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
   automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true } = {}) => {
   privateDirectory(root)
@@ -292,14 +298,18 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     locks.add(key)
     try {
       let session = sessions.get(key)
-      if (body.action === 'forecast-source' || body.action === 'forecast-day-close') {
+      if (body.action === 'forecast-source' || body.action === 'forecast-day-close' || body.action === 'review-summary') {
+        const review = body.action === 'review-summary'
+        if (review && ![shanghaiDay(now()), shanghaiDay(now() - 24 * 60 * 60_000)].includes(body.businessDate)) {
+          throw new Error('MEITUAN_DATA_REVIEW_DATE_MISMATCH')
+        }
         if (body.action === 'forecast-day-close' && body.businessDate !== shanghaiDay(now() - 24 * 60 * 60_000)) {
           throw new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH')
         }
         const binding = snapshots.get(key)?.binding
-        const matches = candidate => matchesMeituanPilot(candidate, pilot)
+        const matches = candidate => matchesMeituanPilot(candidate, pilot.store ? binding : pilot)
         if (!matches(binding)) throw new Error('OTA_CLOUD_FORECAST_BINDING_REQUIRED')
-        let temporary
+        let temporary, reviewTimeout
         try {
           if (body.sessionId) {
             if (!session || session.closed || session.id !== body.sessionId
@@ -330,6 +340,30 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
           await assertScope(Boolean(temporary))
           const roomNightsOnly = body.roomNightsOnly === true
+          if (review) {
+            const deadline = new Promise((_, reject) => {
+              reviewTimeout = setTimeout(() => {
+                void temporary?.context.close().catch(() => {})
+                reject(new Error('OTA_CLOUD_COLLECTION_TIMEOUT'))
+              }, Math.min(collectionTimeoutMs, 120_000))
+            })
+            const rawResult = await Promise.race([readReviews({ page, scope: binding, businessDate: body.businessDate,
+              assertScope, now: () => new Date(now()) }), deadline])
+            await assertScope(true)
+            const result = projectMeituanLoginReviewSummary(rawResult, body.businessDate)
+            const observed = Date.parse(result.observedAt)
+            if (observed > now() + 60_000 || now() - observed > 3 * 60_000) {
+              throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_UNVERIFIED')
+            }
+            const current = snapshots.get(key)
+            const datasets = { ...automaticDatasetsForDay(current?.latest, shanghaiDay(now())),
+              reviews: { provider: 'MEITUAN', businessDate: body.businessDate, observedAt: result.observedAt,
+                status: 'COMPLETE', reviewMetrics: result.reviewMetrics, readyForAlerts: false } }
+            const latest = pilotResult(datasets, result.observedAt, { ...current?.latest?.sourceIssues })
+            delete latest.sourceIssues.REVIEWS
+            save(key, { ...current, binding, latest })
+            return result
+          }
           const result = body.action === 'forecast-day-close'
             ? await readDayClose({ page, scope: binding, businessDate: body.businessDate,
               assertScope, now: () => new Date(now()) })
@@ -339,6 +373,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           await assertScope()
           return result
         } finally {
+          clearTimeout(reviewTimeout)
           if (temporary) {
             await temporary.context.close().catch(() => {})
             background.delete(temporary.context)

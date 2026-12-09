@@ -83,6 +83,21 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     }) })
     assert.equal(posted.status, 200)
     assert.equal((await posted.json()).data.newPrice, 99)
+    const sourcesPath = forecastPath.replace('/ota-hourly-forecast', '/ota-sources')
+    const sourceId = randomUUID()
+    const saveReview = await fetch(api + sourcesPath, { method: 'POST', headers: auth, body: JSON.stringify({
+      reasonCode: 'TEST_LOGIN_REVIEW', sources: [{ sourceId, displayName: '美团评价数据', platformCode: 'MEITUAN',
+        portalUrl: '', dataEndpointUrl: '', requestMethod: 'GET', requestPayloadJson: '',
+        enabled: true, pollIntervalMinutes: 120, rowVersion: 0 }],
+    }) })
+    assert.equal(saveReview.status, 200)
+    const refreshReview = await fetch(api + forecastPath.replace('/ota-hourly-forecast', '/ota-source-refreshes'), {
+      method: 'POST', headers: auth, body: JSON.stringify({ sourceId, reasonCode: 'TEST_LOGIN_REVIEW' }),
+    })
+    assert.equal((await refreshReview.json()).code, 'OTA_CLOUD_UNAVAILABLE')
+    const reviewStatus = (await (await fetch(api + sourcesPath, { headers: auth })).json()).data[0]
+    assert.equal(reviewStatus.lastErrorCode, 'OTA_CLOUD_UNAVAILABLE')
+    assert.equal(reviewStatus.lastRefreshStatus, 'FAILED')
   } finally {
     if (child.exitCode === null) { child.kill(); await once(child, 'exit') }
     await rm(root, { recursive: true, force: true })
@@ -93,6 +108,7 @@ test('cloud release packages only runtime sources and uses isolated local-socket
   const source = fileURLToPath(new URL('../../../', import.meta.url))
   const publish = await readFile(join(source, 'infra/ota-standalone-server/scripts/Publish-OtaStandaloneServer.ps1'), 'utf8')
   for (const file of ['ota-cloud-browser.mjs', 'ota-cloud-browser-client.mjs', 'ota-cloud-browser-worker.mjs', 'ota-cloud-browser-policy.mjs',
+    'meituan-login-review.mjs',
     'ctrip-data-contract.mjs', 'ctrip-data-engine.mjs', 'meituan-data-contract.mjs', 'meituan-data-engine.mjs',
     'meituan-forecast-source.mjs', 'ota-hourly-forecast-model.mjs', 'ota-hourly-forecast-pilot.mjs']) assert.ok(publish.includes(file))
   const service = await readFile(join(source, 'infra/ota-standalone-server/systemd/sifangguan-ota-cloud.service'), 'utf8')

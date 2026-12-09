@@ -1,4 +1,7 @@
-import { MEITUAN_DATA_RECIPES, assertMeituanScope, normalizeMeituanBusiness } from './meituan-data-contract.mjs'
+import { createHmac, randomBytes } from 'node:crypto'
+import { MEITUAN_DATA_RECIPES, assertMeituanScope, normalizeMeituanBusiness,
+  normalizeMeituanReviewPage } from './meituan-data-contract.mjs'
+import { summarizeMeituanCommentPages } from '../../uat/meituan-comment-browser-collector.mjs'
 
 // Uses the provider's already-authenticated page. No cookie export, injected
 // credentials, signature extraction, hidden login, or automatic 403 retries.
@@ -53,4 +56,150 @@ export const collectMeituanBusiness = async ({ frame, scope, period = 'LAST_7_DA
   if (response.issue || !response.root) throw new Error('MEITUAN_DATA_RESPONSE_UNAVAILABLE')
   await assertVisibleScope()
   return normalizeMeituanBusiness(response.root, query, scope, { period, observedAt: now().toISOString() })
+}
+
+const REVIEW_PAGE = '/ebooking/merchant/comment-manage-react'
+const REVIEW_LIMIT = 10
+const REVIEW_MAX_PAGES = 100
+const REVIEW_MAX_RESPONSE = 1024 * 1024
+const reviewFrame = response => {
+  try {
+    const frame = response.request().frame()
+    const url = new URL(frame.url())
+    return url.origin === MEITUAN_DATA_RECIPES.reviews.origin && url.pathname === REVIEW_PAGE ? frame : null
+  } catch { return null }
+}
+const reviewQuery = (response, scope, offset) => {
+  try {
+    const recipe = MEITUAN_DATA_RECIPES.reviews
+    const url = new URL(response.url())
+    if (url.origin !== recipe.origin || url.pathname !== recipe.path || response.request().method() !== 'GET'
+      || !reviewFrame(response)) return null
+    const expected = { poiId: scope.poiId, partnerId: scope.partnerId,
+      replyType: '0', offset: String(offset), limit: String(REVIEW_LIMIT) }
+    for (const [key, value] of Object.entries(expected)) {
+      const actual = url.searchParams.getAll(key)
+      if (actual.length !== 1 || actual[0] !== String(value)) return null
+    }
+    return Object.fromEntries(url.searchParams)
+  } catch { return null }
+}
+const readReviewResponse = async (response, scope, offset) => {
+  if (response.status() !== 200) throw new Error(`MEITUAN_DATA_HTTP_${response.status()}`)
+  const query = reviewQuery(response, scope, offset)
+  if (!query) throw new Error('MEITUAN_DATA_REVIEW_SCOPE_UNVERIFIED')
+  const size = Number(response.headers()['content-length'])
+  if (size > REVIEW_MAX_RESPONSE) throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_TOO_LARGE')
+  const body = await response.body()
+  if (!body || body.length > REVIEW_MAX_RESPONSE) throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_UNAVAILABLE')
+  let root
+  try { root = JSON.parse(body.toString('utf8')) }
+  catch { throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_UNAVAILABLE') }
+  const normalized = normalizeMeituanReviewPage(root, query, scope)
+  if (normalized.page !== offset || normalized.limit !== REVIEW_LIMIT || normalized.replyFilter !== '0') {
+    throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_UNVERIFIED')
+  }
+  return { normalized, rawRows: root.data.commentList }
+}
+const timestampForDate = day => Date.parse(`${day}T12:00:00+08:00`)
+const nextReviewResponse = async (page, frame, scope, offset) => {
+  const advance = async () => {
+    const [response] = await Promise.all([
+      page.waitForResponse(next => Boolean(reviewQuery(next, scope, offset + 1)), { timeout: 10_000 }),
+      frame.locator('li.mtd-prime-pagination-next[title="下一页"]').click({ timeout: 4_000 }),
+    ])
+    return response
+  }
+  try { return await advance() }
+  catch (error) {
+    // The official review page sometimes opens a visible feature announcement
+    // over its pager. Close only that observed modal and retry the same page.
+    const close = frame.locator('.mtd-prime-modal-wrapper:visible button.mtd-prime-modal-close')
+    if (await close.count() !== 1) throw error
+    const active = await frame.locator('.mtd-prime-pagination-item-active').getAttribute('title')
+    if (active !== String(offset)) throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_UNVERIFIED')
+    await close.click({ timeout: 2_000 })
+    return advance()
+  }
+}
+
+// The official merchant UI issues each signed request. We observe its natural
+// responses and click its pager; we never replay a signature or copy cookies.
+export const collectMeituanReviews = async ({ page, scope, businessDate, assertScope,
+  now = () => new Date() }) => {
+  assertMeituanScope(scope, scope)
+  const parsedDate = typeof businessDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(businessDate)
+    ? new Date(`${businessDate}T00:00:00Z`) : null
+  if (typeof scope.propertyName !== 'string' || !scope.propertyName.trim()
+    || typeof assertScope !== 'function' || !parsedDate || !Number.isFinite(parsedDate.getTime())
+    || parsedDate.toISOString().slice(0, 10) !== businessDate) {
+    throw new Error('MEITUAN_DATA_REVIEW_INPUT_REQUIRED')
+  }
+  await assertScope(true)
+  let primaryError = null
+  try {
+    const [initialResponse] = await Promise.all([
+      page.waitForResponse(response => Boolean(reviewQuery(response, scope, 1)), { timeout: 10_000 }),
+      (async () => {
+        await page.getByText('评价管理', { exact: true }).filter({ visible: true }).first()
+          .locator('..').click({ timeout: 4_000 })
+        await page.getByText('评价管理', { exact: true }).filter({ visible: true }).last()
+          .locator('..').click({ timeout: 4_000 })
+      })(),
+    ])
+    let response = initialResponse
+    const pages = [], ids = new Set(), secret = randomBytes(32)
+    const monthStart = `${businessDate.slice(0, 7)}-01`
+    let previousDate = null, total = null, rawCount = 0, complete = false
+    for (let offset = 1; offset <= REVIEW_MAX_PAGES; offset++) {
+      const { normalized, rawRows } = await readReviewResponse(response, scope, offset)
+      if (total === null) total = normalized.totalAllTime
+      if (normalized.totalAllTime !== total || (total === 0 && rawRows.length !== 0)
+        || (total > 0 && rawRows.length === 0)) throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_UNVERIFIED')
+      const rows = []
+      for (let index = 0; index < rawRows.length; index++) {
+        const raw = rawRows[index], item = normalized.rows[index]
+        const id = raw?.id
+        if (!(typeof id === 'string' && id.length > 0 && id.length <= 100)
+          && !(typeof id === 'number' && Number.isFinite(id) && id > 0)) {
+          throw new Error('MEITUAN_DATA_REVIEW_ID_UNVERIFIED')
+        }
+        const digest = createHmac('sha256', secret).update(String(id)).digest('hex')
+        if (ids.has(digest)) throw new Error('MEITUAN_DATA_REVIEW_DUPLICATE')
+        ids.add(digest)
+        if (!item.publishedDate || item.score === null || !Number.isFinite(timestampForDate(item.publishedDate))
+          || (previousDate && item.publishedDate > previousDate)) {
+          throw new Error('MEITUAN_DATA_REVIEW_DATE_OR_SCORE_UNVERIFIED')
+        }
+        previousDate = item.publishedDate
+        rows.push({ commentTime: timestampForDate(item.publishedDate), score: item.score * 10 })
+      }
+      rawCount += rawRows.length
+      pages.push({ total, rows })
+      // A record before this month proves all current-month pages were read,
+      // provided the provider returned descending dates without duplicate IDs.
+      if (total === 0 || rawCount >= total || previousDate < monthStart) { complete = true; break }
+      if (rawRows.length < REVIEW_LIMIT || offset === REVIEW_MAX_PAGES) break
+      const frame = reviewFrame(response)
+      if (!frame) throw new Error('MEITUAN_DATA_REVIEW_PAGE_REQUIRED')
+      response = await nextReviewResponse(page, frame, scope, offset)
+    }
+    if (!complete) throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_INCOMPLETE')
+    const reviewMetrics = summarizeMeituanCommentPages({ pages, businessDate,
+      businessDateBasis: 'CLOUD_REQUESTED_DATE',
+      validStayedOrderCountThroughPreviousBusinessDate: null })
+    if (total === 0) reviewMetrics.paginationComplete = true
+    if (!reviewMetrics.paginationComplete) throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_INCOMPLETE')
+    return { observedAt: now().toISOString(), httpStatus: 200, rootType: 'OBJECT',
+      recordPath: '$.data.commentList', recordCount: rawCount, reviewMetrics }
+  } catch (error) { primaryError = error; throw error }
+  finally {
+    try {
+      await page.getByText('工作台', { exact: true }).filter({ visible: true }).first()
+        .locator('..').click({ timeout: 4_000 })
+      await assertScope(true)
+    } catch {
+      if (!primaryError) throw new Error('MEITUAN_DATA_REVIEW_RETURN_UNVERIFIED')
+    }
+  }
 }

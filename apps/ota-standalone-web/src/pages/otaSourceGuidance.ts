@@ -194,8 +194,44 @@ const GUIDANCE: Record<string, OtaSourceGuidance> = {
 
 export function otaSourceGuidance(
   errorCode: string | null | undefined,
+  meituanCloudReview = false,
 ): OtaSourceGuidance {
   const code = errorCode ?? 'OTA_REFRESH_FAILED'
+  if (meituanCloudReview) {
+    if (['OTA_CLOUD_LOGIN_OR_STORE_REQUIRED', 'OTA_CLOUD_SESSION_EXPIRED',
+      'MEITUAN_DATA_HTTP_401', 'MEITUAN_DATA_HTTP_403'].includes(code)) return {
+      reason: '美团评价未通过云端登录或门店权限核验',
+      fields: ['上方云端官方登录', '当前后台门店'],
+      action: '打开云端官方登录，确认可查看本店评价，再点击“核对登录与门店”后重试。',
+    }
+    if (['OTA_CLOUD_STORE_CHANGED', 'OTA_CLOUD_STORE_ALREADY_BOUND',
+      'OTA_CLOUD_STORE_CONFIRMATION_REQUIRED'].includes(code)) return {
+      reason: '美团官方页面与本店绑定未核对一致',
+      fields: ['官方门店名称', '当前后台门店'],
+      action: '在上方云端窗口切换到当前门店并完成门店核对，不要跨店采集。',
+    }
+    if (['OTA_CLOUD_UNAVAILABLE', 'OTA_CLOUD_COLLECTION_TIMEOUT',
+      'OTA_CLOUD_BUSY', 'OTA_CLOUD_IN_USE', 'OTA_CLOUD_CAPACITY_REACHED'].includes(code)) return {
+      reason: '美团云端评价采集暂未完成',
+      fields: ['云端采集状态'],
+      action: '等待当前任务结束后重试；若服务持续不可用，请联系平台管理员。',
+    }
+    if (code === 'MEITUAN_DATA_HTTP_429') return {
+      reason: '美团暂时限制评价请求频率',
+      fields: ['平台限流状态'],
+      action: '暂停重复刷新，等待平台恢复后再试。',
+    }
+    if (code.startsWith('MEITUAN_DATA_')) return {
+      reason: '美团评价页面或返回数据尚未通过核验',
+      fields: ['官方评价页面', '当前门店'],
+      action: '确认云端已登录本店且可查看评价；仍失败时保留错误编号，联系平台管理员核对接口适配。',
+    }
+    return {
+      reason: code.startsWith('OTA_CLOUD_') ? '美团云端评价采集未完成' : '美团评价上次刷新未完成',
+      fields: ['云端登录及门店核对状态'],
+      action: '本来源使用云端已核对登录，无需填写Cookie；请在上方核对门店后重新刷新。',
+    }
+  }
   return GUIDANCE[code] ?? {
     reason: `OTA刷新失败：${code}`,
     fields: ['Cookie', 'OTA数据接口网址', 'POST请求载荷'],
