@@ -9,9 +9,12 @@ export function ctripCloudState(view: OtaCloudBrowserView | null | undefined, no
   if (!view || view.platformCode !== 'CTRIP') return null
   if (view.busy || view.status === 'COLLECTING') return { tone: 'info', label: '云端采集中' }
   if (view.status === 'UNAVAILABLE') return { tone: 'error', label: '云端连接异常' }
-  if (['LOGIN_REQUIRED', 'STORE_MISMATCH', 'STORE_UNVERIFIED', 'COLLECTION_FAILED'].includes(view.status)
-    || view.lastAutomaticAttempt?.status === 'FAILED') return { tone: 'warning', label: '云端采集待修复' }
   const observed = Date.parse(view.latest?.completedAt ?? '')
+  const failedAt = Date.parse(view.lastAutomaticAttempt?.finishedAt ?? view.lastAutomaticAttempt?.attemptedAt ?? '')
+  const currentFailure = view.lastAutomaticAttempt?.status === 'FAILED'
+    && (!Number.isFinite(observed) || !Number.isFinite(failedAt) || failedAt >= observed)
+  if (['LOGIN_REQUIRED', 'STORE_MISMATCH', 'STORE_UNVERIFIED', 'COLLECTION_FAILED'].includes(view.status)
+    || currentFailure) return { tone: 'warning', label: '云端采集待修复' }
   if (!view.binding || !Number.isFinite(observed)) return { tone: 'muted', label: '云端待首次采集' }
   const day = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
   if (observed > now + 60_000 || now - observed > 3 * 60 * 60_000 || day(observed) !== day(now)) return { tone: 'warning', label: '云端数据待更新' }

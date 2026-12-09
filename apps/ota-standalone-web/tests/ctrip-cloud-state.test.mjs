@@ -33,3 +33,10 @@ test('partial, failed, expired and previous-day Ctrip results cannot appear heal
   assert.equal(api.ctripCloudState(previous, Date.parse('2026-12-09T16:01:00Z')).label, '云端数据待更新')
   assert.equal(api.ctripCloudState({ ...view(), binding: null }, now).label, '云端待首次采集')
 })
+
+test('a successful manual recovery supersedes an older automatic failure, never a newer failure', () => {
+  const restored = { ...view(), lastAutomaticAttempt: { status: 'FAILED', attemptedAt: '2026-12-09T10:25:00Z', finishedAt: '2026-12-09T10:26:00Z' } }
+  assert.equal(api.ctripCloudState(restored, now).label, '云端采集正常')
+  restored.lastAutomaticAttempt.finishedAt = '2026-12-09T10:59:00Z'
+  assert.equal(api.ctripCloudState(restored, now).label, '云端采集待修复')
+})

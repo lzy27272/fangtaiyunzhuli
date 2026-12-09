@@ -922,7 +922,7 @@ export function StoreDetailPage({
           {isCtripCloudStore(hotel) ? <section className="content-panel ota-cloud-panel">
             <div className="section-heading small"><div><h2>携程经营数据</h2><p>使用本店已核对的云端登录，独立于下方自定义 Cookie 来源。</p></div>
               <button className="text-link" onClick={() => openCollection('ota', null, 'CTRIP')} type="button">查看采集与登录</button></div>
-            {data.ctripCloud ? <><p role="status">{ctripCloudState(data.ctripCloud)?.label}{data.ctripCloud.automationEnabled ? ' · 每2小时自动采集，官方登录失效后需重新验证。' : ''}</p>
+            {data.ctripCloud ? <><p role="status">{ctripCloudState(data.ctripCloud)?.label}{data.ctripCloud.automationEnabled ? ' · 日间每2小时自动采集，官方登录失效后需重新验证。' : ''}</p>
               <CtripCloudDataSummary view={data.ctripCloud} /></> : <p role="status">携程云端状态暂不可用，请刷新状态。</p>}
           </section> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeOrders
