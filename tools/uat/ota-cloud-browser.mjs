@@ -6,7 +6,7 @@ import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
 import { projectMeituanLoginReviewSummary } from './meituan-login-review.mjs'
 import { collectMeituanBusiness, collectMeituanReviews } from '../labs/ota-browser/meituan-data-engine.mjs'
 import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
-  readMeituanYesterdayFunnel } from '../labs/ota-browser/meituan-forecast-source.mjs'
+  readMeituanYesterdayFunnel, readMeituanLiveComparisonCards } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { inspectMeituanBinding, observeMeituanBinding } from '../labs/ota-browser/meituan-store-binding.mjs'
 import { CLOUD_PILOTS, CLOUD_VIEWPORT, cloudPilotFor, cloudProfileId, cloudNetworkAllowed,
   cloudError, validateCloudEnvelope } from './ota-cloud-browser-policy.mjs'
@@ -41,7 +41,7 @@ const validMeituanIdentity = value => value?.state === 'READY'
 const matchesMeituanPilot = (identity, expected) => validMeituanIdentity(identity) && expected
   && identity.poiId === expected.poiId && identity.partnerId === expected.partnerId
   && compactName(identity.propertyName) === compactName(expected.propertyName)
-const projectAutomaticToday = (live, ms) => {
+const projectAutomaticToday = (live, ms, comparisons) => {
   const observed = Date.parse(live?.observedAt), updated = Date.parse(live?.sourceUpdatedAt)
   if (live?.period !== 'LIVE' || live.businessDate !== shanghaiDay(ms)
     || !Number.isFinite(observed) || !Number.isFinite(updated)
@@ -50,14 +50,28 @@ const projectAutomaticToday = (live, ms) => {
     || ![live.exposure, live.browse, live.paid].every(value => Number.isSafeInteger(value) && value >= 0)) {
     throw new Error('MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED')
   }
+  const peerUpdated = Date.parse(comparisons?.sourceUpdatedAt)
+  const peerObserved = Date.parse(comparisons?.observedAt)
+  const sameSnapshot = comparisons?.period === 'LIVE' && comparisons.businessDate === live.businessDate
+    && Number.isFinite(peerUpdated) && Number.isFinite(peerObserved)
+    && peerUpdated <= peerObserved && peerObserved <= ms + 60_000 && ms - peerObserved <= 70 * 60_000
+    && Math.floor(peerUpdated / 60_000) === Math.floor(updated / 60_000)
+  const cards = [
+    { id: 'EXPOSURE_UV', label: '曝光人数', value: live.exposure, displayValue: String(live.exposure), suffix: '人', sourceId: 'EXPOSURE_UV' },
+    { id: 'BROWSE_UV', label: '浏览人数', value: live.browse, displayValue: String(live.browse), suffix: '人', sourceId: 'INTENTION_UV' },
+    { id: 'PAID_ORDER_COUNT', label: '支付订单数', value: live.paid, displayValue: String(live.paid), suffix: '单', sourceId: 'PAY_ORDER_CNT' },
+  ].map(({ sourceId, ...card }) => {
+    const candidates = sameSnapshot && Array.isArray(comparisons.cards)
+      ? comparisons.cards.filter(source => source.id === sourceId && source.label === card.label && source.value === card.value) : []
+    if (candidates.length !== 1) return card
+    const source = candidates[0]
+    return { ...card, suffix: source.suffix, rank: source.rank, comparisons: source.comparisons,
+      peerSourceUpdatedAt: comparisons.sourceUpdatedAt }
+  })
   return { provider: 'MEITUAN', period: 'TODAY', businessDate: live.businessDate,
     observedAt: live.observedAt, sourceUpdatedAt: live.sourceUpdatedAt,
     publicationStatus: 'VERIFIED_LIVE', readyForAlerts: false,
-    cards: [
-      { id: 'EXPOSURE_UV', label: '曝光人数', value: live.exposure, displayValue: String(live.exposure), suffix: '人' },
-      { id: 'BROWSE_UV', label: '浏览人数', value: live.browse, displayValue: String(live.browse), suffix: '人' },
-      { id: 'PAID_ORDER_COUNT', label: '支付订单数', value: live.paid, displayValue: String(live.paid), suffix: '单' },
-    ] }
+    cards }
 }
 const HISTORICAL_PERIODS = ['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']
 const AUTOMATIC_PERIODS = new Set([...HISTORICAL_PERIODS, 'TODAY', 'BOOKING_HOURS'])
@@ -173,7 +187,8 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
   return pilotResult(datasets, new Date().toISOString())
 }
 
-const collectForecastSource = async ({ page, includeBooking, includeRoomNights, roomNightsOnly, scope, assertScope, now }) => {
+const collectForecastSource = async ({ page, includeBooking, includeRoomNights, includeComparisons = false,
+  roomNightsOnly, scope, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
   await assertScope(true)
   const roomNightResult = {}
@@ -191,13 +206,20 @@ const collectForecastSource = async ({ page, includeBooking, includeRoomNights, 
     issue = cloudError(error)
     await assertScope()
   }
+  let comparisons = null, comparisonsIssue = null
+  if (includeComparisons && live) {
+    try { comparisons = await readMeituanLiveComparisonCards({ frame, page, scope, now }) }
+    catch (error) { comparisonsIssue = cloudError(error) }
+    await assertScope()
+  }
   let booking = null, bookingIssue = null
   if (includeBooking) {
     try { booking = await readMeituanBookingHours({ frame, page, scope, now }) }
     catch (error) { bookingIssue = cloudError(error) }
   }
   await assertScope()
-  return { live, booking, bookingIssue, ...roomNightResult, ...(issue ? { issue } : {}) }
+  return { live, booking, bookingIssue, ...roomNightResult, ...(issue ? { issue } : {}),
+    ...(includeComparisons ? { comparisons, comparisonsIssue } : {}) }
 }
 
 const collectForecastDayClose = async ({ page, scope, businessDate, assertScope, now }) => {
@@ -252,7 +274,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     const datasets = {}, sourceIssues = {}
     let result
     try {
-      result = await readForecast({ page, scope: binding, includeBooking, assertScope, now: () => new Date(now()) })
+      result = await readForecast({ page, scope: binding, includeBooking, includeComparisons: true, assertScope, now: () => new Date(now()) })
     } catch (error) {
       sourceIssues.TODAY = cloudError(error)
       if (includeBooking) sourceIssues.BOOKING_HOURS = cloudError(error)
@@ -261,7 +283,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     if (result) {
       try {
         if (!result.live) throw new Error(result.issue ?? 'MEITUAN_DATA_FORECAST_LIVE_RESPONSE_MISSING')
-        datasets.TODAY = projectAutomaticToday(result.live, now())
+        datasets.TODAY = projectAutomaticToday(result.live, now(), result.comparisons)
+        if (result.comparisonsIssue) sourceIssues.TODAY_COMPARISONS = result.comparisonsIssue
       } catch (error) { sourceIssues.TODAY = cloudError(error) }
       if (includeBooking) {
         if (result.booking?.hours?.length === 24) datasets.BOOKING_HOURS = bookingDataset(result.booking)
@@ -494,9 +517,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           assertScope, progress: value => { session.progress = value } }
         const read = async () => {
           await assertHotelActive(pilot, key)
-          if (!pilot.store) return collect(options)
+          if (pilot.platformCode !== 'MEITUAN') return collect(options)
           options.progress({ phase: 'TODAY' })
-          const { datasets, sourceIssues } = await readTemplateMetrics({ ...options, includeBooking: true })
+          const { datasets, sourceIssues } = await readTemplateMetrics({ ...options, includeBooking: Boolean(pilot.store) })
           try { await assertHotelActive(pilot, key); Object.assign(datasets, (await collect(options)).datasets) }
           catch (error) { sourceIssues.HISTORICAL = cloudError(error) }
           const current = snapshots.get(key)?.latest

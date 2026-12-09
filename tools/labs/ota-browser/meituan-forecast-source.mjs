@@ -199,11 +199,7 @@ export const readMeituanYesterdayFunnel = async ({ frame, page, scope, businessD
   return projectMeituanYesterdayFunnel(root, { businessDate, observedAt: now().toISOString() })
 }
 
-export const projectMeituanLiveRoomNights = (root, observedAt) => {
-  const { cards, rtDataUpdateTime } = root?.data ?? {}
-  if (root?.status !== 0 || !Array.isArray(cards) || cards.length > 50) {
-    throw new Error('MEITUAN_DATA_ROOM_NIGHTS_UNVERIFIED')
-  }
+const liveBusinessClock = (rtDataUpdateTime, observedAt) => {
   const time = /^数据更新时间[：:]\s*(\d{4})\/(0[1-9]|1[0-2])\/(0[1-9]|[12]\d|3[01])\s+([01]\d|2[0-3]):([0-5]\d)$/u
     .exec(typeof rtDataUpdateTime === 'string' ? rtDataUpdateTime.trim() : '')
   if (!time) throw new Error('MEITUAN_DATA_ROOM_NIGHTS_TIME_UNVERIFIED')
@@ -214,7 +210,15 @@ export const projectMeituanLiveRoomNights = (root, observedAt) => {
     || new Date(source + 8 * HOUR).toISOString().slice(0, 16) !== local) {
     throw new Error('MEITUAN_DATA_ROOM_NIGHTS_TIME_UNVERIFIED')
   }
-  const clock = meituanRealtimeTimestamp(source, observedAt)
+  return meituanRealtimeTimestamp(source, observedAt)
+}
+
+export const projectMeituanLiveRoomNights = (root, observedAt) => {
+  const { cards, rtDataUpdateTime } = root?.data ?? {}
+  if (root?.status !== 0 || !Array.isArray(cards) || cards.length > 50) {
+    throw new Error('MEITUAN_DATA_ROOM_NIGHTS_UNVERIFIED')
+  }
+  const clock = liveBusinessClock(rtDataUpdateTime, observedAt)
   const count = (id, title) => {
     const matches = cards.filter(row => row?.id === id)
     const row = matches[0]
@@ -237,33 +241,102 @@ export const projectMeituanLiveRoomNights = (root, observedAt) => {
     sold: count('PAY_ROOMNIGHT', '销售间夜'), stayed: count('CONSUME_ROOMNIGHT_SPLIT_EX_7DAYS_REFUND', '入住间夜') }
 }
 
-export const readMeituanRoomNights = async ({ frame, page, scope, now = () => new Date() }) => {
-  verifyFrame(frame)
-  const readOnce = async () => {
-    await text(frame, '首页').first().waitFor({ timeout: 8000 })
-      .catch(() => { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED') })
-    const home = await requireOne(frame, '首页', 'MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED')
-    await home.click({ timeout: 4000 })
-    await text(frame, '基础经营').waitFor({ timeout: 5000 })
-      .catch(() => { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED') })
-    const controls = await controlGroup(await requireOne(frame, '基础经营'), LIVE_GROUP)
-    const clickPeriod = async label => {
-      const control = await requireOne(controls, label, 'MEITUAN_DATA_FORECAST_PERIOD_UNVERIFIED')
-      await control.click({ timeout: 4000 })
+const liveComparisonCards = [
+  ['EXPOSURE_UV', '曝光人数', '次'],
+  ['INTENTION_UV', '浏览人数', '人'],
+  ['PAY_ORDER_CNT', '支付订单数', '单'],
+]
+
+export const projectMeituanLiveComparisonCards = (root, observedAt) => {
+  const { cards, rtDataUpdateTime } = root?.data ?? {}
+  if (root?.status !== 0 || !Array.isArray(cards) || cards.length > 50) {
+    throw new Error('MEITUAN_DATA_COMPARISON_RESPONSE_UNVERIFIED')
+  }
+  const clock = liveBusinessClock(rtDataUpdateTime, observedAt)
+  const selected = liveComparisonCards.map(([id, label, suffix]) => {
+    const matches = cards.filter(row => row?.id === id)
+    if (matches.length !== 1) throw new Error(matches.length
+      ? 'MEITUAN_DATA_COMPARISON_CARD_DUPLICATE' : 'MEITUAN_DATA_COMPARISON_CARD_MISSING')
+    const card = matches[0]
+    if (card.title !== label || card.suffix !== suffix || (card.unit != null && card.unit !== '')) {
+      throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
     }
-    await clickPeriod('昨日')
-    const witness = page.waitForResponse(response => isMeituanLiveRoomNightsResponse(response, frame, scope),
-      { timeout: 7000 }).catch(() => null)
-    await clickPeriod('今日实时')
-    const response = await witness
-    if (!response) throw new Error('MEITUAN_DATA_ROOM_NIGHTS_RESPONSE_MISSING')
-    verifyFrame(frame)
-    if (response.status() !== 200) throw new Error(`MEITUAN_DATA_HTTP_${response.status()}`)
-    const bytes = await response.body()
-    if (bytes.length > 1024 * 1024) throw new Error('MEITUAN_DATA_ROOM_NIGHTS_UNVERIFIED')
-    let root
-    try { root = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_UNVERIFIED') }
-    return projectMeituanLiveRoomNights(root, now().toISOString())
+    const raw = card.value
+    const number = typeof raw === 'number' ? raw
+      : typeof raw === 'string' && /^\d+$/u.test(raw) ? Number(raw) : null
+    const value = Number.isSafeInteger(number) && number >= 0 && number <= 10_000_000 ? number : null
+    const attrs = card.extAttrs ?? []
+    if (!Array.isArray(attrs) || attrs.length > 10) throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
+    const comparisons = attrs.map(attr => {
+      const values = Array.isArray(attr?.values) ? attr.values : [attr?.values]
+      if (typeof attr?.key !== 'string' || attr.key.length > 40
+        || typeof attr?.name !== 'string' || attr.name.length > 60
+        || values.length > 8 || values.some(item => typeof item !== 'string' || item.length > 100)) {
+        throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
+      }
+      const scale = attr.name === '同行均值' ? attr.unit : null
+      if (scale != null && scale !== '' && scale !== '万' && scale !== '亿') {
+        throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
+      }
+      return { kind: attr.key, label: attr.name, values,
+        ...(scale === '万' || scale === '亿' ? { scale } : {}) }
+    })
+    const ranks = comparisons.filter(attr => attr.label === '同行排名')
+    if (ranks.length > 1) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
+    let rank = null
+    if (ranks.length) {
+      const rankText = ranks[0].values.length === 1 ? ranks[0].values[0] : null
+      if (rankText !== null && !['-', '—', '--', ''].includes(rankText)) {
+        const match = /^(\d+)\/(\d+)$/u.exec(rankText)
+        if (!match) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
+        const position = Number(match[1]), peers = Number(match[2])
+        if (!Number.isSafeInteger(position) || !Number.isSafeInteger(peers)
+          || position < 1 || peers < position) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
+        rank = { position, peers }
+      } else if (rankText === null) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
+    }
+    return { id, label, value, displayValue: value === null ? null : String(value), suffix, rank, comparisons }
+  })
+  return { ...clock, period: 'LIVE', cards: selected }
+}
+
+const readLiveBusinessResponse = async ({ frame, page, scope, now }) => {
+  verifyFrame(frame)
+  await text(frame, '首页').first().waitFor({ timeout: 8000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED') })
+  const home = await requireOne(frame, '首页', 'MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED')
+  await home.click({ timeout: 4000 })
+  await text(frame, '基础经营').waitFor({ timeout: 5000 })
+    .catch(() => { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_PAGE_REQUIRED') })
+  const controls = await controlGroup(await requireOne(frame, '基础经营'), LIVE_GROUP)
+  const clickPeriod = async label => {
+    const control = await requireOne(controls, label, 'MEITUAN_DATA_FORECAST_PERIOD_UNVERIFIED')
+    await control.click({ timeout: 4000 })
+  }
+  await clickPeriod('昨日')
+  const witness = page.waitForResponse(response => isMeituanLiveRoomNightsResponse(response, frame, scope),
+    { timeout: 7000 }).catch(() => null)
+  await clickPeriod('今日实时')
+  const response = await witness
+  if (!response) throw new Error('MEITUAN_DATA_ROOM_NIGHTS_RESPONSE_MISSING')
+  verifyFrame(frame)
+  if (response.status() !== 200) throw new Error(`MEITUAN_DATA_HTTP_${response.status()}`)
+  const bytes = await response.body()
+  if (bytes.length > 1024 * 1024) throw new Error('MEITUAN_DATA_ROOM_NIGHTS_UNVERIFIED')
+  let root
+  try { root = JSON.parse(bytes.toString('utf8')) } catch { throw new Error('MEITUAN_DATA_ROOM_NIGHTS_UNVERIFIED') }
+  return { root, observedAt: now().toISOString() }
+}
+
+export const readMeituanLiveComparisonCards = async ({ frame, page, scope, now = () => new Date() }) => {
+  const { root, observedAt } = await readLiveBusinessResponse({ frame, page, scope, now })
+  return projectMeituanLiveComparisonCards(root, observedAt)
+}
+
+export const readMeituanRoomNights = async ({ frame, page, scope, now = () => new Date() }) => {
+  const readOnce = async () => {
+    const { root, observedAt } = await readLiveBusinessResponse({ frame, page, scope, now })
+    return projectMeituanLiveRoomNights(root, observedAt)
   }
   try { return await readOnce() }
   catch (error) {

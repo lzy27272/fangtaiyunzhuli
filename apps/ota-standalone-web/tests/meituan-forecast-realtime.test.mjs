@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import {
   isMeituanLiveFunnelResponse, isMeituanLiveRoomNightsResponse, isMeituanWeeklyBookingResponse,
   isMeituanYesterdayFunnelResponse, projectMeituanLiveFunnel, projectMeituanYesterdayFunnel,
-  projectMeituanLiveRoomNights, projectMeituanWeeklyBookings, readMeituanRoomNights,
+  projectMeituanLiveRoomNights, projectMeituanLiveComparisonCards, projectMeituanWeeklyBookings,
+  readMeituanRoomNights, readMeituanLiveComparisonCards,
   readMeituanYesterdayFunnel,
 } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 
@@ -172,6 +173,98 @@ test('transient missing or empty room-night card is reconfirmed once in the same
     await assert.rejects(readMeituanRoomNights({ ...browser, scope, now: () => new Date(observedAt) }), error)
     assert.equal(browser.reads(), 1)
   }
+})
+
+const comparisonCards = () => [
+  { id: 'EXPOSURE_UV', title: '曝光人数', value: '2337', unit: null, suffix: '次', extAttrs: [
+    { key: 'COMPARE', name: '较上期', values: ['+', '121.73%'] },
+    { key: 'TEXT', name: '同行排名', values: ['4/21'] },
+    { key: 'TEXT', name: '同行均值', values: '1480.86', unit: null },
+  ] },
+  { id: 'INTENTION_UV', title: '浏览人数', value: '229', unit: null, suffix: '人', extAttrs: [
+    { key: 'TEXT', name: '同行排名', values: ['4/21'] },
+    { key: 'TEXT', name: '同行均值', values: '136.9', unit: null },
+  ] },
+  { id: 'PAY_ORDER_CNT', title: '支付订单数', value: '16', unit: null, suffix: '单', extAttrs: [
+    { key: 'COMPARE', name: '较上期', values: ['-'] },
+    { key: 'TEXT', name: '同行排名', values: ['6/21'] },
+    { key: 'TEXT', name: '同行均值', values: '11.1', unit: null },
+  ] },
+  // A different metric's rank must never be assigned to payment count.
+  { id: 'PAY_ORDER_CNT_UV', title: '支付转化率', value: '6.99', unit: null, suffix: '%', extAttrs: [
+    { key: 'TEXT', name: '同行排名', values: ['14/21'] },
+  ] },
+]
+const comparisonRoot = cards => ({ status: 0, data: {
+  rtDataUpdateTime: '数据更新时间：2026/12/09 14:44', cards,
+} })
+const comparisonObserved = '2026-12-09T06:44:27.743Z'
+
+test('live business cards preserve the three exact metrics, rank and peer average without mixing conversion rate', () => {
+  const result = projectMeituanLiveComparisonCards(comparisonRoot(comparisonCards()), comparisonObserved)
+  assert.equal(result.period, 'LIVE')
+  assert.equal(result.businessDate, '2026-12-09')
+  assert.equal(result.sourceUpdatedAt, '2026-12-09T06:44:00.000Z')
+  assert.deepEqual(result.cards.map(card => [card.id, card.value, card.suffix, card.rank]), [
+    ['EXPOSURE_UV', 2337, '次', { position: 4, peers: 21 }],
+    ['INTENTION_UV', 229, '人', { position: 4, peers: 21 }],
+    ['PAY_ORDER_CNT', 16, '单', { position: 6, peers: 21 }],
+  ])
+  assert.deepEqual(result.cards[0].comparisons[2],
+    { kind: 'TEXT', label: '同行均值', values: ['1480.86'] })
+  assert.deepEqual(result.cards[2].comparisons[0],
+    { kind: 'COMPARE', label: '较上期', values: ['-'] })
+})
+
+test('live comparison cards reject duplicates, wrong labels and stale dates; unknown value stays null', () => {
+  const cards = comparisonCards()
+  const unknown = structuredClone(cards)
+  unknown[1].value = '-'
+  assert.equal(projectMeituanLiveComparisonCards(comparisonRoot(unknown), comparisonObserved).cards[1].value, null)
+  for (const marker of ['-', '—', '--', '']) {
+    const partiallyUnpublished = structuredClone(cards)
+    partiallyUnpublished[0].extAttrs[1].values = [marker]
+    partiallyUnpublished[0].extAttrs[2].unit = '万'
+    const result = projectMeituanLiveComparisonCards(comparisonRoot(partiallyUnpublished), comparisonObserved)
+    assert.equal(result.cards[0].rank, null)
+    assert.deepEqual(result.cards[0].comparisons[2],
+      { kind: 'TEXT', label: '同行均值', values: ['1480.86'], scale: '万' })
+    assert.deepEqual(result.cards[1].rank, { position: 4, peers: 21 })
+  }
+  for (const [mutate, issue] of [
+    [rows => rows.push(rows[0]), /CARD_DUPLICATE/],
+    [rows => { rows[1].title = '支付转化率' }, /CARD_SCHEMA_UNVERIFIED/],
+    [rows => { rows[2].extAttrs[1].values = ['22/21'] }, /RANK_UNVERIFIED/],
+    [rows => { rows[0].extAttrs[1].values = ['0/21'] }, /RANK_UNVERIFIED/],
+    [rows => { rows[0].extAttrs[2].unit = '千' }, /CARD_SCHEMA_UNVERIFIED/],
+    [rows => rows.splice(0, 1), /CARD_MISSING/],
+  ]) {
+    const rows = structuredClone(cards)
+    mutate(rows)
+    assert.throws(() => projectMeituanLiveComparisonCards(comparisonRoot(rows), comparisonObserved), issue)
+  }
+  assert.throws(() => projectMeituanLiveComparisonCards(comparisonRoot(cards),
+    '2026-12-09T08:00:01.000Z'), /UPDATE_STALE/)
+  assert.throws(() => projectMeituanLiveComparisonCards(comparisonRoot(cards),
+    '2026-12-10T06:44:27.743Z'), /DATE_MISMATCH/)
+})
+
+test('live comparison reader uses the official scoped basic-business page, with no room-night requirement', async () => {
+  const clicks = []
+  const merchant = { url: () => 'https://eb.meituan.com/newhb-sub-app/data-center-pc/index.html' }
+  merchant.getByText = label => {
+    const element = { filter: () => element, first: () => element, count: async () => 1,
+      waitFor: async () => {}, click: async () => { clicks.push(label) }, locator: () => merchant }
+    return element
+  }
+  const home = 'https://eb.meituan.com/api/v1/ebooking/home/businessData?poiId=123456&partnerId=654321&dataScope=vpoi&deviceType=1&dateRange=0'
+  const official = { ...response(home, merchant), status: () => 200,
+    body: async () => Buffer.from(JSON.stringify(comparisonRoot(comparisonCards()))) }
+  const page = { waitForResponse: async predicate => { assert.equal(predicate(official), true); return official } }
+  const result = await readMeituanLiveComparisonCards({ frame: merchant, page, scope,
+    now: () => new Date(comparisonObserved) })
+  assert.deepEqual(clicks, ['首页', '昨日', '今日实时'])
+  assert.deepEqual(result.cards.map(card => card.value), [2337, 229, 16])
 })
 
 test('the booking curve requires a scoped 7-day report and exactly 24 valid hours', () => {

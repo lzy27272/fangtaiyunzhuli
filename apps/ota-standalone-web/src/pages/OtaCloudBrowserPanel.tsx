@@ -24,12 +24,27 @@ const MEITUAN_SOURCE_LABELS = {
   TODAY: '今日实时曝光／浏览／支付',
   BOOKING_HOURS: '24小时预订分布',
   HISTORICAL: '昨日／近7天／近30天卡片',
+  TODAY_COMPARISONS: '今日同行排名与均值',
 } as const
+
+const sameMinute = (a?: string, b?: string) => {
+  const first = a ? Date.parse(a) : NaN
+  const second = b ? Date.parse(b) : NaN
+  return Number.isFinite(first) && Number.isFinite(second) && Math.floor(first / 60_000) === Math.floor(second / 60_000)
+}
+type CloudCard = { id: string; label: string; displayValue: string | null; suffix?: string; scale?: string;
+  rank?: { position: number; peers: number } | null;
+  comparisons?: { kind: string; label: string; values: string[]; scale?: string }[]; peerSourceUpdatedAt?: string }
+const comparisonText = (item: NonNullable<CloudCard['comparisons']>[number], suffix?: string) => {
+  const raw = item.values.join(' ')
+  return item.label === '同行均值' && item.values.length === 1 && /^-?\d[\d,]*(?:\.\d+)?$/.test(item.values[0])
+    ? `${raw}${item.scale ?? ''}${suffix ?? ''}` : raw
+}
 
 function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
   const attempt = view.lastAutomaticAttempt
   if (!view.automationEnabled || !attempt) return null
-  const label = (key: keyof typeof MEITUAN_SOURCE_LABELS) => {
+  const label = (key: 'TODAY' | 'BOOKING_HOURS' | 'HISTORICAL') => {
     const source = attempt.sources?.[key]
     const name = MEITUAN_SOURCE_LABELS[key]
     if (!source) return null
@@ -53,7 +68,7 @@ function DataSummary({ view }: { view: OtaCloudBrowserView }) {
       <li key={key}>{MEITUAN_SOURCE_LABELS[key as keyof typeof MEITUAN_SOURCE_LABELS] ?? key} · {ERRORS[issue] ?? issue}</li>
     ))}</ul> : null}
     {Object.entries(view.latest.datasets).map(([key, raw]) => {
-      const dataset = raw as { status?: string; observedAt?: string; businessDate?: string; sourceUpdatedAt?: string; publicationStatus?: string; data?: Record<string, unknown>; reviewMetrics?: { monthlyGoodCount: number; goodCountThroughPreviousBusinessDate: number; fetchedRowCount: number; fetchedPageCount: number; paginationComplete: boolean }; cards?: { id: string; label: string; displayValue: string | null; suffix?: string; scale?: string; rank?: { position: number; peers: number } }[] }
+      const dataset = raw as { status?: string; observedAt?: string; businessDate?: string; sourceUpdatedAt?: string; publicationStatus?: string; data?: Record<string, unknown>; reviewMetrics?: { monthlyGoodCount: number; goodCountThroughPreviousBusinessDate: number; fetchedRowCount: number; fetchedPageCount: number; paginationComplete: boolean }; cards?: CloudCard[] }
       const label = ({ TODAY: '今日实时（曝光、浏览、支付）', BOOKING_HOURS: MEITUAN_SOURCE_LABELS.BOOKING_HOURS, YESTERDAY: '昨日', LAST_7_DAYS: '近7天', LAST_30_DAYS: '近30天', inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈', ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as Record<string, string>)[key] ?? key
       const data = dataset.data
       const reviews = dataset.status === 'COMPLETE' ? dataset.reviewMetrics : undefined
@@ -64,9 +79,15 @@ function DataSummary({ view }: { view: OtaCloudBrowserView }) {
         : key === 'reviews' && data ? `累计点评 ${value('total')} 条，综合评分 ${value('rating')}。累计值不是当月好评数量。`
         : key === 'inventory' && Array.isArray(data?.rooms) ? `${data.rooms.length} 个房型；${String(data.startDate)} 至 ${String(data.endDate)}。`
         : key === 'traffic' && data ? `${String(data.startDate)} 至 ${String(data.endDate)}，本店与竞争圈流量已分别保留。` : null
-      return <section key={key}><h5>{label}</h5>{dataset.observedAt ? <p>采集于 {new Date(dataset.observedAt).toLocaleString('zh-CN')}</p> : null}{key === 'TODAY' && dataset.sourceUpdatedAt ? <p>平台日期 {dataset.businessDate} · 来源更新 {new Date(dataset.sourceUpdatedAt).toLocaleString('zh-CN')}</p> : null}{dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED' ? <p>平台日期口径待核验，仅供试点对照。</p> : null}{dataset.cards ? <dl>{dataset.cards.map(card => <div key={card.id}>
-        <dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale}{card.suffix}{card.rank ? ` · 同行 ${card.rank.position}/${card.rank.peers}` : ''}</dd>
-      </div>)}</dl> : <><span>{dataset.status === 'COMPLETE' ? '已完成采集' : '待核对完整性'}</span>{detail ? <p>{detail}</p> : null}</>}</section>
+      return <section key={key}><h5>{label}</h5>{dataset.observedAt ? <p>采集于 {new Date(dataset.observedAt).toLocaleString('zh-CN')}</p> : null}{key === 'TODAY' && dataset.sourceUpdatedAt ? <p>平台日期 {dataset.businessDate} · 来源更新 {new Date(dataset.sourceUpdatedAt).toLocaleString('zh-CN')}</p> : null}{dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED' ? <p>平台日期口径待核验，仅供试点对照。</p> : null}{dataset.cards ? <dl>{dataset.cards.map(card => {
+          const peerVerified = key !== 'TODAY' || sameMinute(card.peerSourceUpdatedAt, dataset.sourceUpdatedAt)
+          const comparisons = peerVerified ? card.comparisons?.filter((item) => item.label === '同行均值' || item.label === '较上期') : undefined
+          return <div key={card.id}>
+            <dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale}{card.suffix}</dd>
+            {peerVerified && card.rank ? <p><small>同行排名 {card.rank.position}/{card.rank.peers}</small></p> : key === 'TODAY' ? <p><small>同行排名待采集</small></p> : null}
+            {comparisons?.map((item) => <p key={`${item.kind}:${item.label}`}><small>{item.label} {comparisonText(item, card.suffix)}</small></p>)}
+          </div>
+        })}</dl> : <><span>{dataset.status === 'COMPLETE' ? '已完成采集' : '待核对完整性'}</span>{detail ? <p>{detail}</p> : null}</>}</section>
     })}
   </div>
 }

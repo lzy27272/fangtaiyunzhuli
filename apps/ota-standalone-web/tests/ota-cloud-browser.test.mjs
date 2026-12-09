@@ -364,6 +364,62 @@ test('009 room-night retries skip the funnel and report a sanitized failure', as
   } finally { await f.cleanup() }
 })
 
+test('manual and scheduled live cards attach peers only to the same metric, value and source minute', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  let clock = Date.parse('2026-12-09T02:26:15Z'), mode = 'VALID'
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    collect: async () => { throw new Error('MEITUAN_DATA_HTTP_403') },
+    readForecast: async ({ scope, includeComparisons }) => {
+      assert.equal(scope.poiId, pilot.poiId)
+      assert.equal(includeComparisons, true)
+      const businessDate = '2026-12-09', updated = new Date(clock - 15_000).toISOString()
+      const cards = [
+        { id: 'PAY_ORDER_CNT', label: '支付订单数', value: 3, suffix: '单', rank: { position: 6, peers: 21 } },
+        { id: 'EXPOSURE_UV', label: '曝光人数', value: 100, suffix: '次', rank: { position: 4, peers: 21 } },
+        { id: 'INTENTION_UV', label: '浏览人数', value: 20, suffix: '人', rank: { position: 5, peers: 21 } },
+      ].map(card => ({ ...card, comparisons: [{ kind: 'TEXT', label: '同行均值', values: ['10.5'] }] }))
+      if (mode === 'WRONG_METRIC') Object.assign(cards[0], { id: 'PAY_ORDER_CNT_UV', label: '支付转化率', rank: { position: 14, peers: 21 } })
+      if (mode === 'WRONG_VALUE') cards.forEach(card => { card.value += 1 })
+      return { live: { period: 'LIVE', businessDate, observedAt: new Date(clock).toISOString(),
+        sourceUpdatedAt: updated, exposure: 100, browse: 20, paid: 3 },
+      comparisons: mode === 'UNAVAILABLE' ? null : { period: 'LIVE',
+        businessDate: mode === 'WRONG_DATE' ? '2026-12-08' : businessDate,
+        observedAt: new Date(clock).toISOString(), sourceUpdatedAt: mode === 'WRONG_MINUTE'
+          ? new Date(clock - 120_000).toISOString() : updated, cards },
+      comparisonsIssue: mode === 'UNAVAILABLE' ? 'MEITUAN_DATA_HTTP_403' : null }
+    } })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'collect', sessionId: opened.sessionId }))
+    let manual
+    for (let attempt = 0; attempt < 20; attempt++) {
+      manual = await f.manager.execute(request(pilot))
+      if (!manual.busy) break
+      await delay(10)
+    }
+    assert.deepEqual(manual.latest.datasets.TODAY.cards.map(card => card.rank.position), [4, 5, 6])
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    for (const scenario of ['VALID', 'WRONG_METRIC', 'WRONG_DATE', 'WRONG_MINUTE', 'WRONG_VALUE', 'UNAVAILABLE']) {
+      mode = scenario
+      assert.equal(await f.manager.autoTick(), true)
+      const { latest } = await f.manager.execute(request(pilot))
+      const cards = latest.datasets.TODAY.cards
+      assert.deepEqual(cards.map(card => card.value), [100, 20, 3])
+      if (mode === 'VALID') {
+        assert.deepEqual(cards.map(card => card.rank.position), [4, 5, 6])
+        assert.equal(cards[0].suffix, '次')
+        assert.equal(cards[0].comparisons[0].values[0], '10.5')
+      } else if (mode === 'WRONG_METRIC') {
+        assert.equal(cards[2].rank, undefined)
+        assert.equal(cards[0].rank.position, 4)
+      } else assert.ok(cards.every(card => card.rank === undefined))
+      if (mode === 'UNAVAILABLE') assert.equal(latest.sourceIssues.TODAY_COMPARISONS, 'MEITUAN_DATA_HTTP_403')
+      clock += 2 * 60 * 60_000
+    }
+  } finally { await f.cleanup() }
+})
+
 test('009 automatic collection uses a saved scoped profile, reports TODAY separately, and preserves good data on failure', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
   let clock = Date.parse('2026-11-24T02:26:00.000Z') // Beijing 10:26

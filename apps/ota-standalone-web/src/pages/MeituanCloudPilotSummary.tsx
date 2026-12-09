@@ -1,7 +1,12 @@
 import { useEffect, useState } from 'react'
 import { loadOtaCloudBrowsers, type HotelContext, type OtaCloudBrowserView } from '../api/business'
 
-type PilotCard = { id: string; label: string; displayValue: string | null; scale?: string | null; suffix?: string | null }
+type PilotCard = {
+  id: string; label: string; displayValue: string | null; scale?: string | null; suffix?: string | null
+  rank?: { position: number; peers: number } | null
+  comparisons?: { kind: string; label: string; values: string[]; scale?: string }[]
+  peerSourceUpdatedAt?: string
+}
 type PilotDataset = {
   provider?: string
   period?: string
@@ -15,6 +20,16 @@ type PilotDataset = {
 
 const shanghaiDay = (ms: number) => new Date(ms + 8 * 60 * 60_000).toISOString().slice(0, 10)
 const validTime = (value?: string) => value && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null
+const sameMinute = (a?: string, b?: string) => {
+  const first = validTime(a)
+  const second = validTime(b)
+  return first !== null && second !== null && Math.floor(first / 60_000) === Math.floor(second / 60_000)
+}
+const comparisonText = (item: NonNullable<PilotCard['comparisons']>[number], suffix?: string | null) => {
+  const raw = item.values.join(' ')
+  return item.label === '同行均值' && item.values.length === 1 && /^-?\d[\d,]*(?:\.\d+)?$/.test(item.values[0])
+    ? `${raw}${item.scale ?? ''}${suffix ?? ''}` : raw
+}
 const displayTime = (value?: string) => {
   const ms = validTime(value)
   return ms === null ? '未记录' : new Intl.DateTimeFormat('zh-CN', {
@@ -31,9 +46,14 @@ const sourceIssue = (code?: string) => ({
 }[code ?? ''] ?? code ?? '请核对官方登录')
 
 function PilotCards({ dataset }: { dataset: PilotDataset }) {
-  return <dl className="meituan-cloud-pilot-metrics">{dataset.cards?.map((card) => (
-    <div key={card.id}><dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale ?? ''}{card.suffix ?? ''}</dd></div>
-  ))}</dl>
+  return <dl className="meituan-cloud-pilot-metrics">{dataset.cards?.map((card) => {
+    const peerVerified = dataset.period !== 'TODAY' || sameMinute(card.peerSourceUpdatedAt, dataset.sourceUpdatedAt)
+    const comparisons = peerVerified ? card.comparisons?.filter((item) => item.label === '同行均值' || item.label === '较上期') : undefined
+    return <div key={card.id}><dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale ?? ''}{card.suffix ?? ''}</dd>
+      {peerVerified && card.rank ? <p><small>同行排名 {card.rank.position}/{card.rank.peers}</small></p> : dataset.period === 'TODAY' ? <p><small>同行排名待采集</small></p> : null}
+      {comparisons?.map((item) => <p key={`${item.kind}:${item.label}`}><small>{item.label} {comparisonText(item, card.suffix)}</small></p>)}
+    </div>
+  })}</dl>
 }
 
 export function MeituanCloudPilotSummaryView({ view, nowMs = Date.now() }: {

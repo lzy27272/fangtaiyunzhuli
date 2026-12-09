@@ -17,6 +17,15 @@ runInNewContext(output, {
   exports, Date, Intl,
   require: id => id === '../api/business' ? { loadOtaCloudBrowsers: async () => [] } : require(id),
 })
+const detailSource = readFileSync(new URL('../src/pages/OtaCloudBrowserPanel.tsx', import.meta.url), 'utf8')
+  .replace('function DataSummary(', 'export function DataSummary(')
+const detailExports = {}
+runInNewContext(ts.transpileModule(detailSource, {
+  compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
+}).outputText, {
+  exports: detailExports, Date, Intl,
+  require: id => id === '../api/business' ? {} : require(id),
+})
 
 const nowMs = Date.parse('2026-11-24T05:00:00.000Z')
 const view = {
@@ -35,6 +44,7 @@ const view = {
   } },
 }
 const render = value => renderToStaticMarkup(createElement(exports.MeituanCloudPilotSummaryView, { view: value, nowMs }))
+const renderDetail = value => renderToStaticMarkup(createElement(detailExports.DataSummary, { view: value }))
 
 test('009 overview separates verified today and unverified yesterday with source times and per-source failure', () => {
   const html = render(view)
@@ -49,6 +59,41 @@ test('009 overview separates verified today and unverified yesterday with source
   assert.match(html, /本轮未更新：平台拒绝读取/u)
   assert.match(html, /240人/u)
   assert.match(html, /不参与 KPI 或企业微信预警/u)
+})
+
+test('verified same-minute peer data stays on its own live metric card with original comparison values', () => {
+  const ranked = structuredClone(view)
+  ranked.latest.datasets.TODAY.cards = [
+    { id: 'EXPOSURE_UV', label: '曝光人数', displayValue: '2445', suffix: '次',
+      peerSourceUpdatedAt: '2026-11-24T04:56:50.000Z', rank: { position: 4, peers: 21 },
+      comparisons: [{ kind: 'PEER_AVERAGE', label: '同行均值', values: ['2400'], scale: '万' },
+        { kind: 'PREVIOUS_PERIOD', label: '较上期', values: ['+', '1.53%'] }] },
+    { id: 'BROWSE_UV', label: '浏览人数', displayValue: '243', suffix: '人',
+      peerSourceUpdatedAt: '2026-11-24T04:56:10.000Z', rank: { position: 4, peers: 21 },
+      comparisons: [{ kind: 'PEER_AVERAGE', label: '同行均值', values: ['250'] }] },
+    { id: 'PAID_ORDER_COUNT', label: '支付订单数', displayValue: '19', suffix: '单',
+      peerSourceUpdatedAt: '2026-11-24T04:56:00.000Z', rank: { position: 6, peers: 21 },
+      comparisons: [{ kind: 'PEER_AVERAGE', label: '同行均值', values: ['17'] }] },
+  ]
+  for (const html of [render(ranked), renderDetail(ranked)]) {
+    assert.match(html, /曝光人数[\s\S]*?同行排名 4\/21[\s\S]*?同行均值 2400万次[\s\S]*?较上期 \+ 1\.53%/u)
+    assert.match(html, /浏览人数[\s\S]*?同行排名 4\/21[\s\S]*?同行均值 250人/u)
+    assert.match(html, /支付订单数[\s\S]*?同行排名 6\/21[\s\S]*?同行均值 17单/u)
+    assert.doesNotMatch(html, /较上期 \+ 1\.53%次/u)
+  }
+})
+
+test('a mismatched live peer minute is withheld while existing historical rank remains visible', () => {
+  const mismatched = structuredClone(view)
+  mismatched.latest.datasets.TODAY.cards[0].rank = { position: 6, peers: 21 }
+  mismatched.latest.datasets.TODAY.cards[0].peerSourceUpdatedAt = '2026-11-24T04:57:00.000Z'
+  mismatched.latest.datasets.TODAY.cards[0].comparisons = [{ kind: 'PEER_AVERAGE', label: '同行均值', values: ['8'] }]
+  mismatched.latest.datasets.YESTERDAY.cards[0].rank = { position: 7, peers: 21 }
+  for (const html of [render(mismatched), renderDetail(mismatched)]) {
+    assert.match(html, /支付订单数[\s\S]*?同行排名待采集/u)
+    assert.match(html, /浏览人数[\s\S]*?同行排名 7\/21/u)
+    assert.doesNotMatch(html, /同行均值 8单|同行排名 6\/21/u)
+  }
 })
 
 test('previous-day snapshots and unverified live cards cannot masquerade as today or yesterday', () => {
