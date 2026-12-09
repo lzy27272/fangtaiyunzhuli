@@ -202,6 +202,54 @@ test('Meituan review polling no longer depends on the PMS denominator', () => {
   ), false)
 })
 
+test('transient Meituan cloud review failures retry after ten minutes without bypassing source gates', () => {
+  const source = {
+    enabled: true,
+    platformCode: 'MEITUAN',
+    displayName: '美团评价',
+    dataEndpointUrl: '',
+    pollIntervalMinutes: 720,
+    lastRefreshStatus: 'FAILED',
+    lastRefreshAt: '2026-12-09T10:00:00.000Z',
+  }
+  for (const lastErrorCode of [
+    'OTA_CLOUD_OPERATION_FAILED', 'OTA_CLOUD_BUSY', 'OTA_CLOUD_IN_USE',
+    'OTA_CLOUD_UNAVAILABLE', 'OTA_CLOUD_TIMEOUT', 'OTA_CLOUD_COLLECTION_TIMEOUT',
+    'MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT',
+  ]) {
+    const failed = { ...source, lastErrorCode }
+    assert.equal(otaSourcePollingDue(failed, new Date('2026-12-09T10:09:59.999Z')), false, lastErrorCode)
+    assert.equal(otaSourcePollingDue(failed, new Date('2026-12-09T10:10:00.000Z')), true, lastErrorCode)
+  }
+  const transient = { ...source, lastErrorCode: 'OTA_CLOUD_OPERATION_FAILED' }
+  assert.equal(otaSourcePollingDue({ ...transient, enabled: false }, new Date('2026-12-09T10:10:00.000Z')), false)
+  assert.equal(otaSourcePollingDue({ ...transient, pollIntervalMinutes: 31 }, new Date('2026-12-09T10:10:00.000Z')), false)
+  const order = { ...transient, displayName: '美团订单',
+    dataEndpointUrl: 'https://eb.meituan.com/api/v1/ebooking/orders/list' }
+  assert.equal(otaSourcePollingDue(order, new Date('2026-12-09T10:10:00.000Z')), false)
+  assert.equal(otaSourcePollingDue(order, new Date('2026-12-09T22:00:00.000Z')), true)
+})
+
+test('Meituan review login, store and schema failures keep the configured interval', () => {
+  const source = {
+    enabled: true,
+    platformCode: 'MEITUAN',
+    displayName: '美团评价',
+    dataEndpointUrl: '',
+    pollIntervalMinutes: 120,
+    lastRefreshStatus: 'FAILED',
+    lastRefreshAt: '2026-12-09T10:00:00.000Z',
+  }
+  for (const lastErrorCode of [
+    'OTA_CLOUD_LOGIN_OR_STORE_REQUIRED', 'OTA_CLOUD_STORE_CHANGED',
+    'MEITUAN_DATA_REVIEW_PAGINATION_UNVERIFIED',
+  ]) {
+    const failed = { ...source, lastErrorCode }
+    assert.equal(otaSourcePollingDue(failed, new Date('2026-12-09T10:10:00.000Z')), false, lastErrorCode)
+    assert.equal(otaSourcePollingDue(failed, new Date('2026-12-09T12:00:00.000Z')), true, lastErrorCode)
+  }
+})
+
 test('legacy review and order summaries are due once for OTA pairing', () => {
   const review = {
     enabled: true,

@@ -8,39 +8,96 @@ const row = (id, date, accurateScore = 48, poiName = scope.propertyName) => ({
   id, poiName, accurateScore, commentTime: day(date), consumeTime: day(date),
   userName: 'PRIVATE_GUEST', comment: 'PRIVATE_COMMENT',
 })
-const responseFor = (frame, offset, rows, { total = 12, status = 200 } = {}) => {
+const responseFor = (frame, offset, rows, { total = 12, status = 200, replyType = 0 } = {}) => {
   const url = new URL('https://me.meituan.com/api/gw/v1/base/comments/queryGeneralCommentInfo')
   for (const [key, value] of Object.entries({ poiId: scope.poiId, partnerId: scope.partnerId,
-    offset, limit: 10, replyType: 0, mtgsig: 'PRIVATE_SIGNATURE' })) url.searchParams.set(key, value)
+    offset, limit: 10, replyType, mtgsig: 'PRIVATE_SIGNATURE' })) url.searchParams.set(key, value)
   return { url: () => url.href, status: () => status, headers: () => ({}),
     request: () => ({ method: () => 'GET', frame: () => frame }),
     body: async () => Buffer.from(JSON.stringify({ code: 10000,
       data: { total, offset, limit: 10, commentList: rows } })) }
 }
-const fakePage = makeResponses => {
+const withReplyType = (response, replyType) => ({ ...response, url: () => {
+  const url = new URL(response.url())
+  url.searchParams.set('replyType', String(replyType))
+  return url.href
+} })
+const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200, freshReplyType = 0,
+  nextReplyType = 0, noFreshResponse = false, activeAfterAll = '全部评价',
+  activeAfterNext = '全部评价', modalVisible: initialModalVisible = false } = {}) => {
   const calls = [], waiters = []
-  let responses
+  let responses, activeTab = '全部评价', offset = 1, modalVisible = initialModalVisible
   const emit = response => {
-    for (const waiter of waiters.splice(0)) {
-      if (waiter.predicate(response)) waiter.resolve(response)
-      else waiter.reject(new Error('TEST_RESPONSE_UNEXPECTED'))
+    for (const waiter of [...waiters]) {
+      if (!waiter.predicate(response)) continue
+      waiters.splice(waiters.indexOf(waiter), 1)
+      clearTimeout(waiter.timer)
+      waiter.resolve(response)
     }
   }
   const frame = { url: () => 'https://me.meituan.com/ebooking/merchant/comment-manage-react#/home',
-    locator: selector => ({ click: async () => {
+    locator: selector => {
+      if (selector === '.mtd-prime-tabs-nav-item' || selector === '.mtd-prime-tabs-nav-item-active') {
+        return { filter: ({ hasText }) => {
+          const tab = ['全部评价', '有图评价'].find(name => hasText.test(`${name}(12)`))
+          assert.ok(tab)
+          return {
+            click: async () => {
+              assert.equal(selector, '.mtd-prime-tabs-nav-item')
+              calls.push(tab === '全部评价' ? 'all' : 'pictures')
+              activeTab = tab === '全部评价' ? activeAfterAll : tab
+              offset = 1
+              if (tab === '全部评价' && !noFreshResponse) emit(withReplyType(responses[0], freshReplyType))
+            },
+            getAttribute: async attribute => {
+              assert.equal(attribute, 'class')
+              return activeTab === tab ? 'mtd-prime-tabs-nav-item-active' : ''
+            },
+            waitFor: async ({ state }) => {
+              assert.equal(state, 'visible')
+              assert.equal(activeTab, tab)
+            },
+          }
+        } }
+      }
+      if (selector === '.mtd-prime-modal-wrapper:visible button.mtd-prime-modal-close') {
+        return { count: async () => modalVisible ? 1 : 0,
+          click: async () => { modalVisible = false; calls.push('dismiss') } }
+      }
+      if (selector === '.mtd-prime-pagination-item-active') {
+        return { getAttribute: async attribute => { assert.equal(attribute, 'title'); return String(offset) } }
+      }
       assert.equal(selector, 'li.mtd-prime-pagination-next[title="下一页"]')
-      calls.push('next')
-      emit(responses[calls.filter(call => call === 'next').length])
-    } }) }
+      return { click: async () => {
+        if (modalVisible) { calls.push('blocked'); throw new Error('MODAL_INTERCEPTED_CLICK') }
+        calls.push('next')
+        offset++
+        activeTab = activeAfterNext
+        emit(withReplyType(responses[offset - 1], nextReplyType))
+      } }
+    } }
   responses = makeResponses(frame)
   const locator = name => ({ filter: () => ({
     first: () => ({ locator: () => ({ click: async () => {
       calls.push(name === '工作台' ? 'return' : 'root')
     } }) }),
-    last: () => ({ locator: () => ({ click: async () => { calls.push('review'); emit(responses[0]) } }) }),
+    last: () => ({ locator: () => ({ click: async () => {
+      calls.push('review')
+      for (const replyType of startupReplyTypes) {
+        emit(responseFor(frame, 1, [], { total: 0, replyType, status: startupStatus }))
+      }
+    } }) }),
   }) })
   const page = { getByText: locator,
-    waitForResponse: predicate => new Promise((resolve, reject) => waiters.push({ predicate, resolve, reject })) }
+    waitForResponse: predicate => new Promise((resolve, reject) => {
+      const waiter = { predicate, resolve, timer: setTimeout(() => {
+        waiters.splice(waiters.indexOf(waiter), 1)
+        const error = new Error('TEST_RESPONSE_TIMEOUT')
+        error.name = 'TimeoutError'
+        reject(error)
+      }, 20) }
+      waiters.push(waiter)
+    }) }
   return { page, frame, emit, calls }
 }
 const collect = fixture => collectMeituanReviews({ page: fixture.page, scope,
@@ -54,7 +111,7 @@ test('cloud reader follows official review UI, reaches month boundary and return
     responseFor(frame, 2, [row(11, '2026-12-01', 50), row(12, '2026-11-30', 29)]),
   ])
   const result = await collect(fixture)
-  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'next', 'return', 'scope'])
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'next', 'return', 'scope'])
   assert.equal(result.recordCount, 12)
   assert.equal(result.reviewMetrics.monthlyGoodCount, 10)
   assert.equal(result.reviewMetrics.goodCountThroughPreviousBusinessDate, 10)
@@ -65,30 +122,56 @@ test('cloud reader follows official review UI, reaches month boundary and return
   assert.equal(Object.hasOwn(result, 'rows'), false)
 })
 
+test('startup all response is discarded after official page switches to a remembered filter', async () => {
+  const fixture = fakePage(frame => [
+    responseFor(frame, 1, [row(1, '2026-12-08')], { total: 1 }),
+  ], { startupReplyTypes: [0, 3] })
+  const result = await collect(fixture)
+  assert.equal(result.recordCount, 1)
+  assert.equal(result.reviewMetrics.monthlyGoodCount, 1)
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'return', 'scope'])
+})
+
+test('remembered filtered startup also requires a fresh all-review response', async () => {
+  const fixture = fakePage(frame => [
+    responseFor(frame, 1, [row(1, '2026-12-08')], { total: 1 }),
+  ], { startupReplyTypes: [3] })
+  const result = await collect(fixture)
+  assert.equal(result.recordCount, 1)
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'return', 'scope'])
+})
+
+test('provider 403 on startup stops before switching official review tabs', async () => {
+  const fixture = fakePage(frame => [responseFor(frame, 1, [row(1, '2026-12-08')], { total: 1 })],
+    { startupStatus: 403 })
+  await assert.rejects(collect(fixture), /HTTP_403/)
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'return', 'scope'])
+})
+
 test('visible official feature modal can be closed once before retrying the same page', async () => {
   const fixture = fakePage(frame => [
     responseFor(frame, 1, Array.from({ length: 10 }, (_, index) => row(index + 1, '2026-12-08'))),
     responseFor(frame, 2, [row(11, '2026-12-01'), row(12, '2026-11-30')]),
-  ])
-  let modalVisible = true
-  fixture.frame.locator = selector => {
-    if (selector === '.mtd-prime-modal-wrapper:visible button.mtd-prime-modal-close') {
-      return { count: async () => modalVisible ? 1 : 0,
-        click: async () => { modalVisible = false; fixture.calls.push('dismiss') } }
-    }
-    if (selector === '.mtd-prime-pagination-item-active') {
-      return { getAttribute: async () => '1' }
-    }
-    assert.equal(selector, 'li.mtd-prime-pagination-next[title="下一页"]')
-    return { click: async () => {
-      if (modalVisible) { fixture.calls.push('blocked'); throw new Error('MODAL_INTERCEPTED_CLICK') }
-      fixture.calls.push('next')
-      fixture.emit(responseFor(fixture.frame, 2, [row(11, '2026-12-01'), row(12, '2026-11-30')]))
-    } }
-  }
+  ], { modalVisible: true })
   const result = await collect(fixture)
-  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'blocked', 'dismiss', 'next', 'return', 'scope'])
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'blocked', 'dismiss', 'next', 'return', 'scope'])
   assert.equal(result.reviewMetrics.paginationComplete, true)
+})
+
+test('wrong official filter or missing fresh all-review response fails closed', async () => {
+  const first = Array.from({ length: 10 }, (_, index) => row(index + 1, '2026-12-08'))
+  for (const { options, expected } of [
+    { options: { activeAfterAll: '有图评价' }, expected: /FILTER_UNVERIFIED/ },
+    { options: { freshReplyType: 3 }, expected: /RESPONSE_TIMEOUT/ },
+    { options: { noFreshResponse: true }, expected: /RESPONSE_TIMEOUT/ },
+    { options: { nextReplyType: 3 }, expected: /RESPONSE_TIMEOUT/ },
+    { options: { activeAfterNext: '有图评价' }, expected: /FILTER_UNVERIFIED/ },
+  ]) {
+    const fixture = fakePage(frame => [responseFor(frame, 1, first),
+      responseFor(frame, 2, [row(11, '2026-11-30'), row(12, '2026-11-29')])], options)
+    await assert.rejects(collect(fixture), expected)
+    assert.equal(fixture.calls.at(-2), 'return')
+  }
 })
 
 test('foreign review and provider 403 fail closed and return to the workbench', async () => {
@@ -98,7 +181,7 @@ test('foreign review and provider 403 fail closed and return to the workbench', 
   ]) {
     const fixture = fakePage(frame => [responseFor(frame, 1, rows, { total: 1, status })])
     await assert.rejects(collect(fixture), expected)
-    assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'return', 'scope'])
+    assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'return', 'scope'])
   }
 })
 

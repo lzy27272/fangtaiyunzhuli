@@ -4,6 +4,16 @@ import { isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 export const OTA_DEFAULT_POLL_INTERVAL_MINUTES = 120
 export const OTA_INCOMPLETE_RANK_RETRY_MINUTES = 10
 export const OTA_SCHEDULER_STARTUP_GRACE_MILLISECONDS = 90_000
+const MEITUAN_REVIEW_TRANSIENT_RETRY_MINUTES = 10
+const MEITUAN_REVIEW_TRANSIENT_ERRORS = new Set([
+  'OTA_CLOUD_OPERATION_FAILED',
+  'OTA_CLOUD_BUSY',
+  'OTA_CLOUD_IN_USE',
+  'OTA_CLOUD_UNAVAILABLE',
+  'OTA_CLOUD_TIMEOUT',
+  'OTA_CLOUD_COLLECTION_TIMEOUT',
+  'MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT',
+])
 const FLIGGY_AGGREGATION_VERSION = 6
 const CTRIP_ORDER_PATH = '/restapi/soa2/27204/queryorderlist'
 const CTRIP_SESSION_CLASSIFICATION_FIX_CUTOFF = Date.parse(
@@ -53,6 +63,10 @@ export const otaSourcePollingDue = (
     ? now.getTime()
     : new Date(now).getTime()
   if (!Number.isFinite(currentTime)) return false
+  if (isMeituanLoginReviewSource(source) && source.lastRefreshStatus === 'FAILED'
+    && MEITUAN_REVIEW_TRANSIENT_ERRORS.has(source.lastErrorCode)) {
+    return currentTime - observedAt >= MEITUAN_REVIEW_TRANSIENT_RETRY_MINUTES * 60_000
+  }
   if (isMeituanLoginReviewSource(source) && source.lastRefreshStatus === 'COMPLETE'
     && !source.lastSummary?.reviewMetrics) return true
   if (

@@ -69,14 +69,17 @@ const reviewFrame = response => {
     return url.origin === MEITUAN_DATA_RECIPES.reviews.origin && url.pathname === REVIEW_PAGE ? frame : null
   } catch { return null }
 }
-const reviewQuery = (response, scope, offset) => {
+const reviewQuery = (response, scope, offset, replyType = '0') => {
   try {
     const recipe = MEITUAN_DATA_RECIPES.reviews
     const url = new URL(response.url())
     if (url.origin !== recipe.origin || url.pathname !== recipe.path || response.request().method() !== 'GET'
       || !reviewFrame(response)) return null
     const expected = { poiId: scope.poiId, partnerId: scope.partnerId,
-      replyType: '0', offset: String(offset), limit: String(REVIEW_LIMIT) }
+      offset: String(offset), limit: String(REVIEW_LIMIT) }
+    const filters = url.searchParams.getAll('replyType')
+    if (filters.length !== 1 || !/^[0-7]$/u.test(filters[0])
+      || (replyType !== null && filters[0] !== replyType)) return null
     for (const [key, value] of Object.entries(expected)) {
       const actual = url.searchParams.getAll(key)
       if (actual.length !== 1 || actual[0] !== String(value)) return null
@@ -102,7 +105,31 @@ const readReviewResponse = async (response, scope, offset) => {
   return { normalized, rawRows: root.data.commentList }
 }
 const timestampForDate = day => Date.parse(`${day}T12:00:00+08:00`)
+const allReviewTab = frame => frame.locator('.mtd-prime-tabs-nav-item')
+  .filter({ hasText: /^全部评价[（(][0-9]+[)）]$/u })
+const assertAllReviews = async frame => {
+  if (!frame) throw new Error('MEITUAN_DATA_REVIEW_PAGE_REQUIRED')
+  if (!/\bmtd-prime-tabs-nav-item-active\b/u.test(await allReviewTab(frame).getAttribute('class', { timeout: 4_000 }) ?? '')) {
+    throw new Error('MEITUAN_DATA_REVIEW_FILTER_UNVERIFIED')
+  }
+}
+const selectAllReviews = async (page, frame, scope) => {
+  // The page can replace its startup "all" response with remembered unreplied
+  // reviews. Switch read-only tabs to request a fresh, explicit all-review page.
+  const pictures = frame.locator('.mtd-prime-tabs-nav-item')
+    .filter({ hasText: /^有图评价[（(][0-9]+[)）]$/u })
+  await pictures.click({ timeout: 10_000 })
+  await frame.locator('.mtd-prime-tabs-nav-item-active')
+    .filter({ hasText: /^有图评价[（(][0-9]+[)）]$/u }).waitFor({ state: 'visible', timeout: 4_000 })
+  const [response] = await Promise.all([
+    page.waitForResponse(next => Boolean(reviewQuery(next, scope, 1)), { timeout: 10_000 }),
+    allReviewTab(frame).click({ timeout: 4_000 }),
+  ])
+  await assertAllReviews(frame)
+  return response
+}
 const nextReviewResponse = async (page, frame, scope, offset) => {
+  await assertAllReviews(frame)
   const advance = async () => {
     const [response] = await Promise.all([
       page.waitForResponse(next => Boolean(reviewQuery(next, scope, offset + 1)), { timeout: 10_000 }),
@@ -138,8 +165,8 @@ export const collectMeituanReviews = async ({ page, scope, businessDate, assertS
   await assertScope(true)
   let primaryError = null
   try {
-    const [initialResponse] = await Promise.all([
-      page.waitForResponse(response => Boolean(reviewQuery(response, scope, 1)), { timeout: 10_000 }),
+    const [startupResponse] = await Promise.all([
+      page.waitForResponse(response => Boolean(reviewQuery(response, scope, 1, null)), { timeout: 10_000 }),
       (async () => {
         await page.getByText('评价管理', { exact: true }).filter({ visible: true }).first()
           .locator('..').click({ timeout: 4_000 })
@@ -147,12 +174,16 @@ export const collectMeituanReviews = async ({ page, scope, businessDate, assertS
           .locator('..').click({ timeout: 4_000 })
       })(),
     ])
-    let response = initialResponse
+    if (startupResponse.status() !== 200) throw new Error(`MEITUAN_DATA_HTTP_${startupResponse.status()}`)
+    const initialFrame = reviewFrame(startupResponse)
+    if (!initialFrame) throw new Error('MEITUAN_DATA_REVIEW_PAGE_REQUIRED')
+    let response = await selectAllReviews(page, initialFrame, scope)
     const pages = [], ids = new Set(), secret = randomBytes(32)
     const monthStart = `${businessDate.slice(0, 7)}-01`
     let previousDate = null, total = null, rawCount = 0, complete = false
     for (let offset = 1; offset <= REVIEW_MAX_PAGES; offset++) {
       const { normalized, rawRows } = await readReviewResponse(response, scope, offset)
+      await assertAllReviews(reviewFrame(response))
       if (total === null) total = normalized.totalAllTime
       if (normalized.totalAllTime !== total || (total === 0 && rawRows.length !== 0)
         || (total > 0 && rawRows.length === 0)) throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_UNVERIFIED')
@@ -192,8 +223,11 @@ export const collectMeituanReviews = async ({ page, scope, businessDate, assertS
     if (!reviewMetrics.paginationComplete) throw new Error('MEITUAN_DATA_REVIEW_PAGINATION_INCOMPLETE')
     return { observedAt: now().toISOString(), httpStatus: 200, rootType: 'OBJECT',
       recordPath: '$.data.commentList', recordCount: rawCount, reviewMetrics }
-  } catch (error) { primaryError = error; throw error }
-  finally {
+  } catch (error) {
+    primaryError = error?.name === 'TimeoutError'
+      ? new Error('MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT') : error
+    throw primaryError
+  } finally {
     try {
       await page.getByText('工作台', { exact: true }).filter({ visible: true }).first()
         .locator('..').click({ timeout: 4_000 })
