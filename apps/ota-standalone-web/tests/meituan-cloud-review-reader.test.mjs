@@ -12,28 +12,36 @@ const responseFor = (frame, offset, rows, { total = 12, status = 200, replyType 
   const url = new URL('https://me.meituan.com/api/gw/v1/base/comments/queryGeneralCommentInfo')
   for (const [key, value] of Object.entries({ poiId: scope.poiId, partnerId: scope.partnerId,
     offset, limit: 10, replyType, mtgsig: 'PRIVATE_SIGNATURE' })) url.searchParams.set(key, value)
+  const request = { url: () => url.href, method: () => 'GET', frame: () => frame }
   return { url: () => url.href, status: () => status, headers: () => ({}),
-    request: () => ({ method: () => 'GET', frame: () => frame }),
+    request: () => request,
     body: async () => Buffer.from(JSON.stringify({ code: 10000,
       data: { total, offset, limit: 10, commentList: rows } })) }
 }
-const withReplyType = (response, replyType) => ({ ...response, url: () => {
+const withReplyType = (response, replyType) => {
   const url = new URL(response.url())
   url.searchParams.set('replyType', String(replyType))
-  return url.href
-} })
+  const request = { ...response.request(), url: () => url.href }
+  return { ...response, url: () => url.href, request: () => request }
+}
 const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200, freshReplyType = 0,
-  nextReplyType = 0, noFreshResponse = false, activeAfterAll = '全部评价',
+  nextReplyType = 0, noFreshResponse = false, lateStartupResponseAtAll = false,
+  activeAfterAll = '全部评价',
   activeAfterNext = '全部评价', modalVisible: initialModalVisible = false } = {}) => {
-  const calls = [], waiters = []
-  let responses, activeTab = '全部评价', offset = 1, modalVisible = initialModalVisible
-  const emit = response => {
+  const calls = [], responseWaiters = [], requestWaiters = []
+  let responses, startupResponse, activeTab = '全部评价', offset = 1, modalVisible = initialModalVisible
+  const notify = (waiters, item) => {
     for (const waiter of [...waiters]) {
-      if (!waiter.predicate(response)) continue
+      if (!waiter.predicate(item)) continue
       waiters.splice(waiters.indexOf(waiter), 1)
       clearTimeout(waiter.timer)
-      waiter.resolve(response)
+      waiter.resolve(item)
     }
+  }
+  const emitResponse = response => notify(responseWaiters, response)
+  const emit = response => {
+    notify(requestWaiters, response.request())
+    emitResponse(response)
   }
   const frame = { url: () => 'https://me.meituan.com/ebooking/merchant/comment-manage-react#/home',
     locator: selector => {
@@ -47,6 +55,7 @@ const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200,
               calls.push(tab === '全部评价' ? 'all' : 'pictures')
               activeTab = tab === '全部评价' ? activeAfterAll : tab
               offset = 1
+              if (tab === '全部评价' && lateStartupResponseAtAll) emitResponse(startupResponse)
               if (tab === '全部评价' && !noFreshResponse) emit(withReplyType(responses[0], freshReplyType))
             },
             getAttribute: async attribute => {
@@ -84,20 +93,24 @@ const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200,
     last: () => ({ locator: () => ({ click: async () => {
       calls.push('review')
       for (const replyType of startupReplyTypes) {
-        emit(responseFor(frame, 1, [], { total: 0, replyType, status: startupStatus }))
+        const response = responseFor(frame, 1, [], { total: 0, replyType, status: startupStatus })
+        if (!startupResponse) startupResponse = response
+        emit(response)
       }
     } }) }),
   }) })
+  const waitFor = (waiters, predicate) => new Promise((resolve, reject) => {
+    const waiter = { predicate, resolve, timer: setTimeout(() => {
+      waiters.splice(waiters.indexOf(waiter), 1)
+      const error = new Error('TEST_RESPONSE_TIMEOUT')
+      error.name = 'TimeoutError'
+      reject(error)
+    }, 20) }
+    waiters.push(waiter)
+  })
   const page = { getByText: locator,
-    waitForResponse: predicate => new Promise((resolve, reject) => {
-      const waiter = { predicate, resolve, timer: setTimeout(() => {
-        waiters.splice(waiters.indexOf(waiter), 1)
-        const error = new Error('TEST_RESPONSE_TIMEOUT')
-        error.name = 'TimeoutError'
-        reject(error)
-      }, 20) }
-      waiters.push(waiter)
-    }) }
+    waitForRequest: predicate => waitFor(requestWaiters, predicate),
+    waitForResponse: predicate => waitFor(responseWaiters, predicate) }
   return { page, frame, emit, calls }
 }
 const collect = fixture => collectMeituanReviews({ page: fixture.page, scope,
@@ -146,6 +159,13 @@ test('provider 403 on startup stops before switching official review tabs', asyn
     { startupStatus: 403 })
   await assert.rejects(collect(fixture), /HTTP_403/)
   assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'return', 'scope'])
+})
+
+test('late startup all-review response cannot impersonate a fresh tab click', async () => {
+  const fixture = fakePage(frame => [responseFor(frame, 1, [row(1, '2026-12-08')], { total: 1 })],
+    { lateStartupResponseAtAll: true, noFreshResponse: true })
+  await assert.rejects(collect(fixture), /MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT/)
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'return', 'scope'])
 })
 
 test('visible official feature modal can be closed once before retrying the same page', async () => {

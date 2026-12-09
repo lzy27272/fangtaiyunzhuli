@@ -105,6 +105,21 @@ const readReviewResponse = async (response, scope, offset) => {
   return { normalized, rawRows: root.data.commentList }
 }
 const timestampForDate = day => Date.parse(`${day}T12:00:00+08:00`)
+const clickReviewPage = async (page, scope, offset, click) => {
+  let clickedRequest
+  const [response] = await Promise.all([
+    page.waitForResponse(next => next.request() === clickedRequest
+      && Boolean(reviewQuery(next, scope, offset)), { timeout: 10_000 }),
+    page.waitForRequest(request => {
+      // Match a request that starts with this click, not a late startup response.
+      if (!reviewQuery({ url: () => request.url(), request: () => request }, scope, offset)) return false
+      clickedRequest = request
+      return true
+    }, { timeout: 10_000 }),
+    click(),
+  ])
+  return response
+}
 const allReviewTab = frame => frame.locator('.mtd-prime-tabs-nav-item')
   .filter({ hasText: /^全部评价[（(][0-9]+[)）]$/u })
 const assertAllReviews = async frame => {
@@ -121,22 +136,15 @@ const selectAllReviews = async (page, frame, scope) => {
   await pictures.click({ timeout: 10_000 })
   await frame.locator('.mtd-prime-tabs-nav-item-active')
     .filter({ hasText: /^有图评价[（(][0-9]+[)）]$/u }).waitFor({ state: 'visible', timeout: 4_000 })
-  const [response] = await Promise.all([
-    page.waitForResponse(next => Boolean(reviewQuery(next, scope, 1)), { timeout: 10_000 }),
-    allReviewTab(frame).click({ timeout: 4_000 }),
-  ])
+  const response = await clickReviewPage(page, scope, 1,
+    () => allReviewTab(frame).click({ timeout: 4_000 }))
   await assertAllReviews(frame)
   return response
 }
 const nextReviewResponse = async (page, frame, scope, offset) => {
   await assertAllReviews(frame)
-  const advance = async () => {
-    const [response] = await Promise.all([
-      page.waitForResponse(next => Boolean(reviewQuery(next, scope, offset + 1)), { timeout: 10_000 }),
-      frame.locator('li.mtd-prime-pagination-next[title="下一页"]').click({ timeout: 4_000 }),
-    ])
-    return response
-  }
+  const advance = () => clickReviewPage(page, scope, offset + 1,
+    () => frame.locator('li.mtd-prime-pagination-next[title="下一页"]').click({ timeout: 4_000 }))
   try { return await advance() }
   catch (error) {
     // The official review page sometimes opens a visible feature announcement
