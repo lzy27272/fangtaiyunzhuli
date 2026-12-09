@@ -499,7 +499,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       if (body.action === 'collect') {
         session.collecting = true; session.status = 'COLLECTING'
         const assertScope = async (allowLoading = false) => {
-          const deadline = Date.now() + (pilot.store && allowLoading ? 15_000 : 0)
+          const deadline = Date.now() + (allowLoading ? CLOUD_LOGIN_READY_WAIT_MS : 0)
           for (;;) {
             if (session.closed || sessions.get(key) !== session) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
             await assertHotelActive(pilot, key)

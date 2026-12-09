@@ -364,6 +364,42 @@ test('009 room-night retries skip the funnel and report a sanitized failure', as
   } finally { await f.cleanup() }
 })
 
+test('manual 009 collection waits for the merchant frame after navigation and still rejects a changed store', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  let loading = false, changed = false
+  const f = await fixture({
+    inspect: async () => {
+      if (changed) return { state: 'STORE_MISMATCH' }
+      if (loading) { loading = false; return { state: 'LOGIN_REQUIRED' } }
+      return ready(pilot)
+    },
+    readForecast: async ({ assertScope }) => {
+      loading = true
+      await assertScope(true)
+      const observedAt = new Date().toISOString()
+      return { live: { period: 'LIVE', businessDate: new Date(Date.now() + 8 * 60 * 60_000).toISOString().slice(0, 10),
+        observedAt, sourceUpdatedAt: observedAt, exposure: 1, browse: 1, paid: 0 } }
+    },
+  })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'collect', sessionId: opened.sessionId }))
+    let state
+    for (let attempt = 0; attempt < 40; attempt++) {
+      state = await f.manager.execute(request(pilot))
+      if (!state.busy) break
+      await delay(20)
+    }
+    assert.equal(state.latest.datasets.TODAY.cards[2].value, 0)
+    assert.equal(state.lastErrorCode, null)
+    changed = true
+    const rejected = await f.manager.execute(request(pilot, { action: 'collect', sessionId: opened.sessionId }))
+    assert.equal(rejected.status, 'STORE_MISMATCH')
+    assert.equal(rejected.lastErrorCode, 'OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+  } finally { await f.cleanup() }
+})
+
 test('manual and scheduled live cards attach peers only to the same metric, value and source minute', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
   let clock = Date.parse('2026-12-09T02:26:15Z'), mode = 'VALID'
