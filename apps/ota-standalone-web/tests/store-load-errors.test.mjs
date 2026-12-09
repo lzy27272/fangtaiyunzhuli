@@ -52,7 +52,8 @@ test('store detail counts only actual requests and preserves successful prior da
     new URL('../src/pages/StoreConsolePage.tsx', import.meta.url),
     'utf8',
   )
-  assert.match(source, /const requestedResults = canConfigure \? results : results\.slice\(1\)/u)
+  assert.match(source, /const actualResults = isCtripCloudStore\(hotel\) \? results : results\.slice\(0, -1\)/u)
+  assert.match(source, /const requestedResults = canConfigure \? actualResults : actualResults\.slice\(1\)/u)
   assert.match(source, /setData\(\(current\) => \(\{/u)
   assert.match(source, /current\.monitor/u)
   assert.match(source, /businessReadFailureSummary/u)
