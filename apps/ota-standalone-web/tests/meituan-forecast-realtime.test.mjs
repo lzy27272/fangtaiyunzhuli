@@ -221,6 +221,15 @@ test('live comparison cards reject duplicates, wrong labels and stale dates; unk
   const unknown = structuredClone(cards)
   unknown[1].value = '-'
   assert.equal(projectMeituanLiveComparisonCards(comparisonRoot(unknown), comparisonObserved).cards[1].value, null)
+  const unpublishedPaid = structuredClone(cards)
+  unpublishedPaid[2].value = '-'
+  unpublishedPaid[2].unit = '-'
+  unpublishedPaid[2].extAttrs[1].values = ['-']
+  const partial = projectMeituanLiveComparisonCards(comparisonRoot(unpublishedPaid), comparisonObserved)
+  assert.deepEqual(partial.cards[0].rank, { position: 4, peers: 21 })
+  assert.deepEqual(partial.cards[1].rank, { position: 4, peers: 21 })
+  assert.equal(partial.cards[2].rank, null)
+  assert.equal(partial.cards[2].value, null)
   for (const marker of ['-', '—', '--', '']) {
     const partiallyUnpublished = structuredClone(cards)
     partiallyUnpublished[0].extAttrs[1].values = [marker]

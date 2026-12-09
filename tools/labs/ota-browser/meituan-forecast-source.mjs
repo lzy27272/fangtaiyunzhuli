@@ -258,10 +258,13 @@ export const projectMeituanLiveComparisonCards = (root, observedAt) => {
     if (matches.length !== 1) throw new Error(matches.length
       ? 'MEITUAN_DATA_COMPARISON_CARD_DUPLICATE' : 'MEITUAN_DATA_COMPARISON_CARD_MISSING')
     const card = matches[0]
-    if (card.title !== label || card.suffix !== suffix || (card.unit != null && card.unit !== '')) {
+    const raw = card.value
+    const unavailable = raw == null || ['', '-', '—', '--'].includes(raw)
+    const unavailableUnit = unavailable && card.unit === '-'
+    if (card.title !== label || card.suffix !== suffix
+      || (card.unit != null && card.unit !== '' && !unavailableUnit)) {
       throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
     }
-    const raw = card.value
     const number = typeof raw === 'number' ? raw
       : typeof raw === 'string' && /^\d+$/u.test(raw) ? Number(raw) : null
     const value = Number.isSafeInteger(number) && number >= 0 && number <= 10_000_000 ? number : null
