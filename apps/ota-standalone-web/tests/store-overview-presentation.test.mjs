@@ -6,13 +6,13 @@ const storePageUrl = new URL('../src/pages/StoreConsolePage.tsx', import.meta.ur
 const consoleUiUrl = new URL('../src/components/ConsoleUi.tsx', import.meta.url)
 const otaPanelUrl = new URL('../src/pages/OtaOperatingDataPanel.tsx', import.meta.url)
 
-test('store overview renders only configured OTA sources with icons and direct actions', async () => {
+test('store overview renders configured sources and bound cloud channels with direct actions', async () => {
   const [storePage, consoleUi] = await Promise.all([
     readFile(storePageUrl, 'utf8'),
     readFile(consoleUiUrl, 'utf8'),
   ])
 
-  assert.match(storePage, /const otaSources = configuredOtaSources\(summary\.otaSources\)/u)
+  assert.match(storePage, /const otaSources = platformStatuses\(summary\.otaSources, summary\.cloudViews, summary\.cloudReadError\)/u)
   assert.match(storePage, /\{otaSources\.map\(\(source\) =>/u)
   assert.doesNotMatch(storePage, /\(\['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN'\] as const\)\.map/u)
   assert.match(storePage, /<PlatformIcon name=\{source\.platformCode as PlatformIconName\}/u)
@@ -45,7 +45,7 @@ test('store detail renders every configured OTA data result instead of status on
   assert.match(storePage, /onOpenSource=\{openOtaSource\}/u)
   assert.match(storePage, /latestSuccessfulCollectionAt\(/u)
   assert.match(storePage, /openCollection\('ota', source\.sourceId, source\.platformCode\)/u)
-  assert.match(storePage, /state !== 'READY' && state !== 'DISABLED'/u)
+  assert.match(storePage, /source\.state\.tone === 'error' \|\| source\.state\.tone === 'warning'/u)
   assert.match(otaPanel, /groupOtaOperatingSources\(sources\)/u)
   assert.match(otaPanel, /group\.sources\.map/u)
   assert.match(otaPanel, /summary\.recordCount/u)

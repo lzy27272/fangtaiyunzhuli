@@ -160,7 +160,7 @@ export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
   </div>
 }
 
-function DataSummary({ view }: { view: OtaCloudBrowserView }) {
+export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode === 'CTRIP') return <CtripCloudDataSummary view={view} />
   if (view.platformCode !== 'MEITUAN') return <OtherCloudDataSummary />
   if (!view.latest) return <p>尚无云端采集结果。完成登录并核对门店后，可执行首次采集。</p>

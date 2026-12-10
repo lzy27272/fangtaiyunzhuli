@@ -3,6 +3,9 @@ import { summarizeDouyinOrderJson, summarizeDouyinReviewJson } from '../../uat/o
 export const DOUYIN_CLOUD_PORTAL = 'https://life.douyin.com/'
 const ORIGIN = 'https://life.douyin.com'
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+const HOME_PATH = '/p/home'
+const HOME_DATA_PATH = '/napi/core/v1/dynamic/web/get_dynamic_home'
+const HOME_SCOPE_KEYS = new Set(['groupid', 'life_biz_view_id', 'life_account_biz_ids'])
 const ROUTES = Object.freeze({
   REVIEW: Object.freeze({ path: '/life/infra/v1/review/get_review_list/', method: 'GET' }),
   ORDER: Object.freeze({ path: '/life/trade_view/v1/workbench/book/query/list', method: 'POST' }),
@@ -19,6 +22,107 @@ const normalizedName = value => typeof value === 'string'
   ? value.trim().replace(/\s+/gu, '').replace(/[()]/gu, character => character === '(' ? '（' : '）') : ''
 const validName = value => typeof value === 'string' && value.length <= 160
   && !/[<>\u0000-\u001f\u007f]/u.test(value) && Boolean(normalizedName(value))
+const safeSelectedName = value => validName(value) && /酒店|宾馆|旅馆|民宿|hotel/iu.test(value)
+  && !/(?:1[3-9]\d{9}|\d{5,}|@|https?:|token|cookie|password|密码|账号|手机号|验证码|水印|住客|联系人)/iu.test(value)
+const safeSelectedId = value => poiId(value) && !/^1[3-9]\d{9}$/.test(value)
+const homeScope = page => {
+  const url = safeUrl(page?.url?.())
+  if (!url || url.pathname !== HOME_PATH || url.hash || page?.mainFrame?.()?.url?.() !== page.url()) return null
+  if (![...url.searchParams].every(([key, value]) => HOME_SCOPE_KEYS.has(key)
+    && url.searchParams.getAll(key).length === 1 && value.length <= 512
+    && !/[\u0000-\u001f\u007f]/u.test(value))) return null
+  return url
+}
+
+export const douyinSelectedPoiFromJson = root => {
+  const selected = root?.data?.pageInfo?.data?.DefaultSelectPoi
+  if (!selected || typeof selected !== 'object' || Array.isArray(selected)) return null
+  const name = typeof selected.PoiName === 'string' ? selected.PoiName.trim() : ''
+  if (selected.PoiId == null || selected.PoiId === '' || selected.PoiId === '0'
+    || selected.PoiId === 0 || /^全部(?:门店|酒店)?$/.test(name)) return null
+  return safeSelectedId(selected.PoiId) && safeSelectedName(name)
+    ? { poiId: selected.PoiId, propertyName: name } : null
+}
+
+const visibleSelectedPoi = async (page, name) => page.evaluate(expected => {
+  const wanted = expected.replace(/\s+/gu, '')
+  const sensitive = /(?:1[3-9]\d{9}|\d{5,}|@|https?:|token|cookie|password|密码|账号|手机号|验证码|水印|住客|联系人)/iu
+  const nodes = [...document.querySelectorAll('header,header *,[role="banner"],[role="banner"] *,[class*="hotel"],[class*="hotel"] *,[class*="store"],[class*="store"] *,[class*="shop"],[class*="shop"] *,[class*="poi"],[class*="poi"] *')].slice(0, 2400)
+  return nodes.some(element => {
+    if (!element.getClientRects().length || element.closest('[class*="watermark"],[class*="Watermark"]')) return false
+    const style = getComputedStyle(element)
+    if (style.visibility !== 'visible' || style.display === 'none') return false
+    const direct = [...element.childNodes].filter(node => node.nodeType === Node.TEXT_NODE)
+      .map(node => node.textContent ?? '').join(' ')
+    const text = (direct || (element.childElementCount === 0 ? element.textContent : '')).trim()
+    return text.length <= 160 && !sensitive.test(text) && text.replace(/\s+/gu, '') === wanted
+  })
+}, name).catch(() => false)
+
+const observeSelectedPoi = async page => {
+  const initial = homeScope(page)
+  if (!initial || typeof page?.on !== 'function' || typeof page?.off !== 'function'
+    || typeof page?.reload !== 'function') return null
+  const fresh = new WeakSet()
+  let active = true, navigating = false, started = false, timer, resolveSelection
+  const selection = new Promise(resolve => { resolveSelection = resolve })
+  const deadline = new Promise(resolve => { timer = setTimeout(() => resolve(null), 8000) })
+  const onRequest = request => {
+    if (!active || !started) return
+    try {
+      const url = safeUrl(request.url())
+      if (!url || request.frame() !== page.mainFrame()) return
+      if (url.pathname === HOME_PATH && request.isNavigationRequest()) navigating = true
+      else if (navigating && url.pathname === HOME_DATA_PATH && request.method() === 'POST'
+        && ['fetch', 'xhr'].includes(request.resourceType())) fresh.add(request)
+    } catch { /* Detached or service-worker requests cannot establish identity. */ }
+  }
+  const onResponse = response => {
+    if (!active) return
+    try {
+      const url = safeUrl(response.url()), request = response.request()
+      if (!url || url.pathname !== HOME_DATA_PATH || !fresh.has(request)
+        || request.frame() !== page.mainFrame() || response.status() !== 200
+        || !/\bjson\b/iu.test(response.headers()['content-type'] ?? '')
+        || Number(response.headers()['content-length'] ?? 0) > MAX_RESPONSE_BYTES) return
+    } catch { return }
+    void (async () => {
+      let bytes
+      try {
+        bytes = await response.body()
+        if (bytes.length > MAX_RESPONSE_BYTES) return
+        const selected = douyinSelectedPoiFromJson(JSON.parse(bytes.toString('utf8')))
+        if (active && selected) resolveSelection(selected)
+      } catch { /* Unknown response shape remains unverified. */ }
+      finally { bytes?.fill(0) }
+    })()
+  }
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  try {
+    started = true
+    const reloaded = await Promise.race([
+      page.reload({ waitUntil: 'domcontentloaded', timeout: 8000 })
+        .then(() => true, () => false), deadline,
+    ])
+    if (reloaded !== true) return null
+    const selected = await Promise.race([selection, deadline])
+    if (!selected || homeScope(page)?.search !== initial.search) return null
+    const visibleUntil = Date.now() + 1500
+    do {
+      if (await visibleSelectedPoi(page, selected.propertyName)) {
+        return homeScope(page)?.search === initial.search ? selected : null
+      }
+      if (Date.now() >= visibleUntil || homeScope(page)?.search !== initial.search) return null
+      await new Promise(resolve => setTimeout(resolve, 300))
+    } while (true)
+  } finally {
+    active = false
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+    clearTimeout(timer)
+  }
+}
 
 // First-party read/navigation boundary only. Login POSTs and cross-host resources need
 // their own observed, exact allowlist before the interactive browser is enabled.
@@ -53,12 +157,13 @@ export const douyinCloudNetworkAllowed = (raw, method = 'GET') => {
     && Boolean(authPaths[url.hostname]?.includes(url.pathname))
 }
 
-// The official public portal is known, but its authenticated selected-store identity surface
-// has not yet been observed. A URL, account name, or arbitrary page text cannot prove a store.
+// The selected store must come from the official home response and the same visible page.
+// The manager still requires an explicit bind before this candidate can be saved.
 export const inspectDouyinBinding = async page => {
   const url = safeUrl(page?.url?.())
-  return !url || url.pathname === '/p/login'
-    ? { state: 'LOGIN_REQUIRED' } : { state: 'STORE_UNVERIFIED' }
+  if (!url || url.pathname === '/p/login') return { state: 'LOGIN_REQUIRED' }
+  const selected = await observeSelectedPoi(page)
+  return selected ? { state: 'READY', ...selected } : { state: 'STORE_UNVERIFIED' }
 }
 
 export const douyinCloudDataRequest = (response, page, expectedPoiId) => {

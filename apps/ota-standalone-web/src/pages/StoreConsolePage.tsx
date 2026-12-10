@@ -63,14 +63,15 @@ import { MappingTargetPage } from './MappingTargetPage'
 import { MeituanCloudPilotSummary } from './MeituanCloudPilotSummary'
 import { CtripCloudDataSummary } from './OtaCloudBrowserPanel'
 import { isCtripCloudStore, ctripCloudState } from '../domain/ctripCloud'
+import { boundCloudViews, preferBoundCloudStatuses, retainCloudViewsOnReadError } from '../domain/cloudOperatingData'
 import { GoldenSwanOrdersPanel } from './GoldenSwanOrdersPanel'
 import { GoldenSwanForecastPanel } from './GoldenSwanForecastPanel'
 import { OtaOperatingDataPanel } from './OtaOperatingDataPanel'
+import { CloudOperatingDataPanel } from './CloudOperatingDataPanel'
 import {
   groupOtaOperatingSources,
   latestSuccessfulCollectionAt,
   otaOperatingDataState,
-  type OtaOperatingStateView,
 } from './otaOperatingData'
 import {
   ReportSourceConfigPage,
@@ -88,6 +89,8 @@ export interface HotelSummary {
   monitor: MonitorView | null
   otaSources: OtaSourceView[]
   ctripCloud?: OtaCloudBrowserView | null
+  cloudViews?: OtaCloudBrowserView[]
+  cloudReadError?: boolean
   wecom: WeComConfigView | null
   briefs: BriefView[]
   incidents: IncidentView[]
@@ -141,15 +144,17 @@ const configuredOtaSources = (sources: OtaSourceView[]) =>
 
 const storeMonogram = (hotelName: string) => hotelName.trim().match(/[\u3400-\u9fffA-Za-z0-9]/)?.[0] ?? '店'
 
-function otaState(source: (OtaSourceView & { platformState?: OtaOperatingStateView }) | undefined, cloud?: OtaCloudBrowserView | null): { tone: Tone; label: string } {
-  if (source?.platformCode === 'CTRIP') {
-    const state = ctripCloudState(cloud)
-    if (state) return state
-  }
-  if (!source) return { tone: 'muted', label: '未配置' }
-  const state = source.platformState ?? otaOperatingDataState(source)
-  return { tone: state.tone, label: state.label }
+const platformStatuses = (sources: OtaSourceView[], views: OtaCloudBrowserView[] = [], readError = false) => {
+  const legacy = configuredOtaSources(sources).map(source => ({
+    platformCode: source.platformCode, sourceId: source.sourceId as string | null,
+    state: (source.platformState ?? otaOperatingDataState(source)) as { tone: Tone; label: string },
+    lastRefreshAt: source.lastRefreshAt as string | null,
+  }))
+  return !views.length && !readError ? legacy : preferBoundCloudStatuses(legacy, views, readError)
 }
+
+const cloudStatusUnavailable = (views: OtaCloudBrowserView[] = []) =>
+  views.some(view => view.status === 'UNAVAILABLE')
 
 const hasFormalOtherPmsSnapshot = (summary: HotelSummary) =>
   hasGoldenSwanSnapshot(summary.hotel, summary.monitor) || hasZhuzheCloudSnapshot(summary.hotel, summary.monitor)
@@ -261,11 +266,11 @@ function directTarget(summary: HotelSummary): {
   if (!zhuzhePilot && pms.tone === 'error') {
     return { tab: 'repair', label: 'PMS需要修复处理' }
   }
-  const attentionOta = configuredOtaSources(summary.otaSources)
-    .find((source) => {
-      const state = otaOperatingDataState(source).state
-      return state !== 'READY' && state !== 'DISABLED'
-    })
+  if (summary.cloudReadError || cloudStatusUnavailable(summary.cloudViews)) {
+    return { tab: 'collection', label: '检查云端采集状态', options: { collectionSection: 'ota' } }
+  }
+  const attentionOta = platformStatuses(summary.otaSources, summary.cloudViews, summary.cloudReadError)
+    .find(source => source.state.tone === 'error' || source.state.tone === 'warning')
   if (attentionOta) {
     return {
       tab: 'collection',
@@ -306,13 +311,15 @@ async function loadHotelSummary(hotel: SimulationHotelView): Promise<HotelSummar
     loadMonitor(context), loadOtaSources(context), loadWeComConfig(context), loadBriefs(context),
     loadIncidents(context),
     loadTrustedDeviceStatus(context),
-    isCtripCloudStore(hotel) ? loadOtaCloudBrowsers(context) : Promise.resolve([]),
+    loadOtaCloudBrowsers(context),
   ])
   return {
     hotel,
     monitor: monitor.status === 'fulfilled' ? monitor.value : null,
     otaSources: otaSources.status === 'fulfilled' ? otaSources.value : [],
     ctripCloud: clouds.status === 'fulfilled' ? clouds.value.find(view => view.platformCode === 'CTRIP') ?? null : null,
+    cloudViews: clouds.status === 'fulfilled' ? clouds.value : [],
+    cloudReadError: clouds.status === 'rejected',
     wecom: wecom.status === 'fulfilled' ? wecom.value : null,
     briefs: briefs.status === 'fulfilled' ? briefs.value : [],
     incidents: incidents.status === 'fulfilled' ? incidents.value : [],
@@ -356,7 +363,13 @@ export function StoreOverviewPage({
     }
     setLoading(true)
     const rows = await Promise.all(hotels.map(loadHotelSummary))
-    setSummaries(rows)
+    setSummaries(previous => rows.map(row => {
+      const older = previous.find(item => item.hotel.tenantId === row.hotel.tenantId
+        && item.hotel.hotelId === row.hotel.hotelId)
+      return older && (row.cloudReadError || cloudStatusUnavailable(row.cloudViews)) ? {
+        ...row, cloudViews: retainCloudViewsOnReadError(older.cloudViews ?? [], row.cloudViews ?? [], true),
+      } : row
+    }))
     setLoading(false)
   }, [hotels])
 
@@ -423,11 +436,11 @@ export function StoreOverviewPage({
           const zhuzhePilot = isZhuzhePilotStore(summary.hotel)
           const pms = pmsState(summary)
           const broadcast = broadcastState(summary)
-          const otaSources = configuredOtaSources(summary.otaSources)
+          const otaSources = platformStatuses(summary.otaSources, summary.cloudViews, summary.cloudReadError)
           const direct = directTarget(summary)
           const openIncidents = summary.incidents.filter((item) => !/CLOSED|RESOLVED/i.test(item.status)).length
           const rowTone = pms.tone === 'error'
-            || otaSources.some((source) => otaState(source, summary.ctripCloud).tone === 'error')
+            || otaSources.some((source) => source.state.tone === 'error')
             || broadcast.tone === 'error'
             ? 'error'
             : direct ? 'warning' : 'ok'
@@ -443,9 +456,11 @@ export function StoreOverviewPage({
                   else onOpen(summary.hotel, pmsRepairState(summary).required ? 'repair' : 'collection', { collectionSection: 'pms' })
                 }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
                 {otaSources.map((source) => {
-                  const state = otaState(source, summary.ctripCloud)
+                  const state = source.state
                   return <button aria-label={`打开${sourceDisplayName(source.platformCode)}配置，当前${state.label}`} className="channel-status-link" key={source.platformCode} onClick={() => onOpen(summary.hotel, 'collection', { collectionSection: 'ota', otaAttentionSourceId: source.sourceId, otaAttentionPlatformCode: source.platformCode })} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={state.tone}>{sourceDisplayName(source.platformCode)} · {state.label}</Status></button>
                 })}
+                {summary.cloudReadError || cloudStatusUnavailable(summary.cloudViews)
+                  ? <span role="status"><Status tone="warning">云端采集 · 状态读取失败</Status></span> : null}
                 <button aria-label={`打开${broadcast.tab === 'collection' ? '采集配置' : '播报设置'}，当前${broadcast.label}`} className="channel-status-link" onClick={() => onOpen(summary.hotel, broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
               </div>
               <div className="store-meta"><strong>{formatTime(zhuzhePilot ? summary.monitor?.pmsReadOnlyHealth?.observedAt : summary.monitor?.cutoffAt)}</strong><small>{openIncidents ? `${openIncidents}项异常待处理` : zhuzhePilot ? '最近成功采集' : '最近检查'}</small></div>
@@ -463,6 +478,8 @@ interface DetailData {
   monitor: MonitorView | null
   otaSources: OtaSourceView[]
   ctripCloud: OtaCloudBrowserView | null
+  cloudViews: OtaCloudBrowserView[]
+  cloudReadError: boolean
   wecom: WeComConfigView | null
   briefs: BriefView[]
   incidents: IncidentView[]
@@ -472,7 +489,8 @@ interface DetailData {
 }
 
 const emptyDetail: DetailData = {
-  configuration: null, monitor: null, otaSources: [], ctripCloud: null, wecom: null,
+  configuration: null, monitor: null, otaSources: [], ctripCloud: null,
+  cloudViews: [], cloudReadError: false, wecom: null,
   briefs: [], incidents: [], roomTypes: null, trustedDeviceStatus: null,
   outbox: [],
 }
@@ -546,7 +564,7 @@ export function StoreDetailPage({
       loadRoomTypeConfiguration(context),
       loadTrustedDeviceStatus(context),
       loadOutboxPreview(context),
-      isCtripCloudStore(hotel) ? loadOtaCloudBrowsers(context) : Promise.resolve([]),
+      loadOtaCloudBrowsers(context),
     ])
     if (sequence !== refreshSequenceRef.current) return
     setData((current) => ({
@@ -560,11 +578,15 @@ export function StoreDetailPage({
       trustedDeviceStatus: results[7].status === 'fulfilled' ? results[7].value : current.trustedDeviceStatus,
       outbox: results[8].status === 'fulfilled' ? results[8].value : current.outbox,
       ctripCloud: results[9].status === 'fulfilled' ? results[9].value.find(view => view.platformCode === 'CTRIP') ?? null : null,
+      cloudViews: results[9].status === 'fulfilled'
+        ? retainCloudViewsOnReadError(current.cloudViews, results[9].value,
+          results[9].value.some(view => view.status === 'UNAVAILABLE')) : current.cloudViews,
+      cloudReadError: results[9].status === 'rejected',
     }))
     // Non-admins intentionally skip configuration. Exclude that synthetic
     // fulfilled result so a complete failure of their eight real reads is not
     // incorrectly reported as success.
-    const actualResults = isCtripCloudStore(hotel) ? results : results.slice(0, -1)
+    const actualResults = results
     const requestedResults = canConfigure ? actualResults : actualResults.slice(1)
     const failures = requestedResults.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [])
@@ -754,7 +776,10 @@ export function StoreDetailPage({
     }
   }
 
-  const summary: HotelSummary = { hotel, monitor: data.monitor, otaSources: data.otaSources, wecom: data.wecom, briefs: data.briefs, incidents: data.incidents, trustedDeviceStatus: data.trustedDeviceStatus, unavailable: dataUnavailable }
+  const summary: HotelSummary = { hotel, monitor: data.monitor, otaSources: data.otaSources,
+    cloudViews: data.cloudViews, cloudReadError: data.cloudReadError,
+    wecom: data.wecom, briefs: data.briefs, incidents: data.incidents,
+    trustedDeviceStatus: data.trustedDeviceStatus, unavailable: dataUnavailable }
   const pms = pmsState(summary)
   const latestPmsCollectionAt = zhuzhePilot ? data.monitor?.pmsReadOnlyHealth?.observedAt : data.monitor?.cutoffAt
   const pmsRepair = pmsRepairState(summary)
@@ -864,7 +889,9 @@ export function StoreDetailPage({
           else if (pmsRepair.required || !canConfigure) openRepair()
           else openCollection('pms')
         }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
-        {configuredOtaSources(data.otaSources).map((source) => { const state = otaState(source, data.ctripCloud); return <button className="channel-status-link" key={source.platformCode} onClick={() => openCollection('ota', source.sourceId, source.platformCode)} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={state.tone}>{sourceDisplayName(source.platformCode)} · {state.label}</Status></button> })}
+        {platformStatuses(data.otaSources, data.cloudViews, data.cloudReadError).map((source) => <button className="channel-status-link" key={source.platformCode} onClick={() => openCollection('ota', source.sourceId, source.platformCode)} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={source.state.tone}>{sourceDisplayName(source.platformCode)} · {source.state.label}</Status></button>)}
+        {data.cloudReadError || cloudStatusUnavailable(data.cloudViews)
+          ? <span role="status"><Status tone="warning">云端采集 · 状态读取失败</Status></span> : null}
         <button className="channel-status-link" onClick={() => setTab(broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
       </div>
 
@@ -925,11 +952,15 @@ export function StoreDetailPage({
             {data.ctripCloud ? <><p role="status">{ctripCloudState(data.ctripCloud)?.label}{data.ctripCloud.automationEnabled ? ' · 日间每2小时自动采集，官方登录失效后需重新验证。' : ''}</p>
               <CtripCloudDataSummary view={data.ctripCloud} /></> : <p role="status">携程云端状态暂不可用，请刷新状态。</p>}
           </section> : null}
+          <CloudOperatingDataPanel hotel={hotel} views={data.cloudViews} readError={data.cloudReadError}
+            onOpenCollection={() => openCollection('ota')} />
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeOrders
             ? <GoldenSwanOrdersPanel summary={data.monitor.nativeOrders} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeForecast?.length
             ? <GoldenSwanForecastPanel rows={data.monitor.nativeForecast} businessDate={data.monitor.businessDate} basis={data.monitor.businessDateBasis} /> : null}
 
+          {boundCloudViews(data.cloudViews).length > 0 && data.otaSources.length > 0
+            ? <p className="inline-message info">下方保留原来源配置的采集记录和错误，供核对历史；上方云端登录采集按独立结果展示。</p> : null}
           <OtaOperatingDataPanel
             canConfigure={canConfigure}
             onOpenSource={openOtaSource}
@@ -941,7 +972,7 @@ export function StoreDetailPage({
               <div className="section-heading small"><div><h2>数据连接</h2><p>连接状态与最近同步时间</p></div><button className="text-link" onClick={() => canConfigure ? setTab('collection') : openRepair()} type="button">{canConfigure ? '查看配置' : repairTabLabel}</button></div>
               <div className="connection-table">
                 <div><strong className="connection-name"><PlatformIcon name="PMS" />{pmsDisplayName(hotel)}</strong><Status tone={pms.tone}>{pms.label}</Status><span>{formatTime(latestPmsCollectionAt)}</span></div>
-                {configuredOtaSources(data.otaSources).map((source) => { const state = otaState(source, data.ctripCloud); return <div key={source.platformCode}><strong className="connection-name"><PlatformIcon name={source.platformCode as PlatformIconName} />{sourceDisplayName(source.platformCode)}</strong><Status tone={state.tone}>{state.label}</Status><span>{formatTime(source.platformCode === 'CTRIP' && data.ctripCloud ? data.ctripCloud.latest?.completedAt : source.lastRefreshAt)}</span></div> })}
+                {platformStatuses(data.otaSources, data.cloudViews, data.cloudReadError).map((source) => <div key={source.platformCode}><strong className="connection-name"><PlatformIcon name={source.platformCode as PlatformIconName} />{sourceDisplayName(source.platformCode)}</strong><Status tone={source.state.tone}>{source.state.label}</Status><span>{formatTime(source.lastRefreshAt)}</span></div>)}
               </div>
             </section>
             <section className="content-panel">

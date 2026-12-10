@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { CLOUD_SOCKET, cloudError } from './ota-cloud-browser-policy.mjs'
 import { createCloudBrowserManager } from './ota-cloud-browser.mjs'
 import { queryCloudHotelActive } from './ota-cloud-hotel-active.mjs'
+import { createReadyCloudAutoTick } from './ota-cloud-auto-readiness.mjs'
 
 const require = createRequire(import.meta.url)
 if (process.platform !== 'linux' || process.getuid() === 0 || existsSync(CLOUD_SOCKET)) throw new Error('OTA_CLOUD_RUNTIME_UNSAFE')
@@ -11,7 +12,8 @@ const chromium = require('/opt/sifangguan-ota/runtime/playwright/node_modules/pl
 const automaticCollection = process.env.OTA_009_CLOUD_AUTO_COLLECTION_ENABLED === 'true'
 const manager = createCloudBrowserManager({ root: '/var/lib/sifangguan-ota-cloud', chromium,
   automaticCollection, hotelActive: queryCloudHotelActive })
-const runAutomaticCollection = (options = {}) => void manager.autoTick(options).catch(error => {
+const readyAutoTick = createReadyCloudAutoTick({ autoTick: options => manager.autoTick(options) })
+const runAutomaticCollection = () => void readyAutoTick().catch(error => {
   process.stderr.write(`${JSON.stringify({ event: 'OTA_009_CLOUD_AUTO_COLLECTION_FAILED', code: cloudError(error) })}\n`)
 })
 const server = createServer(async (req, res) => {
@@ -45,11 +47,14 @@ const server = createServer(async (req, res) => {
   } catch (e) { if (!res.headersSent) send(400, { code: cloudError(e) }); else res.end() }
 })
 server.requestTimeout = 55_000; server.headersTimeout = 10_000; server.maxConnections = 16
+let automaticTimer = null
 server.listen(CLOUD_SOCKET, () => { chmodSync(CLOUD_SOCKET, 0o660); process.stdout.write('OTA_CLOUD_READY\n')
-  if (automaticCollection) runAutomaticCollection({ startup: true })
+  if (automaticCollection) {
+    runAutomaticCollection()
+    automaticTimer = setInterval(runAutomaticCollection, 60_000)
+    automaticTimer.unref()
+  }
 })
-const automaticTimer = automaticCollection ? setInterval(runAutomaticCollection, 60_000) : null
-automaticTimer?.unref()
 const stop = async () => {
   if (automaticTimer) clearInterval(automaticTimer)
   server.close(); await manager.closeAll(); server.closeAllConnections()

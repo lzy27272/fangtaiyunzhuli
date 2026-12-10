@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
+import test from 'node:test'
+import ts from 'typescript'
+
+const compiled = file => ts.transpileModule(readFileSync(new URL(file, import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+}).outputText
+const ctrip = {}
+runInNewContext(compiled('../src/domain/ctripCloud.ts'), { exports: ctrip, Date })
+const api = {}
+runInNewContext(compiled('../src/domain/cloudOperatingData.ts'), {
+  exports: api, Date, Object,
+  require: id => id === './ctripCloud' ? ctrip : {},
+})
+const { boundCloudViews, cloudOperatingState, currentCloudDataView,
+  preferBoundCloudStatuses, retainCloudViewsOnReadError, verifiedMeituanToday } = api
+
+const now = Date.parse('2026-12-10T06:00:00Z')
+const cards = [
+  { id: 'EXPOSURE_UV', value: 25, displayValue: '25' },
+  { id: 'BROWSE_UV', value: 12, displayValue: '12' },
+  { id: 'PAID_ORDER_COUNT', value: 2, displayValue: '2' },
+]
+const meituan = () => ({ platformCode: 'MEITUAN', status: 'SESSION_SAVED',
+  binding: { propertyName: 'Example Hotel' }, automationEnabled: true, alertsEnabled: false,
+  latest: { status: 'PARTIAL', completedAt: '2026-12-10T05:59:00Z', datasets: {
+    TODAY: { provider: 'MEITUAN', period: 'TODAY', publicationStatus: 'VERIFIED_LIVE',
+      businessDate: '2026-12-10', observedAt: '2026-12-10T05:59:00Z',
+      sourceUpdatedAt: '2026-12-10T05:58:00Z', cards: structuredClone(cards) },
+    YESTERDAY: { provider: 'MEITUAN', period: 'YESTERDAY',
+      observedAt: '2026-12-10T04:59:00Z', publicationStatus: 'SOURCE_DATE_CONFIRMATION_REQUIRED',
+      cards: [{ id: 'BROWSE_UV', displayValue: '10' }] },
+  } },
+})
+
+test('a confirmed cloud binding is the platform status even when an old Cookie source failed', () => {
+  const legacy = [{ platformCode: 'MEITUAN', sourceId: 'old-review',
+    state: { tone: 'error', label: '采集异常' }, lastRefreshAt: '2026-12-09T04:00:00Z' }]
+  const view = meituan()
+  assert.equal(cloudOperatingState(view, now)?.label, '登录采集 · 今日部分数据已核验')
+  const [status] = preferBoundCloudStatuses(legacy, [view], false, now)
+  assert.equal(status.state.label, '登录采集 · 今日部分数据已核验')
+  assert.equal(status.sourceId, 'old-review')
+  assert.equal(status.lastRefreshAt, view.latest.completedAt)
+  assert.equal(legacy[0].state.label, '采集异常')
+  assert.equal(preferBoundCloudStatuses([], [view]).length, 1)
+})
+
+test('unbound platform retains legacy state, and cloud read failure is explicit', () => {
+  const legacy = [{ platformCode: 'MEITUAN', sourceId: 'old-review',
+    state: { tone: 'error', label: '采集异常' }, lastRefreshAt: null }]
+  assert.equal(preferBoundCloudStatuses(legacy, [{ ...meituan(), binding: null }])[0], legacy[0])
+  assert.equal(boundCloudViews([{ ...meituan(), binding: null }]).length, 0)
+  assert.equal(preferBoundCloudStatuses(legacy, [meituan()], true)[0].state.label,
+    '登录采集 · 状态读取失败')
+})
+
+test('a temporary cloud read failure keeps the last bound snapshot but marks the channel unavailable', () => {
+  const previous = [meituan()]
+  const unavailable = [{ platformCode: 'MEITUAN', status: 'UNAVAILABLE', binding: null, latest: null }]
+  const [kept] = retainCloudViewsOnReadError(previous, unavailable, true)
+  assert.equal(kept.binding.propertyName, 'Example Hotel')
+  assert.equal(kept.status, 'UNAVAILABLE')
+  assert.equal(cloudOperatingState(kept, now)?.label, '登录采集 · 云端连接异常')
+  assert.equal(retainCloudViewsOnReadError(previous, [], true)[0], previous[0])
+  assert.equal(retainCloudViewsOnReadError(previous, [], false).length, 0)
+})
+
+test('same-day verified Meituan cards remain partial; stale, invalid and failed data do not become healthy', () => {
+  const current = meituan()
+  assert.equal(verifiedMeituanToday(current, now), true)
+  assert.equal(cloudOperatingState(current, now)?.tone, 'warning')
+  current.latest.datasets.TODAY.cards[2].displayValue = '3'
+  assert.equal(verifiedMeituanToday(current, now), false)
+  const stale = meituan()
+  stale.latest.completedAt = '2026-12-09T05:59:00Z'
+  assert.equal(cloudOperatingState(stale, now)?.label, '登录采集 · 数据待更新')
+  const failed = meituan()
+  failed.lastAutomaticAttempt = { status: 'FAILED', finishedAt: '2026-12-10T06:00:00Z' }
+  assert.equal(cloudOperatingState(failed, now)?.label, '登录采集 · 最近一轮失败')
+  const partial = meituan()
+  partial.lastAutomaticAttempt = { status: 'PARTIAL', finishedAt: '2026-12-10T06:00:00Z',
+    sources: { TODAY: { status: 'FAILED' }, HISTORICAL: { status: 'CAPTURED_UNVERIFIED' } } }
+  assert.equal(cloudOperatingState(partial, now)?.label, '登录采集 · 今日本轮未更新')
+  const absent = meituan()
+  absent.latest = null
+  assert.equal(cloudOperatingState(absent, now)?.label, '登录采集 · 等待首次采集')
+})
+
+test('rolling and monthly metrics from another day are omitted from the current read-only view', () => {
+  const view = meituan()
+  view.latest.datasets.LAST_7_DAYS = { observedAt: '2026-12-09T04:59:00Z', cards: [] }
+  view.latest.datasets.reviews = { observedAt: '2026-11-30T10:00:00Z', status: 'COMPLETE',
+    reviewMetrics: { monthStart: '2026-11-01' } }
+  const current = currentCloudDataView(view, now)
+  assert.equal(Object.keys(current.latest.datasets).join(','), 'TODAY,YESTERDAY')
+  assert.equal(Object.keys(view.latest.datasets).length, 4)
+  view.latest.datasets.TODAY.businessDate = '2026-12-09'
+  assert.equal(Object.hasOwn(currentCloudDataView(view, now).latest.datasets, 'TODAY'), false)
+})
+
+test('Ctrip requires all five complete datasets; login-only channels never claim business completion', () => {
+  const ctrip = { platformCode: 'CTRIP', status: 'SESSION_SAVED', binding: { propertyName: 'Example Hotel' },
+    latest: { status: 'COMPLETE', completedAt: '2026-12-10T05:59:00Z', datasets: Object.fromEntries(
+      ['inventory', 'reviews', 'traffic', 'ordersByBooking', 'ordersByArrival']
+        .map(key => [key, { status: 'COMPLETE' }])) } }
+  assert.equal(cloudOperatingState(ctrip, now)?.label, '登录采集 · 云端采集正常')
+  ctrip.latest.datasets.ordersByArrival.status = 'PARTIAL'
+  assert.equal(cloudOperatingState(ctrip, now)?.tone, 'warning')
+  for (const platformCode of ['FLIGGY', 'DOUYIN']) {
+    assert.equal(cloudOperatingState({ ...meituan(), platformCode }, now)?.label,
+      '登录采集 · 经营数据待适配')
+  }
+})

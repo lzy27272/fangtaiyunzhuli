@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { DOUYIN_CLOUD_PORTAL, inspectDouyinBinding, douyinCloudFirstPartyAllowed, douyinCloudNetworkAllowed,
-  collectDouyinData } from '../../../tools/labs/ota-browser/douyin-cloud-data.mjs'
+  collectDouyinData, douyinSelectedPoiFromJson } from '../../../tools/labs/ota-browser/douyin-cloud-data.mjs'
 
 const binding = { poiId: '123456', propertyName: '合成测试酒店' }
 test('observed Douyin authentication endpoints do not admit other SSO operations', () => {
@@ -48,6 +48,60 @@ test('Douyin public portal is recognized but cannot establish a store without of
   await assert.rejects(collectDouyinData({ page: pageFixture().page, binding,
     assertScope: async () => {}, trigger: async () => { triggered = true } }), /DOUYIN_DATA_BINDING_UNVERIFIED/)
   assert.equal(triggered, false)
+})
+
+test('only an official non-ALL DefaultSelectPoi pair is an identity candidate', () => {
+  const pair = { PoiId: '7253062661653399586', PoiName: '四方馆·归来高空城景酒店', RelationType: 1 }
+  const wrap = value => ({ data: { pageInfo: { data: { DefaultSelectPoi: value } } } })
+  assert.deepEqual(douyinSelectedPoiFromJson(wrap(pair)), {
+    poiId: pair.PoiId, propertyName: pair.PoiName,
+  })
+  for (const value of [
+    { ...pair, PoiId: '0' }, { ...pair, PoiId: '' },
+    { ...pair, PoiName: '全部' }, { ...pair, PoiId: '13800138000' },
+    { poi_id: pair.PoiId, poi_name: pair.PoiName },
+  ]) assert.equal(douyinSelectedPoiFromJson(wrap(value)), null)
+  assert.equal(douyinSelectedPoiFromJson({ id: pair.PoiId, name: pair.PoiName }), null)
+})
+
+test('official reload response and exact visible name produce a bindable candidate, not a saved binding', async () => {
+  const page = new EventEmitter()
+  const url = 'https://life.douyin.com/p/home?groupid=&life_biz_view_id=&life_account_biz_ids='
+  const frame = { url: () => url }
+  const name = '四方馆·归来高空城景酒店'
+  const selected = { PoiId: '7253062661653399586', PoiName: name, RelationType: 1 }
+  page.url = () => url
+  page.mainFrame = () => frame
+  page.evaluate = async (_fn, expected) => expected === name
+  const natural = (request, value) => ({
+    url: () => 'https://life.douyin.com/napi/core/v1/dynamic/web/get_dynamic_home',
+    request: () => request, status: () => 200,
+    headers: () => ({ 'content-type': 'application/json' }),
+    body: async () => Buffer.from(JSON.stringify({ data: { pageInfo: { data: {
+      DefaultSelectPoi: value,
+    } } } })),
+  })
+  page.reload = async () => {
+    const old = { frame: () => frame, method: () => 'POST', resourceType: () => 'fetch' }
+    page.emit('response', natural(old, { ...selected, PoiId: '999999999' }))
+    page.emit('request', { url: () => url, frame: () => frame,
+      isNavigationRequest: () => true })
+    const fresh = { url: () => 'https://life.douyin.com/napi/core/v1/dynamic/web/get_dynamic_home',
+      frame: () => frame, method: () => 'POST', resourceType: () => 'fetch' }
+    page.emit('request', fresh)
+    page.emit('response', natural(fresh, selected))
+  }
+  assert.deepEqual(await inspectDouyinBinding(page), {
+    state: 'READY', poiId: selected.PoiId, propertyName: name,
+  })
+  assert.equal(page.listenerCount('request'), 0)
+  assert.equal(page.listenerCount('response'), 0)
+  page.evaluate = async () => false
+  assert.deepEqual(await inspectDouyinBinding(page), { state: 'STORE_UNVERIFIED' })
+  page.evaluate = async (_fn, expected) => expected === name
+  page.url = () => 'https://life.douyin.com/p/home?unexpected=private'
+  page.reload = () => { throw Error('unverified page must not reload') }
+  assert.deepEqual(await inspectDouyinBinding(page), { state: 'STORE_UNVERIFIED' })
 })
 
 test('Douyin first-party capability permits known reads but rejects mutations and unobserved hosts', () => {

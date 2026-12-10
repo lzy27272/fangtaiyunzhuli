@@ -122,6 +122,7 @@ $runtimeSourcePaths = @(
     'tools/uat/ota-cloud-browser-client.mjs',
     'tools/uat/ota-cloud-browser.mjs',
     'tools/uat/ota-cloud-hotel-active.mjs',
+    'tools/uat/ota-cloud-auto-readiness.mjs',
     'tools/uat/ota-cloud-browser-worker.mjs',
     'tools/uat/ota-hourly-forecast-model.mjs',
     'tools/uat/ota-hourly-forecast-pilot.mjs',
