@@ -12,9 +12,27 @@ const fakePage = ({ top, frameUrl = top, inputs, extraFrames = [] }) => {
       isEditable: async () => input.editable !== false,
       fill: async value => { filled.push([selector, value]) } }
   } }
-  return { page: { url: () => top, frames: () => [frame, ...extraFrames] }, filled }
+  const mainFrame = { url: () => top, locator: frame.locator }
+  return { page: { url: () => top,
+    frames: () => top === frameUrl ? [frame, ...extraFrames] : [mainFrame, frame, ...extraFrames] }, filled }
 }
 const account = () => ({ username: 'synthetic-account', password: 'example-synthetic-password' })
+const timedOfficialPage = ({ top, childUrl = top, childAfterMs = 0, inputAfterMs = 0,
+  topChangedAtMs = Infinity, childChangedAtMs = Infinity } = {}) => {
+  const started = Date.now(), filled = []
+  const elapsed = () => Date.now() - started
+  const currentTop = () => elapsed() >= topChangedAtMs ? 'https://example.com/merchant' : top
+  const input = (selector, available) => ({ count: async () => Number(available() && elapsed() >= inputAfterMs),
+    isVisible: async () => true, isEnabled: async () => true, isEditable: async () => true,
+    isDisabled: async () => false, inputValue: async () => '',
+    fill: async value => { filled.push([selector, value]) } })
+  const main = { url: currentTop, locator: selector => input(selector, () => childUrl === top) }
+  const child = { url: () => elapsed() >= childChangedAtMs ? 'https://example.com/new/login/account' : childUrl,
+    locator: selector => input(selector, () => true) }
+  return { page: { url: currentTop,
+    frames: () => childUrl === top || elapsed() < childAfterMs ? [main] : [main, child] },
+  filled, elapsed }
+}
 const fakeDouyinPage = (initialMode = 'registration', countryPrefix = 'CN +86') => {
   const top = 'https://life.douyin.com/p/login'
   let mode = initialMode
@@ -68,6 +86,48 @@ test('Meituan credentials fill only the observed official child frame and never 
   assert.deepEqual(filled.map(([, value]) => value), ['synthetic-account', 'example-synthetic-password'])
   assert.deepEqual(credentials, { username: '', password: '' })
   assert.equal(cloudLoginFillCapability.MEITUAN.autoSubmit, false)
+})
+
+test('official Meituan frame and inputs may arrive after open; Ctrip inputs may arrive after its main frame', async () => {
+  const meituan = timedOfficialPage({ top: 'https://eb.meituan.com/ebk/login/login.html',
+    childUrl: 'https://epassport.meituan.com/new/login/account', childAfterMs: 40, inputAfterMs: 130 })
+  assert.equal((await fillCloudLogin({ page: meituan.page, platformCode: 'MEITUAN', credentials: account() })).status,
+    'CREDENTIALS_FILLED')
+  assert.equal(meituan.filled.length, 2)
+  assert.ok(meituan.elapsed() >= 100 && meituan.elapsed() < 1000)
+  const ctrip = timedOfficialPage({ top: 'https://ebooking.ctrip.com/login', inputAfterMs: 90 })
+  assert.equal((await fillCloudLogin({ page: ctrip.page, platformCode: 'CTRIP', credentials: account() })).status,
+    'CREDENTIALS_FILLED')
+  assert.equal(ctrip.filled.length, 2)
+  assert.ok(ctrip.elapsed() >= 80 && ctrip.elapsed() < 1000)
+})
+
+test('Fliggy waits for its official second-stage frame and never fills an incomplete first-stage form', async () => {
+  const f = timedOfficialPage({ top: 'https://hotel.fliggy.com/ebooking/login.htm',
+    childUrl: 'https://havanalogin.taobao.com/mini_login.htm', childAfterMs: 40, inputAfterMs: 130 })
+  assert.equal((await fillCloudLogin({ page: f.page, platformCode: 'FLIGGY', credentials: account() })).status,
+    'CREDENTIALS_FILLED')
+  assert.deepEqual(f.filled.map(([selector]) => selector), [
+    'input#fm-login-id[name="fm-login-id"][type="text"][placeholder="手机号/邮箱"]',
+    'input#fm-login-password[name="fm-login-password"][type="password"][placeholder="请输入登录密码"]',
+  ])
+  assert.ok(f.elapsed() >= 100 && f.elapsed() < 1000)
+})
+
+test('login fill stops promptly if top or selected official frame changes during readiness wait', async () => {
+  const top = 'https://eb.meituan.com/ebk/login/login.html'
+  const childUrl = 'https://epassport.meituan.com/new/login/account'
+  for (const change of [{ topChangedAtMs: 40 }, { childChangedAtMs: 40 }]) {
+    const f = timedOfficialPage({ top, childUrl, inputAfterMs: 5000, ...change })
+    await assert.rejects(fillCloudLogin({ page: f.page, platformCode: 'MEITUAN', credentials: account() }),
+      /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
+    assert.deepEqual(f.filled, [])
+    assert.ok(f.elapsed() < 1000)
+  }
+  const alreadyLoggedIn = timedOfficialPage({ top: 'https://me.meituan.com/ebooking/merchant/ebIframe' })
+  await assert.rejects(fillCloudLogin({ page: alreadyLoggedIn.page, platformCode: 'MEITUAN', credentials: account() }),
+    /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
+  assert.ok(alreadyLoggedIn.elapsed() < 100)
 })
 
 test('Ctrip fills unique official account and password fields, rejecting a changed page or duplicate input', async () => {

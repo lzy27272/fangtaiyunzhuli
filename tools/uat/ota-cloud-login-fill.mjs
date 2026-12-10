@@ -41,6 +41,62 @@ const visibleUniqueInput = async (frame, selector, { visibleOnly = false } = {})
   }
   return locator
 }
+const formError = () => { throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED') }
+const inputReadiness = async (frame, selector, expectedLockedValue = null) => {
+  const locator = frame.locator(selector)
+  const count = await locator.count()
+  if (count > 1) formError()
+  if (count === 0 || !await locator.isVisible()) return { ready: false }
+  if (expectedLockedValue !== null && await locator.isDisabled()) {
+    if (await locator.inputValue() !== expectedLockedValue) formError()
+    return { ready: true, locator: null }
+  }
+  if (!await locator.isEnabled() || !await locator.isEditable()) formError()
+  return { ready: true, locator }
+}
+const wrongOfficialPathOrigin = (frame, expected) => {
+  try {
+    const url = new URL(frame.url())
+    return url.pathname === expected[1] && url.origin !== expected[0]
+  } catch { return false }
+}
+const waitForOfficialInputs = async (page, platformCode, initialForm, credentials) => {
+  const deadline = Date.now() + 8000
+  let previousFrame = null, previousForm = null
+  for (;;) {
+    if (!safeLocation(page.url(), initialForm.top)) formError()
+    const frames = page.frames()
+    if (!frames.some(frame => safeLocation(frame.url(), initialForm.top))) formError()
+    const locations = platformCode === 'FLIGGY'
+      ? [initialForm.frame, FLIGGY_PASSWORD_FORM.frame] : [initialForm.frame]
+    if (frames.some(frame => locations.some(expected => wrongOfficialPathOrigin(frame, expected)))) formError()
+    if (previousFrame && !safeLocation(previousFrame.url(), previousForm.frame)) formError()
+    const secondStage = platformCode === 'FLIGGY'
+      && frames.some(frame => safeLocation(frame.url(), FLIGGY_PASSWORD_FORM.frame))
+    const form = secondStage ? FLIGGY_PASSWORD_FORM : initialForm
+    const matching = frames.filter(frame => safeLocation(frame.url(), form.frame))
+    if (matching.length > 1) formError()
+    if (matching.length === 1) {
+      const frame = matching[0]
+      previousFrame = frame; previousForm = form
+      const username = await inputReadiness(frame, form.username,
+        form === FLIGGY_PASSWORD_FORM ? credentials.username : null)
+      const password = form.passwordSelector
+        ? await inputReadiness(frame, form.passwordSelector) : { ready: true, locator: null }
+      if (!safeLocation(page.url(), form.top) || !safeLocation(frame.url(), form.frame)) formError()
+      if (username.ready && password.ready) {
+        return { form, frame, username: username.locator, password: password.locator, deadline }
+      }
+    }
+    if (Date.now() >= deadline) formError()
+    await delay(100)
+  }
+}
+const boundedFill = async (locator, value, deadline) => {
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) formError()
+  await locator.fill(value, { timeout: Math.min(4000, remaining) })
+}
 const waitVisibleUnique = async (locator, page, top, timeoutMs = 5000) => {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -94,21 +150,6 @@ const prepareDouyinPasswordForm = async (page, form, kind) => {
   await waitVisibleUnique(page.locator(`${form.username}:visible`), page, form.top)
   await waitVisibleUnique(page.locator(`${form.passwordSelector}:visible`), page, form.top)
 }
-const fliggySecondStageUsername = async (frame, selector, expected) => {
-  const locator = frame.locator(selector)
-  if (await locator.count() !== 1 || !await locator.isVisible()) {
-    throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
-  }
-  if (await locator.isDisabled()) {
-    if (await locator.inputValue() !== expected) throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
-    return null
-  }
-  if (!await locator.isEnabled() || !await locator.isEditable()) {
-    throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
-  }
-  return locator
-}
-
 export const cloudLoginFillCapability = Object.freeze(Object.fromEntries(
   Object.entries(FORMS).map(([platformCode, form]) => [platformCode,
     Object.freeze({ platformCode, observedAt: '2026-12-10',
@@ -133,18 +174,17 @@ export const fillCloudLogin = async ({ page, platformCode, credentials }) => {
       if (kind === 'PHONE') form = DOUYIN_PHONE_FORM
       await prepareDouyinPasswordForm(page, form, kind)
     }
-    if (platformCode === 'FLIGGY'
-      && page.frames().some(frame => safeLocation(frame.url(), FLIGGY_PASSWORD_FORM.frame))) {
-      form = FLIGGY_PASSWORD_FORM
+    let frame, username, password, deadline
+    if (platformCode === 'DOUYIN') {
+      const frames = page.frames().filter(candidate => safeLocation(candidate.url(), form.frame))
+      if (frames.length !== 1) formError()
+      frame = frames[0]
+      username = await visibleUniqueInput(frame, form.username, { visibleOnly: true })
+      password = await visibleUniqueInput(frame, form.passwordSelector, { visibleOnly: true })
+    } else {
+      ({ form, frame, username, password, deadline } =
+        await waitForOfficialInputs(page, platformCode, form, credentials))
     }
-    const frames = page.frames().filter(frame => safeLocation(frame.url(), form.frame))
-    if (frames.length !== 1) throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
-    const frame = frames[0]
-    const username = form === FLIGGY_PASSWORD_FORM
-      ? await fliggySecondStageUsername(frame, form.username, credentials.username)
-      : await visibleUniqueInput(frame, form.username, { visibleOnly: platformCode === 'DOUYIN' })
-    const password = form.passwordSelector
-      ? await visibleUniqueInput(frame, form.passwordSelector, { visibleOnly: platformCode === 'DOUYIN' }) : null
     if (platformCode === 'DOUYIN' && form === DOUYIN_PHONE_FORM) {
       const prefix = await username.evaluate(element => element.closest('span.life-core-input-group')?.innerText ?? '')
       if (!/^CN\s*\+86$/u.test(prefix.trim())) throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
@@ -153,12 +193,16 @@ export const fillCloudLogin = async ({ page, platformCode, credentials }) => {
     if (!safeLocation(page.url(), form.top) || !safeLocation(frame.url(), form.frame)) {
       throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
     }
-    if (username) await username.fill(credentials.username, { timeout: 4000 })
+    if (username) {
+      if (deadline) await boundedFill(username, credentials.username, deadline)
+      else await username.fill(credentials.username, { timeout: 4000 })
+    }
     if (password) {
       if (!safeLocation(page.url(), form.top) || !safeLocation(frame.url(), form.frame)) {
         throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
       }
-      await password.fill(credentials.password, { timeout: 4000 })
+      if (deadline) await boundedFill(password, credentials.password, deadline)
+      else await password.fill(credentials.password, { timeout: 4000 })
     }
     return { status: password ? 'CREDENTIALS_FILLED' : 'USERNAME_STAGE_FILLED',
       nextStep: password ? 'COMPLETE_OFFICIAL_LOGIN_AND_VERIFICATION' : 'CONTINUE_ON_OFFICIAL_PAGE' }
