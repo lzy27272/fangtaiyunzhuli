@@ -6,24 +6,24 @@ const FORMS = Object.freeze({
   MEITUAN: Object.freeze({ top: ['https://eb.meituan.com', '/ebk/login/login.html'],
     frame: ['https://epassport.meituan.com', '/new/login/account'],
     username: 'input#account[type="text"][placeholder="输入账号"]',
-    password: 'input#password[type="password"][placeholder="输入密码"]' }),
+    passwordSelector: 'input#password[type="password"][placeholder="输入密码"]' }),
   CTRIP: Object.freeze({ top: ['https://ebooking.ctrip.com', '/login'],
     frame: ['https://ebooking.ctrip.com', '/login'],
     username: 'input[name="username-input"][type="search"]',
-    password: 'input#password-input[name="password-input"][type="password"]' }),
+    passwordSelector: 'input#password-input[name="password-input"][type="password"]' }),
   FLIGGY: Object.freeze({ top: ['https://hotel.fliggy.com', '/ebooking/login.htm'],
     frame: ['https://hotel.fliggy.com', '/ebooking/login.htm'],
     username: 'input[name="username"][type="text"][placeholder="请输入账号"]',
-    password: null }),
+    passwordSelector: null }),
   DOUYIN: Object.freeze({ top: ['https://life.douyin.com', '/p/login'],
     frame: ['https://life.douyin.com', '/p/login'],
     username: 'input[type="text"][placeholder="请输入邮箱地址"]',
-    password: 'input[type="password"][placeholder="请输入密码"]' }),
+    passwordSelector: 'input[type="password"][placeholder="请输入密码"]' }),
 })
 const FLIGGY_PASSWORD_FORM = Object.freeze({ top: FORMS.FLIGGY.top,
   frame: ['https://havanalogin.taobao.com', '/mini_login.htm'],
   username: 'input#fm-login-id[name="fm-login-id"][type="text"][placeholder="手机号/邮箱"]',
-  password: 'input#fm-login-password[name="fm-login-password"][type="password"][placeholder="请输入登录密码"]' })
+  passwordSelector: 'input#fm-login-password[name="fm-login-password"][type="password"][placeholder="请输入登录密码"]' })
 const DOUYIN_PHONE_FORM = Object.freeze({ ...FORMS.DOUYIN,
   username: 'input[type="text"][placeholder="请输入手机号码"]' })
 const safeLocation = (raw, expected) => {
@@ -84,7 +84,7 @@ const prepareDouyinPasswordForm = async (page, form, kind) => {
   if ((await tab.innerText()).trim() !== tabText) throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
   await tab.click({ timeout: 4000 })
   if (kind === 'PHONE') {
-    const passwordInput = page.locator(`${form.password}:visible`)
+    const passwordInput = page.locator(`${form.passwordSelector}:visible`)
     if (await passwordInput.count() !== 1 || !await passwordInput.isVisible()) {
       const switcher = page.getByText('密码登录', { exact: true })
       await waitVisibleUnique(switcher, page, form.top)
@@ -92,7 +92,7 @@ const prepareDouyinPasswordForm = async (page, form, kind) => {
     }
   }
   await waitVisibleUnique(page.locator(`${form.username}:visible`), page, form.top)
-  await waitVisibleUnique(page.locator(`${form.password}:visible`), page, form.top)
+  await waitVisibleUnique(page.locator(`${form.passwordSelector}:visible`), page, form.top)
 }
 const fliggySecondStageUsername = async (frame, selector, expected) => {
   const locator = frame.locator(selector)
@@ -143,8 +143,8 @@ export const fillCloudLogin = async ({ page, platformCode, credentials }) => {
     const username = form === FLIGGY_PASSWORD_FORM
       ? await fliggySecondStageUsername(frame, form.username, credentials.username)
       : await visibleUniqueInput(frame, form.username, { visibleOnly: platformCode === 'DOUYIN' })
-    const password = form.password
-      ? await visibleUniqueInput(frame, form.password, { visibleOnly: platformCode === 'DOUYIN' }) : null
+    const password = form.passwordSelector
+      ? await visibleUniqueInput(frame, form.passwordSelector, { visibleOnly: platformCode === 'DOUYIN' }) : null
     if (platformCode === 'DOUYIN' && form === DOUYIN_PHONE_FORM) {
       const prefix = await username.evaluate(element => element.closest('span.life-core-input-group')?.innerText ?? '')
       if (!/^CN\s*\+86$/u.test(prefix.trim())) throw new Error('OTA_CLOUD_LOGIN_FORM_UNVERIFIED')
