@@ -710,11 +710,14 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         finishedAt: new Date(now()).toISOString(), status, ...(errorCode ? { errorCode } : {}), sources } })
       return updates > 0
     } catch (error) {
-      if (error?.message === 'OTA_CLOUD_HOTEL_INACTIVE' || !(await hotelActive(pilot))) return false
+      if (error?.message === 'OTA_CLOUD_HOTEL_INACTIVE') return false
+      let active = null
+      try { active = await hotelActive(pilot) } catch { /* A failed check is not evidence of retirement. */ }
+      if (active === false) return false
+      const errorCode = active === true ? cloudError(error) : 'OTA_CLOUD_UNAVAILABLE'
       if (activeSource && sources[activeSource].status === 'NOT_RUN') {
-        sources[activeSource] = { status: 'FAILED', errorCode: cloudError(error) }
+        sources[activeSource] = { status: 'FAILED', errorCode }
       }
-      const errorCode = cloudError(error)
       if (ctrip) for (const name of CTRIP_DATASETS) {
         if (sources[name].status === 'NOT_RUN') sources[name] = { status: 'FAILED', errorCode }
       }
@@ -722,8 +725,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED').length
       const current = snapshots.get(key)
       save(key, { ...current, latest: { ...current.latest, sourceIssues }, lastAutomaticAttempt: { slotKey, attemptedAt,
-        finishedAt: new Date(now()).toISOString(), status: updates ? 'PARTIAL' : 'FAILED', errorCode, sources } })
-      return updates > 0
+        finishedAt: new Date(now()).toISOString(), status: active === true && updates ? 'PARTIAL' : 'FAILED', errorCode, sources } })
+      return active === true && updates > 0
     } finally {
       clearTimeout(timeout)
       await closeTemporary()

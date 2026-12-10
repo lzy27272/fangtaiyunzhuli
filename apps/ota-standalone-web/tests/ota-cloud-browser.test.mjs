@@ -99,6 +99,64 @@ test('002 Ctrip schedules its bound isolated session, preserves partial orders a
   } finally { await restarted?.closeAll(); await f.cleanup() }
 })
 
+test('unknown hotel activity after an automatic attempt starts records failure and continues to the next store', async () => {
+  const ctrip = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  const meituan = CLOUD_PILOTS.find(row => row.hotelCode === '009')
+  let clock = Date.parse('2026-12-09T02:26:00Z')
+  let unavailable = false, ctripChecks = 0, meituanReads = 0
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    hotelActive: async pilot => {
+      if (pilot.hotelId === ctrip.hotelId && unavailable && ++ctripChecks > 1) {
+        throw new Error('OTA_CLOUD_UNAVAILABLE')
+      }
+      return true
+    },
+    readForecast: async ({ scope, assertScope }) => {
+      await assertScope()
+      meituanReads++
+      return { live: { period: 'LIVE', businessDate: '2026-12-09',
+        observedAt: new Date(clock).toISOString(), sourceUpdatedAt: new Date(clock - 60_000).toISOString(),
+        exposure: 10, browse: 5, paid: 2, scope } }
+    },
+    collect: async options => {
+      if (options.pilot.platformCode === 'CTRIP') return ctripResult(clock, options)
+      throw new Error('MEITUAN_DATA_HTTP_403')
+    },
+  })
+  let restarted
+  try {
+    for (const pilot of [ctrip, meituan]) {
+      const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+      await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+      await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    }
+    assert.equal(await f.manager.autoTick(), true)
+    const previous = (await f.manager.execute(request(ctrip))).latest
+    assert.equal(previous.status, 'COMPLETE')
+    assert.equal(meituanReads, 1)
+
+    clock += 2 * 60 * 60_000
+    unavailable = true
+    assert.equal(await f.manager.autoTick(), true)
+    unavailable = false
+    const failed = await f.manager.execute(request(ctrip))
+    assert.equal(ctripChecks, 3)
+    assert.equal(failed.lastAutomaticAttempt.status, 'FAILED')
+    assert.equal(failed.lastAutomaticAttempt.errorCode, 'OTA_CLOUD_UNAVAILABLE')
+    assert.ok(Object.values(failed.lastAutomaticAttempt.sources).every(source =>
+      source.status === 'FAILED' && source.errorCode === 'OTA_CLOUD_UNAVAILABLE'))
+    assert.deepEqual(failed.latest, previous)
+    assert.equal(meituanReads, 2)
+    assert.equal(await f.manager.autoTick(), false)
+    assert.equal(meituanReads, 2)
+
+    restarted = createCloudBrowserManager({ root: f.root, automaticCollection: true, now: () => clock,
+      launch: async () => assert.fail('A completed failed slot must not restart after recovery') })
+    assert.equal((await restarted.execute(request(ctrip))).lastAutomaticAttempt.status, 'FAILED')
+    assert.equal(await restarted.autoTick({ startup: true }), false)
+  } finally { await restarted?.closeAll(); await f.cleanup() }
+})
+
 test('002 automatic Ctrip reads require both the bound native hotel ID and the official property name before and after collection', async () => {
   const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
   for (const scenario of ['OTHER_ID', 'OTHER_NAME', 'CHANGED_DURING_READ']) {
