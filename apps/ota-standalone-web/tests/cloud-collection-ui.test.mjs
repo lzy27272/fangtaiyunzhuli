@@ -44,6 +44,71 @@ test('channel list only credits complete datasets with a verified hotel binding'
   } } }).length, 0)
 })
 
+const todayClock = Date.parse('2026-12-10T12:00:00Z')
+// Same shape as the cloud worker's verified live projection: no status field.
+const todayDataset = {
+  provider: 'MEITUAN', period: 'TODAY', businessDate: '2026-12-10',
+  observedAt: '2026-12-10T11:59:00Z', sourceUpdatedAt: '2026-12-10T11:58:59Z',
+  publicationStatus: 'VERIFIED_LIVE', readyForAlerts: false,
+  cards: [
+    { id: 'EXPOSURE_UV', value: 200, displayValue: '200' },
+    { id: 'BROWSE_UV', value: 20, displayValue: '20' },
+    { id: 'PAID_ORDER_COUNT', value: 0, displayValue: '0' },
+  ],
+}
+const todayView = dataset => ({ ...view, status: 'SESSION_SAVED',
+  latest: { ...view.latest, datasets: { TODAY: dataset } } })
+
+test('verified live Meituan today counts without status credit only business while total stays partial', () => {
+  const onlyBusiness = todayView(todayDataset)
+  assert.equal(Object.hasOwn(todayDataset, 'status'), false)
+  assert.equal(verifiedDatasets(onlyBusiness, todayClock).join(','), '今日经营')
+  assert.equal(rowState({ hotel, platformCode: 'MEITUAN', view: onlyBusiness, accountError: false, cloudError: false }, todayClock).text, '部分已核验')
+  assert.equal(onlyBusiness.latest.status, 'PARTIAL')
+  const zeroCounts = { ...todayDataset, cards: todayDataset.cards.map(card => ({ ...card, value: 0, displayValue: '0' })) }
+  assert.equal(verifiedDatasets(todayView(zeroCounts), todayClock).join(','), '今日经营')
+})
+
+test('today live credit requires a binding, matching provider and period, and verified publication', () => {
+  const current = todayView(todayDataset)
+  for (const invalid of [
+    { ...current, binding: null },
+    { ...current, platformCode: 'CTRIP' },
+    todayView({ ...todayDataset, provider: 'CTRIP' }),
+    todayView({ ...todayDataset, period: 'YESTERDAY' }),
+    todayView({ ...todayDataset, status: 'COMPLETE', publicationStatus: 'SOURCE_DATE_CONFIRMATION_REQUIRED' }),
+    todayView({ ...todayDataset, publicationStatus: undefined }),
+  ]) assert.equal(verifiedDatasets(invalid, todayClock).length, 0)
+})
+
+test('old, missing, inconsistent or future live dates cannot be credited as today', () => {
+  for (const invalid of [
+    { ...todayDataset, businessDate: '2026-12-09', observedAt: '2026-12-09T11:59:00Z', sourceUpdatedAt: '2026-12-09T11:58:59Z' },
+    { ...todayDataset, businessDate: '2026-12-09' },
+    { ...todayDataset, businessDate: undefined },
+    { ...todayDataset, observedAt: undefined },
+    { ...todayDataset, sourceUpdatedAt: undefined },
+    { ...todayDataset, sourceUpdatedAt: 'invalid' },
+    { ...todayDataset, sourceUpdatedAt: '2026-12-09T11:58:59Z' },
+    { ...todayDataset, sourceUpdatedAt: '2026-12-10T12:00:00Z' },
+    { ...todayDataset, observedAt: '2026-12-10T12:00:01Z' },
+  ]) assert.equal(verifiedDatasets(todayView(invalid), todayClock).length, 0)
+  assert.equal(verifiedDatasets(todayView(todayDataset), Date.parse('2026-12-10T16:00:00Z')).length, 0,
+    'Shanghai midnight retires the previous business day even before UTC date changes')
+  const shanghaiMorning = { ...todayDataset, businessDate: '2026-12-11', observedAt: '2026-12-10T16:00:00Z', sourceUpdatedAt: '2026-12-10T16:00:00Z' }
+  assert.equal(verifiedDatasets(todayView(shanghaiMorning), Date.parse('2026-12-10T16:00:01Z')).join(','), '今日经营')
+})
+
+test('live cards require all three unique, integral counts and matching displayed values', () => {
+  for (const cards of [
+    undefined, [], todayDataset.cards.slice(0, 2),
+    [todayDataset.cards[0], todayDataset.cards[0], todayDataset.cards[2]],
+    todayDataset.cards.map((card, index) => index === 0 ? { ...card, value: -1, displayValue: '-1' } : card),
+    todayDataset.cards.map((card, index) => index === 0 ? { ...card, value: 0.5, displayValue: '0.5' } : card),
+    todayDataset.cards.map((card, index) => index === 0 ? { ...card, displayValue: '999' } : card),
+  ]) assert.equal(verifiedDatasets(todayView({ ...todayDataset, cards }), todayClock).length, 0)
+})
+
 test('read failure and disabled hotel remain explicit even with a previous successful dataset', () => {
   const row = { hotel, platformCode: 'MEITUAN', view, accountError: false, cloudError: false }
   assert.equal(rowState(row).text, '部分已核验')

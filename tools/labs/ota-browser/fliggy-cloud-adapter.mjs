@@ -2,7 +2,8 @@ import { fliggyControlledLoginPolicy, fliggyLoginSelectors } from '../../uat/fli
 
 const PORTAL = fliggyControlledLoginPolicy.portalUrl
 const LOGIN_HOSTS = Object.freeze(['hotel.fliggy.com', 'login.taobao.com', 'pass.fliggy.com'])
-const STATIC_HOSTS = Object.freeze(['g.alicdn.com', 'x.alicdn.com', 'polyfill.alicdn.com', 'img.alicdn.com'])
+const STATIC_HOSTS = Object.freeze(['g.alicdn.com', 'x.alicdn.com', 'o.alicdn.com', 'at.alicdn.com',
+  'd5rgs9.tdum.alibaba.com', 'polyfill.alicdn.com', 'img.alicdn.com'])
 const SOURCE_HOST = 'h5api.m.fliggy.com'
 const ORDER_API = 'mtop.taobao.hotel.ebooking.order.list.get'
 const REVIEW_API = 'mtop.taobao.hotel.ebooking.review.list.get'
@@ -47,7 +48,7 @@ const observedLoginStatic = url =>
     ].includes(url.search))
     || url.pathname === '/sd/ncpc/nc.js'
     || /^\/sd\/sufei\/\d+\.\d+\.\d+\/app\/common\/sufei-seed\.js$/u.test(url.pathname)
-    || ['/AWSC/', '/sd/baxia/', '/sd/punish/', '/bsop-static/sufei-punish/',
+    || ['/AWSC/', '/sd/baxia/', '/sd/punish/', '/bsop-static/sufei-punish/', '/secdev/entry/', '/trace/trace/',
       '/mtb/lib-promise/', '/mtb/lib-windvane/', '/mtb/lib-flexible/', '/mtb/lib-mtop/']
       .some(prefix => url.pathname.startsWith(prefix))
     || ['/code/lib/', '/trip/one-cdn/', '/trip/hotel-ebk-login/',
@@ -56,6 +57,10 @@ const observedLoginStatic = url =>
   || (url.hostname === 'polyfill.alicdn.com' && url.pathname === '/s/polyfill.min.js')
   || (url.hostname === 'img.alicdn.com' && url.pathname.startsWith('/imgextra/'))
   || (url.hostname === 'x.alicdn.com' && /^\/vip\/havana-nlogin\/\d+\.\d+\.\d+\/index\.(?:css|js)$/u.test(url.pathname))
+  || (url.hostname === 'o.alicdn.com' && (url.pathname === '/seclab/f/index1.js'
+    || url.pathname.startsWith('/secdev/storage-br/secaptcha/')))
+  || (url.hostname === 'at.alicdn.com' && /^\/t\/(?:a\/font_583095_z60r28dimup|font_1465353706_4784257)\.(?:woff2?|ttf)$/u.test(url.pathname))
+  || (url.hostname === 'd5rgs9.tdum.alibaba.com' && url.pathname === '/dss.js')
 
 // Exact-host bootstrap only. Any newly observed login dependency needs an explicit review.
 export function fliggyCloudNetworkAllowed(rawUrl, method = 'GET') {
@@ -63,12 +68,15 @@ export function fliggyCloudNetworkAllowed(rawUrl, method = 'GET') {
   if (!url || !['GET', 'POST', 'HEAD', 'OPTIONS'].includes(method)) return false
   // Observed after the official account-type step embeds the login form.
   if (url.hostname === 'havanalogin.taobao.com') return (method === 'GET'
-    && ['/mini_login.htm', '//newlogin/login.do/_____tmd_____/punish'].includes(url.pathname))
+    && ['/mini_login.htm', '//newlogin/login.do/_____tmd_____/punish',
+      '/newlogin/login.do/_____tmd_____/punishTextFetch', '/newlogin/login.do/_____tmd_____/report'].includes(url.pathname))
     || (['POST', 'OPTIONS'].includes(method) && url.pathname === '/newlogin/login.do')
   if (url.hostname === 'main.m.tmall.com') return method === 'GET' && url.pathname === '/app/vip/h5-webapp/third-party-cookie.html'
   if (url.hostname === 'cf.aliyun.com') return method === 'GET' && url.pathname === '/nocaptcha/initialize.jsonp'
   if (url.hostname === 'ynuf.aliapp.org') return (method === 'GET' && url.pathname === '/w/wu.json')
     || (['POST', 'OPTIONS'].includes(method) && url.pathname === '/service/um.json')
+  if (url.hostname === 'umdcv4.taobao.com') return ['POST', 'OPTIONS'].includes(method)
+    && ['/repTw.json', '/repWd.json'].includes(url.pathname)
   if (STATIC_HOSTS.includes(url.hostname)) return method === 'GET' && observedLoginStatic(url)
   if (![...LOGIN_HOSTS, SOURCE_HOST].includes(url.hostname)) return false
   const action = `${url.pathname} ${url.searchParams.get('api') ?? ''}`
