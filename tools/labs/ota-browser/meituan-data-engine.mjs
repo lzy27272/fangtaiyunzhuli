@@ -133,7 +133,14 @@ const selectAllReviews = async (page, frame, scope) => {
   // reviews. Switch read-only tabs to request a fresh, explicit all-review page.
   const pictures = frame.locator('.mtd-prime-tabs-nav-item')
     .filter({ hasText: /^有图评价[（(][0-9]+[)）]$/u })
-  await pictures.click({ timeout: 10_000 })
+  try { await pictures.click({ timeout: 4_000 }) }
+  catch (error) {
+    // The official feature announcement can cover the review tabs on first visit.
+    const close = frame.locator('.mtd-prime-modal-wrapper:visible button.mtd-prime-modal-close')
+    if (error?.name !== 'TimeoutError' || await close.count() !== 1) throw error
+    await close.click({ timeout: 2_000 })
+    await pictures.click({ timeout: 4_000 })
+  }
   await frame.locator('.mtd-prime-tabs-nav-item-active')
     .filter({ hasText: /^有图评价[（(][0-9]+[)）]$/u }).waitFor({ state: 'visible', timeout: 4_000 })
   const response = await clickReviewPage(page, scope, 1,

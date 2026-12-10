@@ -27,7 +27,8 @@ const withReplyType = (response, replyType) => {
 const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200, freshReplyType = 0,
   nextReplyType = 0, noFreshResponse = false, lateStartupResponseAtAll = false,
   activeAfterAll = '全部评价',
-  activeAfterNext = '全部评价', modalVisible: initialModalVisible = false } = {}) => {
+  activeAfterNext = '全部评价', modalVisible: initialModalVisible = false,
+  modalBlocksPicture = false, modalCloseAvailable = true } = {}) => {
   const calls = [], responseWaiters = [], requestWaiters = []
   let responses, startupResponse, activeTab = '全部评价', offset = 1, modalVisible = initialModalVisible
   const notify = (waiters, item) => {
@@ -52,6 +53,12 @@ const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200,
           return {
             click: async () => {
               assert.equal(selector, '.mtd-prime-tabs-nav-item')
+              if (tab === '有图评价' && modalVisible && modalBlocksPicture) {
+                calls.push('picture-blocked')
+                const error = new Error('MODAL_INTERCEPTED_CLICK')
+                error.name = 'TimeoutError'
+                throw error
+              }
               calls.push(tab === '全部评价' ? 'all' : 'pictures')
               activeTab = tab === '全部评价' ? activeAfterAll : tab
               offset = 1
@@ -70,7 +77,7 @@ const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200,
         } }
       }
       if (selector === '.mtd-prime-modal-wrapper:visible button.mtd-prime-modal-close') {
-        return { count: async () => modalVisible ? 1 : 0,
+        return { count: async () => modalVisible && modalCloseAvailable ? 1 : 0,
           click: async () => { modalVisible = false; calls.push('dismiss') } }
       }
       if (selector === '.mtd-prime-pagination-item-active') {
@@ -176,6 +183,25 @@ test('visible official feature modal can be closed once before retrying the same
   const result = await collect(fixture)
   assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'pictures', 'all', 'blocked', 'dismiss', 'next', 'return', 'scope'])
   assert.equal(result.reviewMetrics.paginationComplete, true)
+})
+
+test('first-visit feature modal is closed before retrying the picture tab and reading fresh all reviews', async () => {
+  const fixture = fakePage(frame => [
+    responseFor(frame, 1, Array.from({ length: 10 }, (_, index) => row(index + 1, '2026-12-08'))),
+    responseFor(frame, 2, [row(11, '2026-11-30'), row(12, '2026-11-29')]),
+  ], { modalVisible: true, modalBlocksPicture: true })
+  const result = await collect(fixture)
+  assert.equal(result.recordCount, 12)
+  assert.equal(result.reviewMetrics.paginationComplete, true)
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'picture-blocked', 'dismiss',
+    'pictures', 'all', 'next', 'return', 'scope'])
+})
+
+test('picture tab blocked without a unique official modal close stays failed', async () => {
+  const fixture = fakePage(frame => [responseFor(frame, 1, [row(1, '2026-12-08')], { total: 1 })],
+    { modalVisible: true, modalBlocksPicture: true, modalCloseAvailable: false })
+  await assert.rejects(collect(fixture), /MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT/)
+  assert.deepEqual(fixture.calls, ['scope', 'root', 'review', 'picture-blocked', 'return', 'scope'])
 })
 
 test('wrong official filter or missing fresh all-review response fails closed', async () => {

@@ -266,6 +266,32 @@ test('retired cloud hotel cannot open, inspect, or forecast with an existing ses
   } finally { await f.cleanup() }
 })
 
+test('temporary hotel check outage blocks input without closing the login session, then recovers', async () => {
+  const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
+  let unavailable = false
+  const f = await fixture({ hotelActive: async () => {
+    if (unavailable) throw new Error('OTA_CLOUD_UNAVAILABLE')
+    return true
+  } })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    unavailable = true
+    await assert.rejects(f.manager.execute(request(pilot, { action: 'input', sessionId: opened.sessionId,
+      sequence: 1, input: { type: 'key', key: 'Tab' } })), /OTA_CLOUD_UNAVAILABLE/)
+    assert.deepEqual(f.input, [])
+    assert.equal(f.opened[0].context.closed, false)
+    unavailable = false
+    const resumed = await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    assert.equal(resumed.sessionId, opened.sessionId)
+    assert.equal(resumed.nextSequence, 1)
+    await f.manager.execute(request(pilot, { action: 'input', sessionId: opened.sessionId,
+      sequence: 1, input: { type: 'key', key: 'Tab' } }))
+    assert.deepEqual(f.input, ['Tab'])
+    assert.equal(f.opened.length, 1)
+  } finally { await f.cleanup() }
+})
+
 test('retirement during automatic source read closes browser and preserves saved history', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
   const clock = Date.parse('2026-11-24T02:26:00.000Z')
