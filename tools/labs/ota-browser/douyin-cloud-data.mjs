@@ -39,6 +39,11 @@ export const douyinCloudNetworkAllowed = (raw, method = 'GET') => {
     'lf-cdn-tos.bytescm.com', 'lf-c-flwb.bytetos.com', 'unpkg.byted-static.com']
   if (staticHosts.includes(url.hostname)) return method === 'GET'
   if (url.hostname === 'sso.oceanengine.com' && url.pathname === '/ttwid/union/register/callback/') return method === 'GET'
+  if (url.hostname === 'sso.oceanengine.com' && url.pathname === '/account_login/v2/') return ['POST', 'OPTIONS'].includes(method)
+  if (url.hostname === 'life.douyin.com' && [
+    '/napi/v1/common/get_tcc_config', '/napi/core/v1/dynamic/web/get_dynamic_home',
+    '/life/trade_view/v1/common/get/permission', '/napi/v1/web/home/get_user_std_roles',
+  ].includes(url.pathname)) return ['POST', 'OPTIONS'].includes(method)
   const authPaths = { 'life.douyin.com': ['/ttwid/check/', '/passport/ticket_guard/get_client_cert/',
     '/life/gate/v2/collaborator/get_area_code', '/ttwid/report_fingerprint/'],
     'sso.oceanengine.com': ['/check_login/', '/ttwid/check/'],

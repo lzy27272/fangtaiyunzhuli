@@ -14,7 +14,7 @@ const fakePage = ({ top, frameUrl = top, inputs, extraFrames = [] }) => {
   } }
   return { page: { url: () => top, frames: () => [frame, ...extraFrames] }, filled }
 }
-const account = () => ({ username: 'synthetic-account', password: 'synthetic-password' })
+const account = () => ({ username: 'synthetic-account', password: 'example-synthetic-password' })
 const fakeDouyinPage = (initialMode = 'registration', countryPrefix = 'CN +86') => {
   const top = 'https://life.douyin.com/p/login'
   let mode = initialMode
@@ -24,12 +24,12 @@ const fakeDouyinPage = (initialMode = 'registration', countryPrefix = 'CN +86') 
     if (visibleOnly) selector = selector.slice(0, -8)
     const phone = selector === 'input[type="text"][placeholder="请输入手机号码"]'
     const email = selector === 'input[type="text"][placeholder="请输入邮箱地址"]'
-    const password = selector === 'input[type="password"][placeholder="请输入密码"]'
+    const passwordSelector = selector === 'input[type="password"][placeholder="请输入密码"]'
     const visible = () => (phone && mode.startsWith('phone')) || (email && mode === 'email-password')
-      || (password && ['phone-password', 'email-password'].includes(mode))
+      || (passwordSelector && ['phone-password', 'email-password'].includes(mode))
     return { count: async () => {
-      if (password && !visibleOnly && ['phone-password', 'email-password'].includes(mode)) return 2
-      return Number((phone || email || password) && (!visibleOnly || visible()))
+      if (passwordSelector && !visibleOnly && ['phone-password', 'email-password'].includes(mode)) return 2
+      return Number((phone || email || passwordSelector) && (!visibleOnly || visible()))
     },
       isVisible: async () => visible(),
       isEnabled: async () => visible(), isEditable: async () => visible(),
@@ -65,7 +65,7 @@ test('Meituan credentials fill only the observed official child frame and never 
   const credentials = account()
   assert.deepEqual(await fillCloudLogin({ page, platformCode: 'MEITUAN', credentials }),
     { status: 'CREDENTIALS_FILLED', nextStep: 'COMPLETE_OFFICIAL_LOGIN_AND_VERIFICATION' })
-  assert.deepEqual(filled.map(([, value]) => value), ['synthetic-account', 'synthetic-password'])
+  assert.deepEqual(filled.map(([, value]) => value), ['synthetic-account', 'example-synthetic-password'])
   assert.deepEqual(credentials, { username: '', password: '' })
   assert.equal(cloudLoginFillCapability.MEITUAN.autoSubmit, false)
 })
@@ -73,17 +73,17 @@ test('Meituan credentials fill only the observed official child frame and never 
 test('Ctrip fills unique official account and password fields, rejecting a changed page or duplicate input', async () => {
   const top = 'https://ebooking.ctrip.com/login'
   const username = 'input[name="username-input"][type="search"]'
-  const password = 'input#password-input[name="password-input"][type="password"]'
-  const fields = { [username]: {}, [password]: {} }
+  const passwordSelector = 'input#password-input[name="password-input"][type="password"]'
+  const fields = { [username]: {}, [passwordSelector]: {} }
   const valid = fakePage({ top, inputs: fields })
   assert.equal((await fillCloudLogin({ page: valid.page, platformCode: 'CTRIP', credentials: account() })).status,
     'CREDENTIALS_FILLED')
-  assert.deepEqual(valid.filled.map(([selector]) => selector), [username, password])
+  assert.deepEqual(valid.filled.map(([selector]) => selector), [username, passwordSelector])
   const forged = fakePage({ top: 'https://example.com/login', inputs: fields })
   await assert.rejects(fillCloudLogin({ page: forged.page, platformCode: 'CTRIP', credentials: account() }),
     /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
   assert.deepEqual(forged.filled, [])
-  const duplicate = fakePage({ top, inputs: { ...fields, [password]: { count: 2 } } })
+  const duplicate = fakePage({ top, inputs: { ...fields, [passwordSelector]: { count: 2 } } })
   await assert.rejects(fillCloudLogin({ page: duplicate.page, platformCode: 'CTRIP', credentials: account() }),
     /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
   assert.deepEqual(duplicate.filled, [])
@@ -103,13 +103,13 @@ test('Fliggy only fills the observed first account stage', async () => {
 
 test('Douyin official merchant login switches from registration to phone password without submitting', async () => {
   const f = fakeDouyinPage()
-  const credentials = { username: '13800000000', password: 'synthetic-password' }
+  const credentials = { username: '13800000000', password: 'example-synthetic-password' }
   assert.equal((await fillCloudLogin({ page: f.page, platformCode: 'DOUYIN', credentials })).status,
     'CREDENTIALS_FILLED')
   assert.deepEqual(f.clicks, ['立即登录', '手机登录', '密码登录'])
   assert.deepEqual(f.filled, [
     ['input[type="text"][placeholder="请输入手机号码"]', '13800000000'],
-    ['input[type="password"][placeholder="请输入密码"]', 'synthetic-password'],
+    ['input[type="password"][placeholder="请输入密码"]', 'example-synthetic-password'],
   ])
   assert.deepEqual(credentials, { username: '', password: '' })
   assert.equal(cloudLoginFillCapability.DOUYIN.autoSubmit, false)
@@ -118,13 +118,13 @@ test('Douyin official merchant login switches from registration to phone passwor
 
 test('Douyin selects email password only for an email account; unsupported account does not click', async () => {
   const f = fakeDouyinPage()
-  const credentials = { username: 'test@example.test', password: 'synthetic-password' }
+  const credentials = { username: 'test@example.test', password: 'example-synthetic-password' }
   assert.equal((await fillCloudLogin({ page: f.page, platformCode: 'DOUYIN', credentials })).status,
     'CREDENTIALS_FILLED')
   assert.deepEqual(f.clicks, ['立即登录', '邮箱登录'])
   assert.deepEqual(f.filled, [
     ['input[type="text"][placeholder="请输入邮箱地址"]', 'test@example.test'],
-    ['input[type="password"][placeholder="请输入密码"]', 'synthetic-password'],
+    ['input[type="password"][placeholder="请输入密码"]', 'example-synthetic-password'],
   ])
   const unsupported = fakeDouyinPage()
   await assert.rejects(fillCloudLogin({ page: unsupported.page, platformCode: 'DOUYIN',
@@ -133,7 +133,7 @@ test('Douyin selects email password only for an email account; unsupported accou
   assert.deepEqual(unsupported.filled, [])
   const wrongPrefix = fakeDouyinPage('registration', 'US +1')
   await assert.rejects(fillCloudLogin({ page: wrongPrefix.page, platformCode: 'DOUYIN',
-    credentials: { username: '13800000000', password: 'synthetic-password' } }), /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
+    credentials: { username: '13800000000', password: 'example-synthetic-password' } }), /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
   assert.deepEqual(wrongPrefix.filled, [])
 })
 
@@ -141,23 +141,23 @@ test('Fliggy fills both fields only in the observed official second-stage Taobao
   const top = 'https://hotel.fliggy.com/ebooking/login.htm'
   const frameUrl = 'https://havanalogin.taobao.com/mini_login.htm'
   const username = 'input#fm-login-id[name="fm-login-id"][type="text"][placeholder="手机号/邮箱"]'
-  const password = 'input#fm-login-password[name="fm-login-password"][type="password"][placeholder="请输入登录密码"]'
-  const valid = fakePage({ top, frameUrl, inputs: { [username]: {}, [password]: {} } })
+  const passwordSelector = 'input#fm-login-password[name="fm-login-password"][type="password"][placeholder="请输入登录密码"]'
+  const valid = fakePage({ top, frameUrl, inputs: { [username]: {}, [passwordSelector]: {} } })
   assert.equal((await fillCloudLogin({ page: valid.page, platformCode: 'FLIGGY', credentials: account() })).status,
     'CREDENTIALS_FILLED')
-  assert.deepEqual(valid.filled.map(([selector]) => selector), [username, password])
+  assert.deepEqual(valid.filled.map(([selector]) => selector), [username, passwordSelector])
   const locked = fakePage({ top, frameUrl,
-    inputs: { [username]: { enabled: false, value: 'synthetic-account' }, [password]: {} } })
+    inputs: { [username]: { enabled: false, value: 'synthetic-account' }, [passwordSelector]: {} } })
   assert.equal((await fillCloudLogin({ page: locked.page, platformCode: 'FLIGGY', credentials: account() })).status,
     'CREDENTIALS_FILLED')
-  assert.deepEqual(locked.filled, [[password, 'synthetic-password']])
+  assert.deepEqual(locked.filled, [[passwordSelector, 'example-synthetic-password']])
   const mismatched = fakePage({ top, frameUrl,
-    inputs: { [username]: { enabled: false, value: 'another-account' }, [password]: {} } })
+    inputs: { [username]: { enabled: false, value: 'another-account' }, [passwordSelector]: {} } })
   await assert.rejects(fillCloudLogin({ page: mismatched.page, platformCode: 'FLIGGY', credentials: account() }),
     /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
   assert.deepEqual(mismatched.filled, [])
   const impostor = fakePage({ top, frameUrl: 'https://example.com/mini_login.htm',
-    inputs: { [username]: {}, [password]: {} } })
+    inputs: { [username]: {}, [passwordSelector]: {} } })
   await assert.rejects(fillCloudLogin({ page: impostor.page, platformCode: 'FLIGGY', credentials: account() }),
     /OTA_CLOUD_LOGIN_FORM_UNVERIFIED/)
   assert.deepEqual(impostor.filled, [])

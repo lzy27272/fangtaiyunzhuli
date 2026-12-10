@@ -53,30 +53,30 @@ test('cloud account API enforces tenant, hotel and admin scope without disclosin
     assert.equal((await fetch(api + base.replace(tenantId, '99999999-0000-4000-8000-000000000001')
       + '/ota-cloud-accounts', { headers: auth })).status, 404)
     const forged = await post(base + '/ota-cloud-accounts', { action: 'upsert', platformCode: 'CTRIP',
-      username: 'sensitive-user', password: 'sensitive-password', expectedRowVersion: 0, hotelId })
+      username: 'sensitive-user', password: 'example-sensitive-password', expectedRowVersion: 0, hotelId })
     assert.equal(forged.status, 400)
     assert.equal((await forged.json()).code, 'OTA_CLOUD_ACCOUNT_INVALID')
     const saved = await post(base + '/ota-cloud-accounts', { action: 'upsert', platformCode: 'CTRIP',
-      username: 'sensitive-user', password: 'sensitive-password', expectedRowVersion: 0 })
+      username: 'sensitive-user', password: 'example-sensitive-password', expectedRowVersion: 0 })
     assert.equal(saved.status, 200)
     const data = (await saved.json()).data
     assert.deepEqual(Object.keys(data).sort(), ['credentialsConfigured', 'enabled', 'platformCode', 'rowVersion', 'updatedAt'])
     assert.equal(data.rowVersion, 1)
-    assert.doesNotMatch(JSON.stringify(data), /sensitive-user|sensitive-password/)
+    assert.doesNotMatch(JSON.stringify(data), /sensitive-user|example-sensitive-password/)
     const listed = (await (await fetch(api + base + '/ota-cloud-accounts', { headers: auth })).json()).data
     assert.deepEqual(listed, [data])
-    assert.doesNotMatch(await readFile(accountPath, 'utf8'), /sensitive-user|sensitive-password/)
+    assert.doesNotMatch(await readFile(accountPath, 'utf8'), /sensitive-user|example-sensitive-password/)
     const available = (await (await fetch(api + base + '/ota-cloud-browser', { headers: auth })).json()).data
     assert.equal(available.length, 1)
     assert.equal(available[0].platformCode, 'CTRIP')
     const forgedFill = await post(base + '/ota-cloud-browser', { action: 'fill-login', platformCode: 'CTRIP',
-      sessionId: randomUUID(), credentials: { username: 'forged', password: 'forged' } })
+      sessionId: randomUUID(), credentials: { username: 'forged', password: 'example-forged-password' } })
     assert.equal(forgedFill.status, 400)
     assert.equal((await forgedFill.json()).code, 'OTA_CLOUD_REQUEST_INVALID')
     const privateFill = await post(base + '/ota-cloud-browser', { action: 'fill-login',
       platformCode: 'CTRIP', sessionId: randomUUID() })
     assert.equal(privateFill.status, 503) // no cloud worker in this isolated API test
-    assert.doesNotMatch(JSON.stringify(await privateFill.json()), /sensitive-user|sensitive-password/)
+    assert.doesNotMatch(JSON.stringify(await privateFill.json()), /sensitive-user|example-sensitive-password/)
     const internal = '/internal/ota-cloud/hotel-active'
     const active = await post(internal, { tenantId, hotelId, platformCode: 'CTRIP' }, { 'Content-Type': 'application/json' })
     assert.equal(active.status, 204)
@@ -108,7 +108,7 @@ test('cloud account API enforces tenant, hotel and admin scope without disclosin
     assert.deepEqual((await (await fetch(api + base + '/ota-cloud-browser', { headers: auth })).json()).data, [])
     assert.deepEqual((await (await fetch(api + base + '/ota-cloud-accounts', { headers: viewer })).json()).data, [])
     assert.equal((await post(base + '/ota-cloud-accounts', { action: 'upsert', platformCode: 'CTRIP',
-      username: 'new-user', password: 'new-password', expectedRowVersion: 1 })).status, 409)
+      username: 'new-user', password: 'example-new-password', expectedRowVersion: 1 })).status, 409)
 
     const sourceId = randomUUID()
     const legacySource = await post(base + '/ota-sources', { reasonCode: 'TEST_CLOUD_ACCOUNT', sources: [{

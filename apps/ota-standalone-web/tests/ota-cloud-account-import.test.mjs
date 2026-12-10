@@ -39,9 +39,9 @@ test('stdin account import is dry-run capable, encrypts all rows and emits count
     await writeFile(join(root, 'simulation-hotels.json'), JSON.stringify(hotels))
     const records = [
       { tenantId, hotelId: hotels[0].hotelId, platformCode: 'CTRIP', username: 'private-user-1',
-        password: 'private-password-1', expectedRowVersion: 0 },
+        password: 'example-private-password-1', expectedRowVersion: 0 },
       { tenantId: otherTenantId, hotelId: hotels[1].hotelId, platformCode: 'MEITUAN', username: 'private-user-2',
-        password: 'private-password-2', expectedRowVersion: 0 },
+        password: 'example-private-password-2', expectedRowVersion: 0 },
     ]
     const dry = await run({ root, values: records, args: ['--dry-run'] })
     assert.equal(dry.exitCode, 0)
@@ -55,7 +55,7 @@ test('stdin account import is dry-run capable, encrypts all rows and emits count
     assert.equal(actual.stderr, '')
     const onDisk = await readFile(join(root, 'accounts.json'), 'utf8')
     assert.equal(JSON.parse(onDisk).accounts.length, 2)
-    assert.doesNotMatch(onDisk + actual.stdout + actual.stderr, /private-user|private-password/)
+    assert.doesNotMatch(onDisk + actual.stdout + actual.stderr, /private-user|example-private-password/)
     if (process.platform !== 'win32') assert.equal((await stat(join(root, 'accounts.json'))).mode & 0o077, 0)
     const directory = await readdir(root)
     assert.deepEqual(directory.sort(), ['accounts.json', 'simulation-hotels.json'])
@@ -67,14 +67,14 @@ test('invalid or duplicate rows leave the encrypted store byte-for-byte unchange
   try {
     await writeFile(join(root, 'simulation-hotels.json'), JSON.stringify(hotels))
     const good = { tenantId, hotelId: hotels[0].hotelId, platformCode: 'CTRIP',
-      username: 'secret-user', password: 'secret-password', expectedRowVersion: 0 }
+      username: 'secret-user', password: 'example-secret-password', expectedRowVersion: 0 }
     assert.equal((await run({ root, values: [good] })).exitCode, 0)
     const before = await readFile(join(root, 'accounts.json'), 'utf8')
-    const bad = await run({ root, values: [{ ...good, expectedRowVersion: 1, password: 'new-password' },
+    const bad = await run({ root, values: [{ ...good, expectedRowVersion: 1, password: 'example-new-password' },
       { ...good, hotelId: hotels[2].hotelId, platformCode: 'DOUYIN' }] })
     assert.equal(bad.exitCode, 1)
     assert.deepEqual(JSON.parse(bad.stdout), { code: 'OTA_CLOUD_ACCOUNT_HOTEL_INACTIVE' })
-    assert.doesNotMatch(bad.stdout + bad.stderr, /secret-user|secret-password|new-password/)
+    assert.doesNotMatch(bad.stdout + bad.stderr, /secret-user|example-secret-password|example-new-password/)
     assert.equal(await readFile(join(root, 'accounts.json'), 'utf8'), before)
 
     const duplicate = await run({ root, values: [{ ...good, expectedRowVersion: 1 }, { ...good, expectedRowVersion: 1 }] })

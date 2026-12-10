@@ -1,10 +1,22 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { DOUYIN_CLOUD_PORTAL, inspectDouyinBinding, douyinCloudFirstPartyAllowed,
+import { DOUYIN_CLOUD_PORTAL, inspectDouyinBinding, douyinCloudFirstPartyAllowed, douyinCloudNetworkAllowed,
   collectDouyinData } from '../../../tools/labs/ota-browser/douyin-cloud-data.mjs'
 
 const binding = { poiId: '123456', propertyName: '合成测试酒店' }
+test('observed Douyin authentication endpoints do not admit other SSO operations', () => {
+  const login = 'https://sso.oceanengine.com/account_login/v2/'
+  assert.equal(douyinCloudNetworkAllowed(login, 'POST'), true)
+  assert.equal(douyinCloudNetworkAllowed(login, 'OPTIONS'), true)
+  assert.equal(douyinCloudNetworkAllowed(login, 'GET'), false)
+  assert.equal(douyinCloudNetworkAllowed('https://sso.oceanengine.com/ttwid/union/register/callback/'), true)
+  assert.equal(douyinCloudNetworkAllowed('https://sso.oceanengine.com/ttwid/union/register/callback/', 'POST'), false)
+  assert.equal(douyinCloudNetworkAllowed('https://sso.oceanengine.com/account/delete/', 'POST'), false)
+  assert.equal(douyinCloudNetworkAllowed('https://sso.oceanengine.com.evil.example/account_login/v2/', 'POST'), false)
+  assert.equal(douyinCloudNetworkAllowed('https://life.douyin.com/napi/core/v1/dynamic/web/get_dynamic_home', 'POST'), true)
+  assert.equal(douyinCloudNetworkAllowed('https://life.douyin.com/napi/core/v1/dynamic/web/set_dynamic_home', 'POST'), false)
+})
 const ready = async () => ({ state: 'READY', ...binding })
 const pageFixture = () => {
   const page = new EventEmitter()

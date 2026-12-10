@@ -423,12 +423,12 @@ test('cloud protocol refuses arbitrary URLs, scripts, forged fields and invalid 
 test('private login fill accepts only scoped credentials and never accepts a public-shaped request', () => {
   const sessionId = '30000000-0000-4000-8000-000000000001'
   const valid = request(CLOUD_PILOTS[0], { action: 'fill-login', sessionId,
-    credentials: { username: 'synthetic-user', password: 'synthetic-password' } })
+    credentials: { username: 'synthetic-user', password: 'example-synthetic-password' } })
   assert.doesNotThrow(() => validateCloudEnvelope(valid))
   assert.throws(() => validateCloudEnvelope({ ...valid, credentials: undefined }), /CREDENTIALS_INVALID/)
   assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'user' } }), /CREDENTIALS_INVALID/)
-  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'u', password: 'p', cookie: 'x' } }), /CREDENTIALS_INVALID/)
-  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'u\n', password: 'p' } }), /CREDENTIALS_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'u', password: 'example-p', cookie: 'x' } }), /CREDENTIALS_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'u\n', password: 'example-p' } }), /CREDENTIALS_INVALID/)
   assert.throws(() => validateCloudEnvelope({ ...valid, url: 'https://example.com' }), /REQUEST_INVALID/)
   assert.throws(() => validateCloudEnvelope({ ...valid, sessionId: undefined }), /SESSION_REQUIRED/)
 })
@@ -446,7 +446,7 @@ test('private login fill shares input sequence and blocks concurrent or foreign 
   } })
   try {
     const opened = await f.manager.execute(request(CLOUD_PILOTS[0], { action: 'open' }))
-    const credentials = { username: 'synthetic-user', password: 'synthetic-password' }
+    const credentials = { username: 'synthetic-user', password: 'example-synthetic-password' }
     const fill = f.manager.execute(request(CLOUD_PILOTS[0], { action: 'fill-login',
       sessionId: opened.sessionId, credentials }))
     await entered
@@ -457,8 +457,8 @@ test('private login fill shares input sequence and blocks concurrent or foreign 
     assert.equal(result.loginFillStatus, 'CREDENTIALS_FILLED')
     assert.equal(result.nextSequence, 2)
     assert.deepEqual(credentials, { username: '', password: '' })
-    assert.deepEqual(seen, [{ platformCode: 'CTRIP', username: 'synthetic-user', password: 'synthetic-password' }])
-    assert.doesNotMatch(JSON.stringify(result), /synthetic-user|synthetic-password/)
+    assert.deepEqual(seen, [{ platformCode: 'CTRIP', username: 'synthetic-user', password: 'example-synthetic-password' }])
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-user|example-synthetic-password/)
     await f.manager.execute(request(CLOUD_PILOTS[0], { action: 'input', sessionId: opened.sessionId,
       sequence: 1, input: { type: 'text', text: 'stale' } }))
     assert.deepEqual(f.input, [])
@@ -466,7 +466,7 @@ test('private login fill shares input sequence and blocks concurrent or foreign 
       sequence: 2, input: { type: 'text', text: 'next' } }))
     assert.deepEqual(f.input, ['next'])
     await assert.rejects(f.manager.execute({ ...request(CLOUD_PILOTS[0], { action: 'fill-login',
-      sessionId: opened.sessionId, credentials: { username: 'other', password: 'other' } }),
+      sessionId: opened.sessionId, credentials: { username: 'other', password: 'example-other-password' } }),
       actorId: secondActor }), /SESSION_EXPIRED/)
     assert.equal(seen.length, 1)
   } finally { releaseFill?.(); await f.cleanup() }
