@@ -108,7 +108,8 @@ test('cloud release packages only runtime sources and uses isolated local-socket
   const source = fileURLToPath(new URL('../../../', import.meta.url))
   const publish = await readFile(join(source, 'infra/ota-standalone-server/scripts/Publish-OtaStandaloneServer.ps1'), 'utf8')
   for (const file of ['ota-cloud-browser.mjs', 'ota-cloud-browser-client.mjs', 'ota-cloud-browser-worker.mjs', 'ota-cloud-browser-policy.mjs',
-    'ota-cloud-hotel-active.mjs',
+    'ota-cloud-hotel-active.mjs', 'ota-cloud-account-store.mjs', 'ota-cloud-account-import.mjs',
+    'ota-cloud-login-fill.mjs',
     'meituan-login-review.mjs',
     'ctrip-data-contract.mjs', 'ctrip-data-engine.mjs', 'meituan-data-contract.mjs', 'meituan-data-engine.mjs',
     'meituan-forecast-source.mjs', 'ota-hourly-forecast-model.mjs', 'ota-hourly-forecast-pilot.mjs']) assert.ok(publish.includes(file))

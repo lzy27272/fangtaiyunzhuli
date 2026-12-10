@@ -3,11 +3,14 @@ import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFil
 import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
+import { inspectFliggyBinding, collectFliggyData } from '../labs/ota-browser/fliggy-cloud-adapter.mjs'
+import { inspectDouyinBinding, collectDouyinData } from '../labs/ota-browser/douyin-cloud-data.mjs'
 import { projectMeituanLoginReviewSummary } from './meituan-login-review.mjs'
 import { collectMeituanBusiness, collectMeituanReviews } from '../labs/ota-browser/meituan-data-engine.mjs'
 import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
   readMeituanYesterdayFunnel, readMeituanLiveComparisonCards } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { inspectMeituanBinding, observeMeituanBinding } from '../labs/ota-browser/meituan-store-binding.mjs'
+import { fillCloudLogin } from './ota-cloud-login-fill.mjs'
 import { CLOUD_PILOTS, CLOUD_VIEWPORT, cloudPilotFor, cloudProfileId, cloudNetworkAllowed,
   cloudError, validateCloudEnvelope } from './ota-cloud-browser-policy.mjs'
 
@@ -41,12 +44,27 @@ const validMeituanIdentity = value => value?.state === 'READY'
 const matchesMeituanPilot = (identity, expected) => validMeituanIdentity(identity) && expected
   && identity.poiId === expected.poiId && identity.partnerId === expected.partnerId
   && compactName(identity.propertyName) === compactName(expected.propertyName)
-const validCtripBinding = (identity, pilot) => CLOUD_PILOTS.includes(pilot)
-  && pilot.hotelCode === '002' && pilot.platformCode === 'CTRIP' && identity?.state === 'READY'
+const validCtripBinding = (identity, pilot) => pilot?.platformCode === 'CTRIP' && identity?.state === 'READY'
   && typeof identity.hotelId === 'string' && /^[1-9]\d{0,14}$/.test(identity.hotelId)
-  && compactName(identity.propertyName) === compactName(pilot.propertyName)
+  && typeof identity.propertyName === 'string' && identity.propertyName.trim().length >= 2
+  && identity.propertyName.length <= 120 && !/[\u0000-\u001f\u007f]/u.test(identity.propertyName)
+  && (Boolean(pilot.store) || compactName(identity.propertyName) === compactName(pilot.propertyName))
 const matchesCtripBinding = (identity, expected, pilot) => validCtripBinding(identity, pilot)
   && validCtripBinding(expected, pilot) && identity.hotelId === expected.hotelId
+  && compactName(identity.propertyName) === compactName(expected.propertyName)
+const partnerPlatform = pilot => ['FLIGGY', 'DOUYIN'].includes(pilot?.platformCode)
+const nativeIdentity = (identity, pilot) => pilot.platformCode === 'CTRIP' ? identity?.hotelId
+  : pilot.platformCode === 'FLIGGY' ? identity?.nativeHotelId : identity?.poiId
+const validBinding = (identity, pilot) => pilot.platformCode === 'MEITUAN' ? validMeituanIdentity(identity)
+  : pilot.platformCode === 'CTRIP' ? validCtripBinding(identity, pilot)
+    : partnerPlatform(pilot) && identity?.state === 'READY'
+      && typeof nativeIdentity(identity, pilot) === 'string' && /^[1-9]\d{0,19}$/.test(nativeIdentity(identity, pilot))
+      && typeof identity.propertyName === 'string' && identity.propertyName.trim().length >= 2
+      && identity.propertyName.length <= 160 && !/[<>\u0000-\u001f\u007f]/u.test(identity.propertyName)
+const matchesBinding = (identity, expected, pilot) => pilot.platformCode === 'MEITUAN'
+  ? matchesMeituanPilot(identity, expected) : validBinding(identity, pilot) && validBinding(expected, pilot)
+    && nativeIdentity(identity, pilot) === nativeIdentity(expected, pilot)
+    && compactName(identity.propertyName) === compactName(expected.propertyName)
 const CTRIP_DATASETS = ['inventory', 'reviews', 'traffic', 'ordersByBooking', 'ordersByArrival']
 const projectAutomaticToday = (live, ms, comparisons) => {
   const observed = Date.parse(live?.observedAt), updated = Date.parse(live?.sourceUpdatedAt)
@@ -104,8 +122,10 @@ export const cloudBrowserEnvironment = (environment = process.env) => Object.fro
     .filter(key => environment[key]).map(key => [key, environment[key]]),
 )
 export const inspectCloudHotel = async (page, pilot) => {
+  if (pilot.platformCode === 'FLIGGY') return inspectFliggyBinding(page)
+  if (pilot.platformCode === 'DOUYIN') return inspectDouyinBinding(page)
   if (!cloudNetworkAllowed(pilot.platformCode, page.url())) return { state: 'LOGIN_REQUIRED' }
-  if (pilot.store) return inspectMeituanBinding(page)
+  if (pilot.platformCode === 'MEITUAN' && pilot.store) return inspectMeituanBinding(page)
   if (pilot.platformCode === 'CTRIP') {
     const links = await page.locator('a.he-ctrip-hotel-title-link:visible').evaluateAll(nodes => nodes.map(n => ({ href: n.href, name: n.innerText })))
     if (links.length !== 1) return { state: 'LOGIN_REQUIRED' }
@@ -113,8 +133,10 @@ export const inspectCloudHotel = async (page, pilot) => {
     try { url = new URL(links[0].href) } catch { return { state: 'STORE_UNVERIFIED' } }
     const match = /^\/hotels\/([1-9]\d{0,14})\.html$/.exec(url.pathname)
     if (url.origin !== 'https://hotels.ctrip.com' || url.username || url.password || !match) return { state: 'STORE_UNVERIFIED' }
-    if (compactName(links[0].name) !== compactName(pilot.propertyName)) return { state: 'STORE_MISMATCH' }
-    return { state: 'READY', hotelId: match[1], propertyName: pilot.propertyName }
+    const propertyName = typeof links[0].name === 'string' ? links[0].name.replace(/\s+/gu, ' ').trim() : ''
+    if (!propertyName || propertyName.length > 120 || /[\u0000-\u001f\u007f]/u.test(propertyName)) return { state: 'STORE_UNVERIFIED' }
+    if (!pilot.store && compactName(propertyName) !== compactName(pilot.propertyName)) return { state: 'STORE_MISMATCH' }
+    return { state: 'READY', hotelId: match[1], propertyName: pilot.store ? propertyName : pilot.propertyName }
   }
   for (const frame of page.frames()) {
     let url
@@ -154,7 +176,7 @@ export const launchCloudBrowser = async ({ chromium, directory, pilot, onBlocked
     })
     await context.routeWebSocket('**/*', socket => socket.close())
     const page = context.pages()[0] ?? await context.newPage()
-    if (pilot.store) observeMeituanBinding(page)
+    if (pilot.platformCode === 'MEITUAN' && pilot.store) observeMeituanBinding(page)
     context.on('page', other => { if (other !== page) void other.close().catch(() => {}) })
     page.on('download', download => { void download.cancel().catch(() => {}) })
     page.on('dialog', dialog => { void dialog.dismiss().catch(() => {}) })
@@ -181,6 +203,8 @@ const meituanDataCenter = async page => {
 }
 
 export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress }) => {
+  if (pilot.platformCode === 'FLIGGY') return collectFliggyData({ page, binding, assertScope })
+  if (pilot.platformCode === 'DOUYIN') return collectDouyinData({ page, binding, assertScope })
   if (pilot.platformCode === 'CTRIP') return collectCtripData({ page, hotelId: binding.hotelId,
     profileId, assertScope, progress, maxPages: 300 })
   const frame = await meituanDataCenter(page)
@@ -240,6 +264,7 @@ const collectForecastDayClose = async ({ page, scope, businessDate, assertScope,
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
   launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
   readForecast = collectForecastSource, readDayClose = collectForecastDayClose, readReviews = collectMeituanReviews,
+  fillLogin = fillCloudLogin,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
   automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true } = {}) => {
   privateDirectory(root)
@@ -255,8 +280,18 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     const stored = JSON.parse(readFileSync(path, 'utf8'))
     const pilot = known.get(key) ?? cloudPilotFor(stored.scope)
     if (stored.version !== 1 || stored.profileId !== key || !pilot || cloudProfileId(pilot) !== key
-      || (pilot.store && !validMeituanIdentity(stored.binding))) throw new Error('OTA_CLOUD_SNAPSHOT_INVALID')
+      || (pilot.store && !validBinding(stored.binding, pilot))) {
+      throw new Error('OTA_CLOUD_SNAPSHOT_INVALID')
+    }
     snapshots.set(key, stored)
+  }
+  const identityBoundElsewhere = (pilot, key, identity) => {
+    const nativeId = nativeIdentity(identity, pilot)
+    if (pilot.platformCode === 'MEITUAN' && CLOUD_PILOTS.some(row => row.platformCode === 'MEITUAN'
+      && cloudProfileId(row) !== key && row.poiId === nativeId)) return true
+    return [...snapshots.values()].some(row => row.profileId !== key
+      && (known.get(row.profileId)?.platformCode ?? row.scope?.platformCode) === pilot.platformCode
+      && nativeIdentity(row.binding, pilot) === nativeId)
   }
   const save = (key, data) => {
     const file = join(states, `${key}.json`), temp = `${file}.${randomUUID()}.tmp`
@@ -451,6 +486,22 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         return { ...view(pilot, body.actorId), frame: `data:image/jpeg;base64,${jpeg.toString('base64')}` }
       }
       if (session.collecting) throw new Error('OTA_CLOUD_BUSY')
+      if (body.action === 'fill-login') {
+        try {
+          if (session.sequence >= Number.MAX_SAFE_INTEGER - 1) throw new Error('OTA_CLOUD_INPUT_SEQUENCE')
+          session.sequence++
+          if (!cloudNetworkAllowed(pilot.platformCode, session.page.url())) throw new Error('OTA_CLOUD_NAVIGATION_BLOCKED')
+          if (session.candidate) { session.candidate = null; session.status = 'STORE_UNVERIFIED' }
+          const result = await fillLogin({ page: session.page, platformCode: pilot.platformCode,
+            credentials: body.credentials })
+          await assertHotelActive(pilot, key)
+          session.error = null
+          return { ...view(pilot, body.actorId), loginFillStatus: result.status }
+        } finally {
+          body.credentials.username = ''
+          body.credentials.password = ''
+        }
+      }
       if (body.action === 'input') {
         if (body.sequence <= session.sequence) return view(pilot, body.actorId)
         if (body.sequence !== session.sequence + 1) throw new Error('OTA_CLOUD_INPUT_SEQUENCE')
@@ -474,23 +525,23 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       const observed = await inspect(session.page, pilot)
       await assertHotelActive(pilot, key)
       if (session.closed || sessions.get(key) !== session || session.expiresAt <= now()) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
-      const identity = pilot.platformCode === 'MEITUAN' && observed?.state === 'READY' && !validMeituanIdentity(observed)
+      const identity = observed?.state === 'READY' && !validBinding(observed, pilot)
         ? { state: 'STORE_UNVERIFIED' } : observed
       const previous = snapshots.get(key)
       session.status = identity.state
       if (identity.state !== 'READY') {
         session.candidate = null; session.error = 'OTA_CLOUD_LOGIN_OR_STORE_REQUIRED'; return view(pilot, body.actorId)
       }
-      if (pilot.platformCode === 'MEITUAN' && previous?.binding && !matchesMeituanPilot(identity, previous.binding)) {
+      if (previous?.binding && !matchesBinding(identity, previous.binding, pilot)) {
         session.status = 'STORE_MISMATCH'
         throw new Error('OTA_CLOUD_STORE_CHANGED')
       }
-      if (previous?.binding?.hotelId && identity.hotelId !== previous.binding.hotelId) throw new Error('OTA_CLOUD_STORE_CHANGED')
+      if (identityBoundElsewhere(pilot, key, identity)) {
+        session.candidate = null; session.status = 'STORE_MISMATCH'; throw new Error('OTA_CLOUD_STORE_ALREADY_BOUND')
+      }
       if (pilot.store && !previous?.binding) {
-        const alreadyBound = CLOUD_PILOTS.some(row => row.poiId === identity.poiId)
-          || [...snapshots.values()].some(row => row.profileId !== key && row.binding?.poiId === identity.poiId)
-        if (alreadyBound) { session.candidate = null; session.status = 'STORE_MISMATCH'; throw new Error('OTA_CLOUD_STORE_ALREADY_BOUND') }
-        if (body.action === 'bind' && !matchesMeituanPilot(identity, session.candidate)) {
+        const sameCandidate = matchesBinding(identity, session.candidate, pilot)
+        if (body.action === 'bind' && !sameCandidate) {
           session.candidate = null; session.status = 'STORE_UNVERIFIED'; throw new Error('OTA_CLOUD_STORE_CONFIRMATION_REQUIRED')
         }
         if (body.action !== 'bind') {
@@ -512,8 +563,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             await assertHotelActive(pilot, key)
             const current = await inspect(session.page, pilot)
             await assertHotelActive(pilot, key)
-            const matches = pilot.platformCode === 'MEITUAN' ? matchesMeituanPilot(current, identity)
-              : JSON.stringify(current) === JSON.stringify(identity)
+            const matches = matchesBinding(current, identity, pilot)
             if (matches) return
             if (current?.state !== 'LOGIN_REQUIRED' || Date.now() >= deadline) throw new Error('OTA_CLOUD_STORE_CHANGED')
             await delay(500)
@@ -551,9 +601,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     } finally { locks.delete(key) }
   }
   const collectAutomatic = async (pilot, slotKey) => {
+    // Authenticated identity and complete read contracts are not yet verified for these providers.
+    if (partnerPlatform(pilot)) return false
     const key = cloudProfileId(pilot), saved = snapshots.get(key)
     const ctrip = pilot.platformCode === 'CTRIP'
-    const expected = pilot.store ? saved?.binding : pilot
+    const expected = ctrip ? saved?.binding : pilot.store ? saved?.binding : pilot
     if (!(ctrip ? validCtripBinding(saved?.binding, pilot) : matchesMeituanPilot(saved?.binding, expected))
       || sessions.has(key) || locks.has(key)
       || (saved.lastAutomaticAttempt?.slotKey === slotKey

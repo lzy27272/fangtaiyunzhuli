@@ -74,7 +74,8 @@ export const projectMeituanLoginReviewSummary = (result, businessDate) => {
 }
 
 export const collectMeituanLoginReview = async ({ hotel, businessDate, request = cloudBrowserRequest }) => {
-  const scope = cloudScopesForHotel(hotel).find(value => value.platformCode === 'MEITUAN')
+  const scope = cloudScopesForHotel({ ...hotel, availablePlatforms: ['MEITUAN'] })
+    .find(value => value.platformCode === 'MEITUAN')
   if (!scope) throw new Error('OTA_CLOUD_SCOPE_INVALID')
   const result = await request({ ...scope, actorId: CLOUD_SOURCE_ACTOR_ID,
     action: 'review-summary', businessDate }, { timeoutMs: 135_000 })

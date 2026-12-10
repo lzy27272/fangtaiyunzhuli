@@ -17,7 +17,8 @@ const request = (pilot = CLOUD_PILOTS[0], extras = {}) => ({ tenantId: pilot.ten
 const ready = p => ({ state: 'READY', hotelId: p.platformCode === 'CTRIP' ? '1234567' : undefined,
   propertyName: p.propertyName, ...(p.platformCode === 'MEITUAN' ? { poiId: p.poiId, partnerId: p.partnerId } : {}) })
 const testStore = (number) => cloudScopesForHotel({ tenantId: CLOUD_PILOTS[0].tenantId,
-  hotelId: `20000000-0000-4000-8000-0000000000${number}`, hotelCode: `0${number}`, hotelName: `合成测试门店${number}` })[0]
+  hotelId: `20000000-0000-4000-8000-0000000000${number}`, hotelCode: `0${number}`,
+  hotelName: `合成测试门店${number}`, availablePlatforms: ['MEITUAN'] })[0]
 const fixture = async (options = {}) => {
   const root = await mkdtemp(join(tmpdir(), 'ota-cloud-test-'))
   const opened = [], input = []
@@ -392,6 +393,21 @@ test('cloud pilot scopes use confirmed UUIDs, separate profiles, and no unenroll
   assert.equal(cloudPilotFor({ ...CLOUD_PILOTS[1], tenantId: 'another' }), null)
   assert.throws(() => cloudProfileId({}), /SCOPE_INVALID/)
 })
+test('only explicitly enrolled channels create dynamic scopes, including a second channel for a fixed pilot hotel', () => {
+  const fixed = CLOUD_PILOTS[0]
+  const hotel = { tenantId: fixed.tenantId, hotelId: fixed.hotelId,
+    hotelCode: fixed.hotelCode, hotelName: '解放路 MOOD' }
+  assert.deepEqual(cloudScopesForHotel(hotel).map(scope => scope.platformCode), ['CTRIP'])
+  const enrolled = cloudScopesForHotel({ ...hotel, availablePlatforms: ['MEITUAN', 'CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN', 'UNKNOWN'] })
+  assert.deepEqual(enrolled.map(scope => scope.platformCode), ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN'])
+  assert.deepEqual(enrolled[1].store, { code: '002', name: '解放路 MOOD' })
+  assert.notEqual(cloudProfileId(enrolled[0]), cloudProfileId(enrolled[1]))
+  const other = { ...hotel, hotelId: '20000000-0000-4000-8000-000000000021', hotelCode: '021' }
+  assert.deepEqual(cloudScopesForHotel(other), [])
+  assert.deepEqual(cloudScopesForHotel({ ...other, availablePlatforms: ['CTRIP'] }).map(scope => scope.platformCode), ['CTRIP'])
+  assert.equal(cloudPilotFor(cloudScopesForHotel({ ...other, availablePlatforms: ['CTRIP'] })[0]).portal,
+    'https://ebooking.ctrip.com/login')
+})
 test('cloud protocol refuses arbitrary URLs, scripts, forged fields and invalid actions', () => {
   assert.throws(() => validateCloudEnvelope(request(undefined, { url: 'https://example.com' })), /REQUEST_INVALID/)
   assert.throws(() => validateCloudEnvelope(request(undefined, { actorId: '../admin' })), /REQUEST_INVALID/)
@@ -402,6 +418,133 @@ test('cloud protocol refuses arbitrary URLs, scripts, forged fields and invalid 
   assert.throws(() => validateCloudInput({ type: 'text', text: 'bad\ntext' }), /INPUT_INVALID/)
   assert.throws(() => validateCloudInput({ type: 'pointer', points: Array(101).fill({ x: 1, y: 1 }) }), /INPUT_INVALID/)
   assert.doesNotThrow(() => validateCloudInput({ type: 'pointer', points: [{ x: 1, y: 1 }, { x: 200, y: 1 }] }))
+})
+
+test('private login fill accepts only scoped credentials and never accepts a public-shaped request', () => {
+  const sessionId = '30000000-0000-4000-8000-000000000001'
+  const valid = request(CLOUD_PILOTS[0], { action: 'fill-login', sessionId,
+    credentials: { username: 'synthetic-user', password: 'synthetic-password' } })
+  assert.doesNotThrow(() => validateCloudEnvelope(valid))
+  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: undefined }), /CREDENTIALS_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'user' } }), /CREDENTIALS_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'u', password: 'p', cookie: 'x' } }), /CREDENTIALS_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, credentials: { username: 'u\n', password: 'p' } }), /CREDENTIALS_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, url: 'https://example.com' }), /REQUEST_INVALID/)
+  assert.throws(() => validateCloudEnvelope({ ...valid, sessionId: undefined }), /SESSION_REQUIRED/)
+})
+
+test('private login fill shares input sequence and blocks concurrent or foreign control without saving credentials', async () => {
+  let releaseFill, enteredFill
+  const entered = new Promise(resolve => { enteredFill = resolve })
+  const finishing = new Promise(resolve => { releaseFill = resolve })
+  const seen = []
+  const f = await fixture({ fillLogin: async ({ platformCode, credentials }) => {
+    seen.push({ platformCode, username: credentials.username, password: credentials.password })
+    enteredFill()
+    await finishing
+    return { status: 'CREDENTIALS_FILLED' }
+  } })
+  try {
+    const opened = await f.manager.execute(request(CLOUD_PILOTS[0], { action: 'open' }))
+    const credentials = { username: 'synthetic-user', password: 'synthetic-password' }
+    const fill = f.manager.execute(request(CLOUD_PILOTS[0], { action: 'fill-login',
+      sessionId: opened.sessionId, credentials }))
+    await entered
+    await assert.rejects(f.manager.execute(request(CLOUD_PILOTS[0], { action: 'input',
+      sessionId: opened.sessionId, sequence: 1, input: { type: 'text', text: 'stale' } })), /OTA_CLOUD_BUSY/)
+    releaseFill()
+    const result = await fill
+    assert.equal(result.loginFillStatus, 'CREDENTIALS_FILLED')
+    assert.equal(result.nextSequence, 2)
+    assert.deepEqual(credentials, { username: '', password: '' })
+    assert.deepEqual(seen, [{ platformCode: 'CTRIP', username: 'synthetic-user', password: 'synthetic-password' }])
+    assert.doesNotMatch(JSON.stringify(result), /synthetic-user|synthetic-password/)
+    await f.manager.execute(request(CLOUD_PILOTS[0], { action: 'input', sessionId: opened.sessionId,
+      sequence: 1, input: { type: 'text', text: 'stale' } }))
+    assert.deepEqual(f.input, [])
+    await f.manager.execute(request(CLOUD_PILOTS[0], { action: 'input', sessionId: opened.sessionId,
+      sequence: 2, input: { type: 'text', text: 'next' } }))
+    assert.deepEqual(f.input, ['next'])
+    await assert.rejects(f.manager.execute({ ...request(CLOUD_PILOTS[0], { action: 'fill-login',
+      sessionId: opened.sessionId, credentials: { username: 'other', password: 'other' } }),
+      actorId: secondActor }), /SESSION_EXPIRED/)
+    assert.equal(seen.length, 1)
+  } finally { releaseFill?.(); await f.cleanup() }
+})
+
+test('dynamic Ctrip verifies the official hotel link without assuming the internal store name matches', async () => {
+  const scope = cloudScopesForHotel({ tenantId: CLOUD_PILOTS[0].tenantId,
+    hotelId: '20000000-0000-4000-8000-000000000021', hotelCode: '021',
+    hotelName: '内部简称', availablePlatforms: ['CTRIP'] })[0]
+  const pilot = cloudPilotFor(scope)
+  const page = links => ({ url: () => pilot.portal, locator: () => ({ evaluateAll: async () => links }) })
+  const official = { href: 'https://hotels.ctrip.com/hotels/212121.html', name: '官方携程酒店名称' }
+  assert.deepEqual(await inspectCloudHotel(page([official]), pilot),
+    { state: 'READY', hotelId: '212121', propertyName: official.name })
+  assert.equal((await inspectCloudHotel(page([{ ...official, name: ' ' }]), pilot)).state, 'STORE_UNVERIFIED')
+  assert.equal((await inspectCloudHotel(page([official, official]), pilot)).state, 'LOGIN_REQUIRED')
+  assert.equal((await inspectCloudHotel(page([{ ...official, href: 'https://example.com/hotels/212121.html' }]), pilot)).state,
+    'STORE_UNVERIFIED')
+})
+
+test('dynamic Ctrip requires confirmation, rejects another hotel native ID, and schedules only bound profiles', async () => {
+  const fixed = CLOUD_PILOTS[0], clock = Date.parse('2026-12-09T02:26:00Z')
+  const hotel = number => cloudScopesForHotel({ tenantId: fixed.tenantId,
+    hotelId: `20000000-0000-4000-8000-0000000000${number}`, hotelCode: `0${number}`,
+    hotelName: `内部酒店${number}`, availablePlatforms: ['CTRIP'] })[0]
+  const first = hotel(21), second = hotel(22)
+  const identities = {
+    [fixed.hotelId]: ready(fixed),
+    [first.hotelId]: { state: 'READY', hotelId: '1234567', propertyName: '携程官方酒店一' },
+    [second.hotelId]: { state: 'READY', hotelId: '212121', propertyName: '携程官方酒店二' },
+  }
+  const scoped = (scope, action, sessionId) => ({ tenantId: scope.tenantId, hotelId: scope.hotelId,
+    platformCode: scope.platformCode, ...(scope.store ? { store: scope.store } : {}),
+    actorId, action, ...(sessionId ? { sessionId } : {}) })
+  const reads = []
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    inspect: async (_page, pilot) => identities[pilot.hotelId],
+    readForecast: async () => assert.fail('Ctrip must use its own collector'),
+    collect: async options => { await options.assertScope(); reads.push(options.profileId); return ctripResult(clock, options) } })
+  let restored
+  try {
+    const fixedOpen = await f.manager.execute(scoped(fixed, 'open'))
+    await f.manager.execute(scoped(fixed, 'inspect', fixedOpen.sessionId))
+    await f.manager.execute(scoped(fixed, 'close', fixedOpen.sessionId))
+    const a = await f.manager.execute(scoped(first, 'open'))
+    assert.equal((await f.manager.execute(scoped(first, 'status'))).automationEnabled, false)
+    await assert.rejects(f.manager.execute(scoped(first, 'inspect', a.sessionId)), /STORE_ALREADY_BOUND/)
+    identities[first.hotelId] = { ...identities[first.hotelId], hotelId: '212121' }
+    await assert.rejects(f.manager.execute(scoped(first, 'bind', a.sessionId)), /CONFIRMATION_REQUIRED/)
+    const candidate = await f.manager.execute(scoped(first, 'inspect', a.sessionId))
+    assert.deepEqual(candidate.candidate, { propertyName: '携程官方酒店一' })
+    identities[first.hotelId] = { ...identities[first.hotelId], propertyName: '另一携程酒店' }
+    await assert.rejects(f.manager.execute(scoped(first, 'bind', a.sessionId)), /CONFIRMATION_REQUIRED/)
+    identities[first.hotelId] = { ...identities[first.hotelId], propertyName: '携程官方酒店一' }
+    await f.manager.execute(scoped(first, 'inspect', a.sessionId))
+    const bound = await f.manager.execute(scoped(first, 'bind', a.sessionId))
+    assert.equal(bound.binding.hotelId, '212121')
+    assert.equal(bound.automationEnabled, true)
+    await f.manager.execute(scoped(first, 'close', a.sessionId))
+
+    const b = await f.manager.execute(scoped(second, 'open'))
+    await assert.rejects(f.manager.execute(scoped(second, 'inspect', b.sessionId)), /STORE_ALREADY_BOUND/)
+    identities[second.hotelId] = { ...identities[second.hotelId], hotelId: '222222' }
+    await f.manager.execute(scoped(second, 'inspect', b.sessionId))
+    await f.manager.execute(scoped(second, 'bind', b.sessionId))
+    await f.manager.execute(scoped(second, 'close', b.sessionId))
+
+    assert.equal(await f.manager.autoTick(), true)
+    assert.deepEqual(new Set(reads), new Set([fixed, first, second].map(cloudProfileId)))
+    for (const scope of [fixed, first, second]) {
+      const result = await f.manager.execute(scoped(scope, 'status'))
+      assert.equal(result.lastAutomaticAttempt.status, 'SUCCESS')
+      assert.equal(result.latest.hotelId, identities[scope.hotelId].hotelId)
+    }
+    restored = createCloudBrowserManager({ root: f.root })
+    assert.equal((await restored.execute(scoped(first, 'status'))).binding.propertyName, '携程官方酒店一')
+    assert.equal((await restored.execute(scoped(second, 'status'))).binding.hotelId, '222222')
+  } finally { await restored?.closeAll(); await f.cleanup() }
 })
 
 test('two additional Meituan hotels use the same template with separate sessions and explicit binding', async () => {

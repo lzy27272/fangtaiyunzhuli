@@ -5,6 +5,7 @@ import { isHourlyForecastPilot } from './api/hourlyForecast'
 import { clearSession, getSession, setSession, type AuthSession } from './auth/session'
 import { Brand, Icon, LoadingState } from './components/ConsoleUi'
 import { CollectionNavigation } from './components/CollectionNavigation'
+import { CloudCollectionPage, type CollectionTab } from './pages/CloudCollectionPage'
 import { ExceptionCenterPage } from './pages/ExceptionCenterPage'
 import { NewStoreWizard } from './pages/NewStoreWizard'
 import { PeoplePermissionsPage, type PeopleTab } from './pages/PeoplePermissionsPage'
@@ -18,7 +19,7 @@ import {
   type StoreTab,
 } from './pages/StoreConsolePage'
 
-type AppPage = 'stores' | 'exceptions' | 'people' | 'security' | 'store-detail' | 'new-store'
+type AppPage = 'stores' | 'collection' | 'exceptions' | 'people' | 'security' | 'store-detail' | 'new-store'
 const REPAIR_HOTEL_QUERY_PARAM = 'repairHotel'
 const FORECAST_PILOT_QUERY_PARAM = 'forecastPilot'
 
@@ -82,6 +83,7 @@ function LoginPanel({ expired, repairHotelCode, forecastPilot, onAuthenticated }
 
 function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, onSessionChange, onSignedOut }: { session: AuthSession; initialRepairHotelCode: string | null; initialForecastPilot: boolean; onSessionChange: (session: AuthSession) => void; onSignedOut: () => void }) {
   const [page, setPage] = useState<AppPage>('stores')
+  const [collectionTab, setCollectionTab] = useState<CollectionTab>('overview')
   const [peopleTab, setPeopleTab] = useState<PeopleTab>('accounts')
   const [hotels, setHotels] = useState<SimulationHotelView[]>([])
   const [selectedHotel, setSelectedHotel] = useState<SimulationHotelView | null>(null)
@@ -159,6 +161,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
   }, [directoryError, hotels, initialForecastPilot, initialRepairHotelCode, loadingDirectory])
 
   const navigate = (next: AppPage) => { setPage(next); setAccountMenu(false); setMobileMenu(false) }
+  const openCollection = (tab: CollectionTab) => { setCollectionTab(tab); navigate('collection') }
   const openPeople = (tab: PeopleTab = 'accounts') => {
     if (!platformAdmin) return
     setPeopleTab(tab)
@@ -198,7 +201,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
       <button className="mobile-menu-button" type="button" onClick={() => setMobileMenu((value) => !value)} aria-label="打开导航">☰</button>
       <nav className={mobileMenu ? 'mobile-open' : ''} aria-label="全局导航">
         <button className={activeTopPage === 'stores' ? 'active' : ''} type="button" onClick={() => navigate('stores')}><Icon name="hotel" />门店总览</button>
-        <CollectionNavigation />
+        <CollectionNavigation active={activeTopPage === 'collection'} onOpen={openCollection} />
         <button className={activeTopPage === 'exceptions' ? 'active' : ''} type="button" onClick={() => navigate('exceptions')}><Icon name="alert" />异常处理</button>
         {platformAdmin ? <button className={activeTopPage === 'people' ? 'active' : ''} type="button" onClick={() => openPeople()}><Icon name="users" />人员与权限</button> : null}
       </nav>
@@ -210,6 +213,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     <main className="console-main">
       {loadingDirectory && page !== 'security' ? <LoadingState label="正在载入授权门店…" /> : null}
       {page === 'stores' ? <StoreOverviewPage hotels={hotels} loadingDirectory={loadingDirectory} directoryError={directoryError} canCreate={platformAdmin} onCreate={() => navigate('new-store')} onOpen={openHotel} onOpenException={() => navigate('exceptions')} onRefreshDirectory={() => void refreshHotels()} /> : null}
+      {page === 'collection' && !loadingDirectory ? <CloudCollectionPage hotels={hotels} canConfigure={canConfigure} tab={collectionTab} onTabChange={setCollectionTab} /> : null}
       {page === 'store-detail' && selectedHotel ? <StoreDetailPage key={`${selectedHotel.hotelId}-${storeNavigationSequence}`} hotel={selectedHotel} initialTab={selectedTab} initialCollectionSection={selectedCollectionSection} initialOtaAttentionPlatformCode={selectedOtaAttentionPlatformCode} initialOtaAttentionSourceId={selectedOtaAttentionSourceId} canConfigure={canConfigure} canRevenueConfigure={canRevenueConfigure} canDelete={platformAdmin} onHotelDeleted={(removed) => {
         directorySequence.current += 1
         setHotels((current) => current.filter((hotel) => hotel.hotelId !== removed.hotelId || hotel.tenantId !== removed.tenantId))

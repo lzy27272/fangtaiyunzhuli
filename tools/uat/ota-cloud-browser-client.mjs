@@ -1,6 +1,6 @@
 import { request } from 'node:http'
 import { CLOUD_SOCKET, cloudPilotFor } from './ota-cloud-browser-policy.mjs'
-const requestError = value => /^(?:OTA_CLOUD|MEITUAN_DATA|CTRIP_DATA)_[A-Z0-9_]{1,80}$/.test(value ?? '')
+const requestError = value => /^(?:OTA_CLOUD|MEITUAN_DATA|CTRIP_DATA|FLIGGY_DATA|DOUYIN_DATA)_[A-Z0-9_]{1,80}$/.test(value ?? '')
 
 export const cloudBrowserRequest = (input, { socketPath = CLOUD_SOCKET, timeoutMs = 50_000 } = {}) => new Promise((resolve, reject) => {
   if (!cloudPilotFor(input)) { reject(new Error('OTA_CLOUD_SCOPE_INVALID')); return }

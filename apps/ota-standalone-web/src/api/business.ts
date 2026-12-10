@@ -1498,8 +1498,18 @@ export function listAdapters(): Promise<AdapterSummary[]> {
   return authenticatedRequest('/ota/connector-adapters')
 }
 
+export type OtaCloudPlatformCode = 'CTRIP' | 'MEITUAN' | 'FLIGGY' | 'DOUYIN'
+
+export interface OtaCloudAccountView {
+  platformCode: OtaCloudPlatformCode
+  enabled?: boolean
+  credentialsConfigured?: boolean
+  updatedAt?: string
+  rowVersion?: number
+}
+
 export interface OtaCloudBrowserView {
-  platformCode: 'CTRIP' | 'MEITUAN'
+  platformCode: OtaCloudPlatformCode
   label: string
   status: string
   sessionId: string | null
@@ -1516,7 +1526,7 @@ export interface OtaCloudBrowserView {
     status: string
     completedAt?: string
     datasets: Record<string, unknown>
-    sourceIssues?: Partial<Record<'HISTORICAL' | 'TODAY' | 'BOOKING_HOURS', string>>
+    sourceIssues?: Record<string, string>
   } | null
   lastAutomaticAttempt?: {
     slotKey: string
@@ -1524,7 +1534,7 @@ export interface OtaCloudBrowserView {
     finishedAt?: string
     status: 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED'
     errorCode?: string
-    sources?: Partial<Record<'HISTORICAL' | 'TODAY' | 'BOOKING_HOURS' | 'inventory' | 'reviews' | 'traffic' | 'ordersByBooking' | 'ordersByArrival', { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'PARTIAL' | 'FAILED'; errorCode?: string; updatedAt?: string }>>
+    sources?: Record<string, { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'PARTIAL' | 'FAILED'; errorCode?: string; updatedAt?: string }>
   } | null
   automationEnabled: boolean
   alertsEnabled: boolean
@@ -1532,11 +1542,29 @@ export interface OtaCloudBrowserView {
 export function loadOtaCloudBrowsers(context: HotelContext, signal?: AbortSignal): Promise<OtaCloudBrowserView[]> {
   return authenticatedRequest(scopedPath(context, '/ota-cloud-browser'), { signal })
 }
+export function listOtaCloudAccounts(context: HotelContext, signal?: AbortSignal): Promise<OtaCloudAccountView[]> {
+  return authenticatedRequest(scopedPath(context, '/ota-cloud-accounts'), { signal })
+}
+export function saveOtaCloudAccount(context: HotelContext, body: {
+  action: 'upsert' | 'disable'; platformCode: OtaCloudPlatformCode; username?: string; password?: string;
+  enabled?: boolean; expectedRowVersion: number
+}, signal?: AbortSignal): Promise<unknown> {
+  return authenticatedRequest(scopedPath(context, '/ota-cloud-accounts'), {
+    method: 'POST', headers: writeHeaders(), body: JSON.stringify(body), signal,
+  })
+}
 export function commandOtaCloudBrowser(context: HotelContext, body: {
-  platformCode: 'CTRIP' | 'MEITUAN'; action: string; sessionId?: string; sequence?: number; input?: unknown
+  platformCode: OtaCloudPlatformCode; action: string; sessionId?: string; sequence?: number; input?: unknown
 }, signal?: AbortSignal): Promise<OtaCloudBrowserView> {
   return authenticatedRequest(scopedPath(context, '/ota-cloud-browser'), {
     method: 'POST', headers: writeHeaders(), body: JSON.stringify(body), signal,
+  })
+}
+export function fillOtaCloudLogin(context: HotelContext, platformCode: OtaCloudPlatformCode, sessionId: string): Promise<{
+  status: string; loginFillStatus?: string; nextSequence?: number
+}> {
+  return authenticatedRequest(scopedPath(context, '/ota-cloud-browser'), {
+    method: 'POST', headers: writeHeaders(), body: JSON.stringify({ platformCode, action: 'fill-login', sessionId }),
   })
 }
 

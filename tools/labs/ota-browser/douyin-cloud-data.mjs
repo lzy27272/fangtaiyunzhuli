@@ -1,0 +1,143 @@
+import { summarizeDouyinOrderJson, summarizeDouyinReviewJson } from '../../uat/ota-source-collector.mjs'
+
+export const DOUYIN_CLOUD_PORTAL = 'https://life.douyin.com/'
+const ORIGIN = 'https://life.douyin.com'
+const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
+const ROUTES = Object.freeze({
+  REVIEW: Object.freeze({ path: '/life/infra/v1/review/get_review_list/', method: 'GET' }),
+  ORDER: Object.freeze({ path: '/life/trade_view/v1/workbench/book/query/list', method: 'POST' }),
+})
+
+const safeUrl = raw => {
+  try {
+    const url = new URL(raw)
+    return url.origin === ORIGIN && !url.username && !url.password && (!url.port || url.port === '443') ? url : null
+  } catch { return null }
+}
+const poiId = value => typeof value === 'string' && /^[1-9]\d{0,19}$/.test(value) ? value : null
+const normalizedName = value => typeof value === 'string'
+  ? value.trim().replace(/\s+/gu, '').replace(/[()]/gu, character => character === '(' ? '（' : '）') : ''
+const validName = value => typeof value === 'string' && value.length <= 160
+  && !/[<>\u0000-\u001f\u007f]/u.test(value) && Boolean(normalizedName(value))
+
+// First-party read/navigation boundary only. Login POSTs and cross-host resources need
+// their own observed, exact allowlist before the interactive browser is enabled.
+export const douyinCloudFirstPartyAllowed = (raw, method = 'GET') => {
+  const url = safeUrl(raw)
+  if (!url || /(?:refund|cancel|confirm|accept|reject|reply|save|update|delete|modify|price|inventory)/iu.test(url.pathname)) return false
+  if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return true
+  return method === 'POST' && url.pathname === ROUTES.ORDER.path
+}
+
+// Exact dependencies observed on the official anonymous login page, 2026-12-10.
+export const douyinCloudNetworkAllowed = (raw, method = 'GET') => {
+  let url
+  try { url = new URL(raw) } catch { return false }
+  if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false
+  if (douyinCloudFirstPartyAllowed(raw, method)) return true
+  const staticHosts = ['lf-life-service-merchant.bytecdn.com', 'lf3-static.bytednsdoc.com',
+    'lf-cdn-tos.bytescm.com', 'lf-c-flwb.bytetos.com', 'unpkg.byted-static.com']
+  if (staticHosts.includes(url.hostname)) return method === 'GET'
+  if (url.hostname === 'sso.oceanengine.com' && url.pathname === '/ttwid/union/register/callback/') return method === 'GET'
+  const authPaths = { 'life.douyin.com': ['/ttwid/check/', '/passport/ticket_guard/get_client_cert/',
+    '/life/gate/v2/collaborator/get_area_code', '/ttwid/report_fingerprint/'],
+    'sso.oceanengine.com': ['/check_login/', '/ttwid/check/'],
+    'mssdk.bytedance.com': ['/web/r/token', '/web/report'],
+    'ttwid.bytedance.com': ['/ttwid/union/register/'] }
+  return ['GET', 'POST', 'OPTIONS', 'HEAD'].includes(method)
+    && Boolean(authPaths[url.hostname]?.includes(url.pathname))
+}
+
+// The official public portal is known, but its authenticated selected-store identity surface
+// has not yet been observed. A URL, account name, or arbitrary page text cannot prove a store.
+export const inspectDouyinBinding = async page => {
+  const url = safeUrl(page?.url?.())
+  return !url || url.pathname === '/p/login'
+    ? { state: 'LOGIN_REQUIRED' } : { state: 'STORE_UNVERIFIED' }
+}
+
+export const douyinCloudDataRequest = (response, page, expectedPoiId) => {
+  const request = response?.request?.()
+  const url = safeUrl(response?.url?.())
+  if (!url || !request || request.frame?.() !== page?.mainFrame?.()) return null
+  const kind = Object.keys(ROUTES).find(key => ROUTES[key].path === url.pathname
+    && ROUTES[key].method === request.method?.())
+  if (!kind) return null
+  const ids = url.searchParams.getAll('poi_id')
+  if (!poiId(expectedPoiId) || ids.length !== 1 || !poiId(ids[0])) {
+    throw new Error('DOUYIN_DATA_SCOPE_UNVERIFIED')
+  }
+  if (ids[0] !== expectedPoiId) throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+  return kind
+}
+
+const assertBound = async ({ page, binding, inspect, assertScope }) => {
+  await assertScope()
+  if (!poiId(binding?.poiId) || !validName(binding?.propertyName)) {
+    throw new Error('DOUYIN_DATA_BINDING_UNVERIFIED')
+  }
+  const observed = await inspect(page)
+  if (observed?.state !== 'READY' || !poiId(observed.poiId)
+    || !validName(observed.propertyName)) throw new Error('DOUYIN_DATA_BINDING_UNVERIFIED')
+  if (observed.poiId !== binding.poiId
+    || normalizedName(observed.propertyName) !== normalizedName(binding.propertyName)) {
+    throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+  }
+  await assertScope()
+}
+
+// `trigger` must perform an observed, read-only official UI action and resolve after its
+// natural page responses. No guessed API call, copied request body, or browser credential read.
+// The result is page-level evidence only; pagination and business-period totals remain unverified.
+export const collectDouyinData = async ({ page, binding, assertScope, trigger,
+  inspect = inspectDouyinBinding, now = () => new Date() } = {}) => {
+  if (typeof page?.on !== 'function' || typeof page?.off !== 'function'
+    || typeof assertScope !== 'function' || typeof trigger !== 'function') {
+    throw new Error('DOUYIN_DATA_PAGE_ACTION_REQUIRED')
+  }
+  await assertBound({ page, binding, inspect, assertScope })
+  const startedAt = now().toISOString(), pending = new Set(), pages = { ORDER: [], REVIEW: [] }, failures = []
+  const onResponse = response => {
+    const task = (async () => {
+      const kind = douyinCloudDataRequest(response, page, binding.poiId)
+      if (!kind) return
+      await assertBound({ page, binding, inspect, assertScope })
+      if (response.status() === 401 || response.status() === 403) throw new Error('DOUYIN_DATA_LOGIN_REQUIRED')
+      if (response.status() !== 200 || !/json/iu.test(response.headers()['content-type'] ?? '')) {
+        throw new Error('DOUYIN_DATA_PROVIDER_REJECTED')
+      }
+      if (Number(response.headers()['content-length']) > MAX_RESPONSE_BYTES) {
+        throw new Error('DOUYIN_DATA_RESPONSE_TOO_LARGE')
+      }
+      const bytes = await response.body()
+      if (bytes.length > MAX_RESPONSE_BYTES) throw new Error('DOUYIN_DATA_RESPONSE_TOO_LARGE')
+      let root
+      try { root = JSON.parse(bytes.toString('utf8')) }
+      catch { throw new Error('DOUYIN_DATA_SCHEMA_UNRECOGNIZED') }
+      const projected = kind === 'REVIEW' ? summarizeDouyinReviewJson(root) : summarizeDouyinOrderJson(root)
+      await assertBound({ page, binding, inspect, assertScope })
+      pages[kind].push({ returnedCount: projected.recordCount,
+        reportedTotal: projected.providerDataset.totalCount,
+        hasMore: projected.providerDataset.hasMore })
+    })().catch(error => { failures.push(error?.message?.startsWith('DOUYIN_DATA_') || error?.message?.startsWith('OTA_DOUYIN_')
+      ? error.message : 'DOUYIN_DATA_READ_FAILED') })
+    pending.add(task)
+    void task.finally(() => pending.delete(task))
+  }
+  page.on('response', onResponse)
+  try {
+    await trigger(page)
+    await Promise.all([...pending])
+    await assertBound({ page, binding, inspect, assertScope })
+  } finally { page.off('response', onResponse) }
+  if (failures.length) throw new Error(failures[0])
+  const datasets = Object.fromEntries(Object.entries(pages).map(([kind, rows]) => [kind, {
+    status: 'UNVERIFIED', observedPageCount: rows.length,
+    observedRowCount: rows.reduce((sum, row) => sum + row.returnedCount, 0),
+    reportedTotals: [...new Set(rows.map(row => row.reportedTotal).filter(Number.isSafeInteger))],
+    paginationComplete: false, issue: rows.length ? 'DOUYIN_DATA_PAGINATION_UNVERIFIED' : 'DOUYIN_DATA_RESPONSE_MISSING',
+  }]))
+  return { version: 1, platformCode: 'DOUYIN', poiId: binding.poiId, propertyName: binding.propertyName,
+    startedAt, completedAt: now().toISOString(), status: 'UNVERIFIED', datasets,
+    readyForAlerts: false }
+}

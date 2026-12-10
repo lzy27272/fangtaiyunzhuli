@@ -62,6 +62,7 @@ import {
   pmsVendorReportTemplate,
 } from './pms-vendor-template.mjs'
 import { createReviewAuthStore } from './review-auth-store.mjs'
+import { createOtaCloudAccountStore } from './ota-cloud-account-store.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
 import { collectMeituanLoginReview, isMeituanLoginReviewSource } from './meituan-login-review.mjs'
@@ -1015,6 +1016,29 @@ if (simulationHotelPath && existsSync(simulationHotelPath)) {
     if (hotel.lifecycleStatus === 'DELETED') deletedHotelsById.set(hotel.hotelId, hotel)
   }
   hotels.splice(0, hotels.length, ...restored.filter(hotel => !deletedHotelsById.has(hotel.hotelId)).slice(0, 100))
+}
+
+const otaCloudAccounts = createOtaCloudAccountStore({
+  path: process.env.OTA_CLOUD_ACCOUNTS_FILE?.trim()
+    || (process.platform === 'win32' && dataPath
+      ? join(dirname(dataPath), 'ota-cloud-accounts.json') : '/var/lib/sifangguan-ota/ota-cloud-accounts.json'),
+  secretKey: cookieSecretKey,
+  hotels,
+})
+const cloudAvailablePlatformsForHotel = hotel => {
+  const accounts = otaCloudAccounts.listForHotel(hotel)
+  const accountByPlatform = new Map(accounts.map(account => [account.platformCode, account]))
+  const platforms = new Set(accounts.filter(account => account.enabled).map(account => account.platformCode))
+  for (const source of otaSourcesByHotel.get(hotel.hotelId) ?? []) {
+    if (source.enabled && accountByPlatform.get(source.platformCode)?.enabled !== false) platforms.add(source.platformCode)
+  }
+  return [...platforms]
+}
+const cloudScopesForSelectedHotel = hotel => {
+  const disabled = new Set(otaCloudAccounts.listForHotel(hotel)
+    .filter(account => !account.enabled).map(account => account.platformCode))
+  return cloudScopesForHotel({ ...hotel, availablePlatforms: cloudAvailablePlatformsForHotel(hotel) })
+    .filter(scope => !disabled.has(scope.platformCode))
 }
 
 const trustedDeviceEligible = (hotel) =>
@@ -6668,7 +6692,9 @@ const refreshOtaSourceFor = async (hotelId, sourceId) => {
       const collectSource = async (candidateSource) => {
         observedRoomTypes = []
         if (isMeituanLoginReviewSource(candidateSource)) {
-          return collectMeituanLoginReview({ hotel: selectedHotel(hotelId),
+          const hotel = selectedHotel(hotelId)
+          if (!cloudAvailablePlatformsForHotel(hotel).includes('MEITUAN')) throw new Error('OTA_CLOUD_SCOPE_INVALID')
+          return collectMeituanLoginReview({ hotel,
             businessDate: (liveSnapshotStore[hotelId] ?? []).at(-1)?.businessDate
               ?? new Date(Date.now() + 8 * 60 * 60_000).toISOString().slice(0, 10) })
         }
@@ -14381,11 +14407,18 @@ const server = createServer(async (request, response) => {
         response.writeHead(400, { 'Cache-Control': 'no-store' }); response.end(); return
       }
       const body = await readBody(request)
+      const keys = Object.keys(body ?? {}).sort().join(',')
       const valid = body && typeof body === 'object' && !Array.isArray(body)
-        && Object.keys(body).sort().join(',') === 'hotelId,tenantId'
+        && (keys === 'hotelId,tenantId' || keys === 'hotelId,platformCode,tenantId')
         && typeof body.tenantId === 'string' && typeof body.hotelId === 'string'
         && SIMULATION_HOTEL_ID.test(body.tenantId) && SIMULATION_HOTEL_ID.test(body.hotelId)
-      const active = valid && hotels.some(hotel => hotel.hotelId === body.hotelId && hotel.tenantId === body.tenantId)
+        && (!Object.hasOwn(body, 'platformCode')
+          || ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN'].includes(body.platformCode))
+      const hotel = valid && hotels.find(row => row.hotelId === body.hotelId && row.tenantId === body.tenantId)
+      const account = hotel && body.platformCode
+        ? otaCloudAccounts.listForHotel(hotel).find(row => row.platformCode === body.platformCode) : null
+      const active = hotel?.collectionEnabled === true && hotel.lifecycleStatus !== 'DELETED'
+        && account?.enabled !== false
       response.writeHead(!valid ? 400 : active ? 204 : 404, { 'Cache-Control': 'no-store' }); response.end(); return
     }
 
@@ -15697,8 +15730,47 @@ const server = createServer(async (request, response) => {
         }
         return
       }
+      if (suffix === '/ota-cloud-accounts' && ['GET', 'POST'].includes(request.method)) {
+        if (request.method === 'GET') {
+          const accounts = otaCloudAccounts.listForHotel(selected)
+          json(response, 200, { data: isPlatformAdmin(requestPrincipal)
+            ? accounts : accounts.filter(account => account.enabled)
+              .map(account => ({ platformCode: account.platformCode, enabled: true })) })
+          return
+        }
+        if (!isPlatformAdmin(requestPrincipal)) { rejectForbidden(response); return }
+        const body = await readBody(request)
+        const upsertKeys = new Set(['action', 'platformCode', 'username', 'password', 'enabled', 'expectedRowVersion'])
+        const disableKeys = new Set(['action', 'platformCode', 'expectedRowVersion'])
+        const validAction = body?.action === 'upsert' || body?.action === 'disable'
+        if (!body || typeof body !== 'object' || Array.isArray(body) || !validAction
+          || Object.keys(body).some(key => !(body.action === 'upsert' ? upsertKeys : disableKeys).has(key))) {
+          json(response, 400, { code: 'OTA_CLOUD_ACCOUNT_INVALID' }); return
+        }
+        try {
+          const input = { tenantId: selected.tenantId, hotelId: selected.hotelId,
+            platformCode: body.platformCode, expectedRowVersion: body.expectedRowVersion,
+            ...(Object.hasOwn(body, 'username') ? { username: body.username } : {}),
+            ...(Object.hasOwn(body, 'password') ? { password: body.password } : {}),
+            ...(Object.hasOwn(body, 'enabled') ? { enabled: body.enabled } : {}) }
+          const result = body.action === 'disable'
+            ? otaCloudAccounts.disable(input) : otaCloudAccounts.upsert(input)
+          auditSecurityEvent({ action: 'OTA_CLOUD_ACCOUNT_UPDATED', outcome: 'SUCCEEDED', request,
+            principal: requestPrincipal, hotelId, reasonCode: body.action.toUpperCase() })
+          json(response, 200, { data: result })
+        } catch (error) {
+          const code = ['OTA_CLOUD_ACCOUNT_INVALID', 'OTA_CLOUD_ACCOUNT_LIMIT', 'OTA_CLOUD_ACCOUNT_HOTEL_INACTIVE',
+            'OTA_CLOUD_ACCOUNT_VERSION_CONFLICT', 'OTA_CLOUD_ACCOUNT_STORE_INVALID'].includes(error?.message)
+            ? error.message : 'OTA_CLOUD_ACCOUNT_STORE_INVALID'
+          json(response, code === 'OTA_CLOUD_ACCOUNT_VERSION_CONFLICT' ? 409
+            : code === 'OTA_CLOUD_ACCOUNT_STORE_INVALID' ? 503 : 400, { code })
+        } finally {
+          if (Object.hasOwn(body, 'password')) body.password = ''
+        }
+        return
+      }
       if (request.method === 'GET' && suffix === '/ota-cloud-browser') {
-        const scopes = cloudScopesForHotel(selected)
+        const scopes = cloudScopesForSelectedHotel(selected)
         const data = await Promise.all(scopes.map(async scope => {
           try {
             const result = await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id, action: 'status' }, { timeoutMs: 5000 })
@@ -15708,7 +15780,9 @@ const server = createServer(async (request, response) => {
             return result
           } catch {
             return { platformCode: scope.platformCode,
-              label: `${selected.hotelCode} ${selected.hotelName} · ${scope.platformCode === 'MEITUAN' ? '美团' : '携程'}`, status: 'UNAVAILABLE',
+              label: `${selected.hotelCode} ${selected.hotelName} · ${{
+                MEITUAN: '美团', CTRIP: '携程', FLIGGY: '飞猪', DOUYIN: '抖音',
+              }[scope.platformCode] ?? scope.platformCode}`, status: 'UNAVAILABLE',
               sessionId: null, latest: null, lastErrorCode: 'OTA_CLOUD_UNAVAILABLE',
               automationEnabled: false, alertsEnabled: false }
           }
@@ -15722,21 +15796,35 @@ const server = createServer(async (request, response) => {
         if (!canConfigureHotels(requestPrincipal)) { rejectForbidden(response); return }
         const body = await readBody(request)
         const allowed = new Set(['platformCode', 'action', 'sessionId', 'sequence', 'input'])
-        const interactiveActions = new Set(['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source'])
-        const scope = cloudScopesForHotel(selected).find(row => row.platformCode === body?.platformCode)
+        const interactiveActions = new Set(['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'fill-login'])
+        const scope = cloudScopesForSelectedHotel(selected)
+          .find(row => row.platformCode === body?.platformCode)
         if (!body || !interactiveActions.has(body.action) || Object.keys(body).some(key => !allowed.has(key))
+          || (body.action === 'fill-login'
+            && (Object.keys(body).sort().join(',') !== 'action,platformCode,sessionId'
+              || typeof body.sessionId !== 'string' || !SIMULATION_HOTEL_ID.test(body.sessionId)))
           || !scope) {
           json(response, 400, { code: 'OTA_CLOUD_REQUEST_INVALID' }); return
         }
+        let credentials = null
         try {
-          const data = await cloudBrowserRequest({ ...body, ...scope, actorId: requestPrincipal.id })
-          json(response, 200, { data })
+          if (body.action === 'fill-login') {
+            credentials = otaCloudAccounts.credentialsFor({ tenantId: selected.tenantId,
+              hotelId: selected.hotelId, platformCode: scope.platformCode })
+            if (!credentials) throw new Error('OTA_CLOUD_LOGIN_CREDENTIALS_REQUIRED')
+          }
+          const data = await cloudBrowserRequest({ ...body, ...scope, actorId: requestPrincipal.id,
+            ...(credentials ? { credentials } : {}) })
+          json(response, 200, { data: body.action === 'fill-login'
+            ? { status: data.status, nextSequence: data.nextSequence,
+              loginFillStatus: data.loginFillStatus ?? null } : data })
         } catch (error) {
           const code = cloudError(error)
           json(response, ['OTA_CLOUD_BUSY', 'OTA_CLOUD_IN_USE'].includes(code) ? 409
             : code === 'OTA_CLOUD_UNAVAILABLE' ? 503 : 400, { code })
         } finally {
           if (body.input?.type === 'text') body.input.text = ''
+          if (credentials) { credentials.username = ''; credentials.password = '' }
         }
         return
       }

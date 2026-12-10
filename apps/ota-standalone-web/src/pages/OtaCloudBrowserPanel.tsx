@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
-import { commandOtaCloudBrowser, loadOtaCloudBrowsers, type HotelContext, type OtaCloudBrowserView } from '../api/business'
+import { commandOtaCloudBrowser, fillOtaCloudLogin, loadOtaCloudBrowsers, type HotelContext, type OtaCloudBrowserView,
+  type OtaCloudPlatformCode } from '../api/business'
 
 const LABELS: Record<string, string> = {
   NOT_CONNECTED: '待首次云端登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
   SESSION_SAVED: '已保存云端会话', STORE_UNVERIFIED: '门店身份待核对', STORE_MISMATCH: '请切换到当前后台门店',
   STORE_CONFIRMATION_REQUIRED: '待确认门店归属',
   COLLECTING: '正在云端采集', PARTIAL: '部分数据已采集', COLLECTION_FAILED: '采集未完成', UNAVAILABLE: '云端采集服务暂不可用',
+  SESSION_EXPIRED: '交互窗口已过期', OWN_SESSION_REQUIRED: '需重新连接交互窗口',
 }
 const ERRORS: Record<string, string> = {
   OTA_CLOUD_BUSY: '正在处理上一项操作，请稍后再试。', OTA_CLOUD_IN_USE: '另一位管理员正在操作此门店，请等待其结束。',
   OTA_CLOUD_UNAVAILABLE: '云端采集服务暂未就绪，请稍后重试。', OTA_CLOUD_SESSION_EXPIRED: '交互窗口已结束，请重新打开；云端登录资料保留。',
+  OTA_CLOUD_OWN_SESSION_REQUIRED: '当前窗口已失去操作权限，请重新连接云端窗口。',
+  OTA_CLOUD_LOGIN_CREDENTIALS_MISSING: '尚未保存平台账号密码，请到采集设置填写后再试。',
+  OTA_CLOUD_LOGIN_FORM_UNVERIFIED: '未识别到已核验的官方账号密码表单，请切换到官方账号密码登录页后手动再试。',
   OTA_CLOUD_LOGIN_OR_STORE_REQUIRED: '请完成官方登录，选择当前后台对应的门店，再核对。', OTA_CLOUD_STORE_CHANGED: '页面门店与已核对门店不同，已停止采集。',
   OTA_CLOUD_STORE_ALREADY_BOUND: '该官方门店已绑定到其他后台门店，请切换店铺后重新核对。',
   OTA_CLOUD_CAPACITY_REACHED: '云端交互窗口暂满，请在空闲窗口关闭后重试。',
@@ -24,6 +29,9 @@ const ERRORS: Record<string, string> = {
   CTRIP_DATA_DATE_MISMATCH: '携程返回的数据日期与请求日期不一致，未采用。',
   CTRIP_DATA_PROVIDER_REJECTED: '携程暂未接受读取，请核对官方页面登录状态。',
   CTRIP_DATA_READ_FAILED: '携程数据未能完整读取，请稍后重试。',
+  DOUYIN_DATA_BINDING_UNVERIFIED: '抖音官方门店身份仍待核对，当前数据未采用。',
+  DOUYIN_DATA_SCOPE_MISMATCH: '抖音来源门店与本店不同，已停止读取。',
+  DOUYIN_DATA_SCOPE_UNVERIFIED: '抖音来源缺少可核对的门店标识，当前数据未采用。',
 }
 
 const MEITUAN_SOURCE_LABELS = {
@@ -51,6 +59,7 @@ const comparisonText = (item: NonNullable<CloudCard['comparisons']>[number], suf
 }
 
 function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
+  if (view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN') return null
   const attempt = view.lastAutomaticAttempt
   if (!view.automationEnabled || !attempt) return null
   const label = (key: 'TODAY' | 'BOOKING_HOURS' | 'HISTORICAL' | keyof typeof CTRIP_SOURCE_LABELS) => {
@@ -65,12 +74,14 @@ function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
   }
   const state = attempt.status === 'RUNNING' ? '正在读取'
     : view.platformCode === 'CTRIP' ? (attempt.status === 'SUCCESS' ? '本轮采集完成' : attempt.status === 'PARTIAL' ? '本轮部分数据已更新' : '本轮未更新')
-    : attempt.status === 'SUCCESS' ? '已更新经核验的试点数据，完整经营数据仍待验收'
-      : attempt.status === 'PARTIAL' ? '本轮有试点数据读取，完整经营数据仍待验收' : '本轮未更新'
+      : view.platformCode === 'MEITUAN' ? (attempt.status === 'SUCCESS' ? '已更新经核验的试点数据，完整经营数据仍待验收'
+        : attempt.status === 'PARTIAL' ? '本轮有试点数据读取，完整经营数据仍待验收' : '本轮未更新')
+        : attempt.status === 'SUCCESS' ? '本轮读取完成，仍须逐项核对来源' : attempt.status === 'PARTIAL' ? '本轮部分来源待核对' : '本轮未更新'
   return <p role="status">最近自动采集：{new Date(attempt.finishedAt ?? attempt.attemptedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} · {state}
     {attempt.sources ? `；${(view.platformCode === 'CTRIP'
       ? (Object.keys(CTRIP_SOURCE_LABELS) as (keyof typeof CTRIP_SOURCE_LABELS)[]).map(label)
-      : [label('TODAY'), label('BOOKING_HOURS'), label('HISTORICAL')]).filter(Boolean).join('；')}` : null}</p>
+      : view.platformCode === 'MEITUAN' ? [label('TODAY'), label('BOOKING_HOURS'), label('HISTORICAL')]
+        : Object.entries(attempt.sources).map(([key, source]) => `${({ reviews: '评价', orders: '订单', inventory: '房态', traffic: '流量' } as Record<string, string>)[key] ?? '来源'}${source?.status === 'SUCCESS' ? '已更新' : '待核对'}`)).filter(Boolean).join('；')}` : null}</p>
 }
 type Point = { x: number; y: number }
 type CtripTrafficDay = { date: string; pageViews: number | null; visitors: number | null;
@@ -151,6 +162,7 @@ export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
 
 function DataSummary({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode === 'CTRIP') return <CtripCloudDataSummary view={view} />
+  if (view.platformCode !== 'MEITUAN') return <OtherCloudDataSummary />
   if (!view.latest) return <p>尚无云端采集结果。完成登录并核对门店后，可执行首次采集。</p>
   return <div className="ota-cloud-results">
     <p>最近一次成功读取：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN') : '尚无成功结果'} · {view.latest.status === 'COMPLETE' ? '本次采集完成' : '部分数据待确认'}。</p>
@@ -182,112 +194,299 @@ function DataSummary({ view }: { view: OtaCloudBrowserView }) {
   </div>
 }
 
-function CloudStore({ context, initial, canConfigure, onChange }: { context: HotelContext; initial: OtaCloudBrowserView;
-  canConfigure: boolean; onChange: () => void }) {
+function OtherCloudDataSummary() {
+  return <p>登录接入测试中，经营数据采集待适配。完成官方门店核对后仍需逐项验收来源。</p>
+}
+
+const cloudSessionActive = (view: OtaCloudBrowserView, now: number) => {
+  if (!view.sessionId || view.controlledByOther
+    || ['SESSION_EXPIRED', 'OWN_SESSION_REQUIRED', 'UNAVAILABLE'].includes(view.status)) return false
+  if (!view.expiresAt) return true
+  const expiry = Date.parse(view.expiresAt)
+  return Number.isFinite(expiry) && expiry > now
+}
+const cloudInteractionReady = (view: OtaCloudBrowserView, opened: boolean, canConfigure: boolean, now: number) =>
+  canConfigure && opened && cloudSessionActive(view, now)
+
+type CloudFrameTicket = { epoch: number; sessionId: string; controller: AbortController }
+function createCloudResponseGuard(initial: OtaCloudBrowserView) {
+  let epoch = 0
+  let sessionId = initial.sessionId
+  let nextSequence = initial.nextSequence ?? 1
+  let pendingFrame: AbortController | null = null
+  const invalidateFrame = () => { epoch += 1; pendingFrame?.abort(); pendingFrame = null; return epoch }
+  const update = (result: OtaCloudBrowserView) => {
+    const incoming = result.nextSequence
+    if (result.sessionId !== sessionId) {
+      sessionId = result.sessionId
+      nextSequence = typeof incoming === 'number' && Number.isSafeInteger(incoming) && incoming > 0 ? incoming : 1
+    } else if (typeof incoming === 'number' && Number.isSafeInteger(incoming) && incoming > nextSequence) nextSequence = incoming
+  }
+  const older = (result: OtaCloudBrowserView) => result.sessionId === sessionId
+    && cloudSessionActive(result, Date.now())
+    && typeof result.nextSequence === 'number' && result.nextSequence < nextSequence
+  return {
+    get nextSequence() { return nextSequence },
+    beginFrame(currentSessionId: string): CloudFrameTicket {
+      const controller = new AbortController()
+      pendingFrame = controller
+      return { epoch, sessionId: currentSessionId, controller }
+    },
+    acceptFrame(ticket: CloudFrameTicket, result: OtaCloudBrowserView) {
+      if (pendingFrame === ticket.controller) pendingFrame = null
+      if (ticket.controller.signal.aborted || ticket.epoch !== epoch || ticket.sessionId !== sessionId || older(result)) return false
+      update(result); return true
+    },
+    beginCommand: invalidateFrame,
+    acceptPartial(ticket: number, currentSessionId: string, incoming?: number) {
+      if (ticket !== epoch || currentSessionId !== sessionId) return false
+      if (typeof incoming === 'number' && Number.isSafeInteger(incoming) && incoming > nextSequence) nextSequence = incoming
+      return true
+    },
+    acceptCommand(ticket: number, result: OtaCloudBrowserView) {
+      if (ticket !== epoch) {
+        if (result.sessionId === sessionId) update(result)
+        return false
+      }
+      if (older(result)) return false
+      update(result); return true
+    },
+    observe: update,
+    sync(result: OtaCloudBrowserView) { invalidateFrame(); update(result) },
+    stop: invalidateFrame,
+  }
+}
+
+function CloudFrame({ frame, active, label, handlers }: { frame: string; active: boolean; label: string;
+  handlers?: { onPointerDown: React.PointerEventHandler<HTMLImageElement>;
+    onPointerMove: React.PointerEventHandler<HTMLImageElement>;
+    onPointerUp: React.PointerEventHandler<HTMLImageElement>;
+    onPointerCancel: React.PointerEventHandler<HTMLImageElement> } }) {
+  if (!active) return <p>交互窗口已失效。请重新连接后继续操作。</p>
+  if (!frame) return <p>正在连接云端画面…</p>
+  return <img src={frame} alt={`${label}官方登录交互画面`} draggable={false} {...handlers} />
+}
+
+function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfigured, onOpenAccountSettings, onChange }: { context: HotelContext; initial: OtaCloudBrowserView;
+  canConfigure: boolean; autoOpen: boolean; credentialsConfigured?: boolean; onOpenAccountSettings?: () => void; onChange: () => void }) {
   const [view, setView] = useState(initial)
   const [opened, setOpened] = useState(false)
   const [frame, setFrame] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [fillNotice, setFillNotice] = useState('')
+  const [connectionLost, setConnectionLost] = useState(false)
   const [text, setText] = useState('')
   const [zoom, setZoom] = useState(false)
-  const sequence = useRef(1)
+  const [now, setNow] = useState(Date.now())
+  const responseGuardRef = useRef<ReturnType<typeof createCloudResponseGuard> | null>(null)
+  const responseGuard = responseGuardRef.current ?? (responseGuardRef.current = createCloudResponseGuard(initial))
   const points = useRef<Point[]>([])
   const sending = useRef(false)
+  const automaticallyOpened = useRef(false)
+  const attemptedLoginFill = useRef(new Set<string>())
+  const hadInteractiveSession = useRef(false)
   const alive = useRef(true)
-  const imageRef = useRef<HTMLImageElement>(null)
-  useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  useEffect(() => { if (!opened) setView(initial) }, [initial, opened])
+  useEffect(() => { alive.current = true; return () => { alive.current = false; responseGuard.stop() } }, [responseGuard])
+  useEffect(() => {
+    if (opened && initial.sessionId === view.sessionId && cloudSessionActive(initial, Date.now())) {
+      responseGuard.observe(initial)
+      return
+    }
+    responseGuard.sync(initial)
+    setView(initial)
+    if (opened) { setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = [] }
+  }, [initial, responseGuard])
   const { tenantId, hotelId } = context
   const sessionId = view.sessionId
+  const sessionActive = cloudSessionActive(view, now)
+  const interactionReady = cloudInteractionReady(view, opened, canConfigure, now)
+  const needsReconnect = connectionLost || (hadInteractiveSession.current && !sessionActive)
+    || ['SESSION_EXPIRED', 'OWN_SESSION_REQUIRED'].includes(view.status)
   useEffect(() => {
-    if (!opened || !sessionId) return
+    if (!opened) return
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [opened])
+  useEffect(() => {
+    if (!opened || sessionActive) return
+    setOpened(false); setFrame(''); setText(''); points.current = []
+    setConnectionLost(true)
+    setError('交互窗口已失效，请重新连接后继续操作。')
+  }, [opened, sessionActive])
+  useEffect(() => {
+    if (canConfigure || !opened) return
+    setOpened(false); setFrame(''); setText(''); points.current = []
+  }, [canConfigure, opened])
+  useEffect(() => {
+    if (!opened || !sessionId || !canConfigure) return
     const controller = new AbortController()
     let timer = 0
+    let currentTicket: CloudFrameTicket | null = null
     const refresh = async () => {
       try {
         if (!sending.current && !document.hidden) {
+          currentTicket = responseGuard.beginFrame(sessionId)
           const result = await commandOtaCloudBrowser({ tenantId, hotelId }, {
             platformCode: initial.platformCode, action: 'frame', sessionId,
-          }, controller.signal)
-          if (!controller.signal.aborted) { setFrame(result.frame ?? ''); setView(result) }
+          }, currentTicket.controller.signal)
+          if (!controller.signal.aborted && responseGuard.acceptFrame(currentTicket, result)) {
+            setView(result)
+            if (cloudSessionActive(result, Date.now())) setFrame(result.frame ?? '')
+            else { setFrame(''); setText(''); setOpened(false); setConnectionLost(true); points.current = [] }
+          }
         }
       } catch (cause) {
         if (controller.signal.aborted) return
-        const code = cause instanceof Error ? cause.message : ''
-        if (code !== 'OTA_CLOUD_BUSY') {
-          setError(ERRORS[code] ?? '画面连接暂时中断，请重新打开云端窗口。')
-          setOpened(false); setFrame(''); return
+        if (!currentTicket?.controller.signal.aborted) {
+          const code = cause instanceof Error ? cause.message : ''
+          if (code !== 'OTA_CLOUD_BUSY') {
+            setError(ERRORS[code] ?? '画面连接暂时中断，请重新打开云端窗口。')
+            setOpened(false); setFrame(''); setConnectionLost(true); return
+          }
         }
       }
       if (!controller.signal.aborted) timer = window.setTimeout(() => void refresh(), 1200)
     }
     void refresh()
-    return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [tenantId, hotelId, initial.platformCode, opened, sessionId])
+    return () => { controller.abort(); currentTicket?.controller.abort(); window.clearTimeout(timer) }
+  }, [tenantId, hotelId, initial.platformCode, opened, sessionId, canConfigure, responseGuard])
 
   async function command(action: string, input?: unknown) {
     if (sending.current) return
+    if (action === 'input' && !interactionReady) {
+      setFrame(''); setText(''); setError('交互窗口已失效，请重新连接后继续操作。'); return
+    }
+    const ticket = responseGuard.beginCommand()
     sending.current = true; setBusy(true); setError('')
     try {
       const result = await commandOtaCloudBrowser(context, {
-        platformCode: view.platformCode, action, ...(sessionId ? { sessionId } : {}),
-        ...(input ? { input, sequence: sequence.current } : {}),
+        platformCode: view.platformCode, action, ...(action !== 'open' && sessionId ? { sessionId } : {}),
+        ...(input ? { input, sequence: responseGuard.nextSequence } : {}),
       })
-      if (!alive.current) return
-      setView(result); sequence.current = result.nextSequence ?? sequence.current
-      if (action === 'open') setOpened(true)
-      if (action === 'close') { setOpened(false); setFrame(''); setText('') }
+      if (!alive.current || !responseGuard.acceptCommand(ticket, result)) return
+      setView(result)
+      if (action === 'open') {
+        hadInteractiveSession.current = cloudSessionActive(result, Date.now())
+        setConnectionLost(!hadInteractiveSession.current)
+        setNow(Date.now()); setOpened(hadInteractiveSession.current)
+      }
+      if (action === 'close') { setOpened(false); setFrame(''); setText(''); setConnectionLost(false) }
+      if (action !== 'close' && action !== 'open' && !cloudSessionActive(result, Date.now())) {
+        setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
+      }
       if (action !== 'input') onChange()
     } catch (cause) {
-      if (alive.current) { const code = cause instanceof Error ? cause.message : ''; setError(ERRORS[code] ?? `操作未完成（${code || '连接失败'}）`) }
+      if (alive.current) {
+        const code = cause instanceof Error ? cause.message : ''
+        setError(ERRORS[code] ?? `操作未完成（${code || '连接失败'}）`)
+        if (['OTA_CLOUD_SESSION_EXPIRED', 'OTA_CLOUD_OWN_SESSION_REQUIRED', 'OTA_CLOUD_UNAVAILABLE'].includes(code)) {
+          setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
+        }
+      }
     } finally { sending.current = false; if (alive.current) setBusy(false) }
   }
+  async function fillSavedLogin() {
+    if (sending.current || !interactionReady || !sessionId || view.status !== 'LOGIN_REQUIRED') return
+    const ticket = responseGuard.beginCommand()
+    sending.current = true; setBusy(true); setError(''); setFillNotice('')
+    try {
+      const filled = await fillOtaCloudLogin(context, view.platformCode, sessionId)
+      if (!alive.current || !responseGuard.acceptPartial(ticket, sessionId, filled.nextSequence)) return
+      const fillStatus = filled.loginFillStatus ?? filled.status
+      if (fillStatus !== 'CREDENTIALS_FILLED' && fillStatus !== 'USERNAME_STAGE_FILLED') {
+        setError(fillStatus === 'FORM_UNVERIFIED' ? '未识别到已核验的官方账号密码表单，请切换到官方账号密码登录页后手动再试。'
+          : `填写未完成（${fillStatus}），请检查官方登录页面。`)
+        return
+      }
+      const fresh = await commandOtaCloudBrowser(context, { platformCode: view.platformCode, action: 'frame', sessionId })
+      if (!alive.current || !responseGuard.acceptCommand(ticket, fresh)) return
+      setView(fresh)
+      if (cloudSessionActive(fresh, Date.now())) setFrame(fresh.frame ?? '')
+      else { setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = [] }
+      setFillNotice(fillStatus === 'USERNAME_STAGE_FILLED'
+        ? '已填写保存的账号。官方密码页出现后，可再点“填写已保存账号”；登录验证由您完成。'
+        : '已填写保存的账号和密码。请在官方页面完成验证码及登录。')
+      onChange()
+    } catch (cause) {
+      if (alive.current) {
+        const code = cause instanceof Error ? cause.message : ''
+        setError(ERRORS[code] ?? `填写未完成（${code || '连接失败'}），请检查官方登录页面。`)
+        if (['OTA_CLOUD_SESSION_EXPIRED', 'OTA_CLOUD_OWN_SESSION_REQUIRED', 'OTA_CLOUD_UNAVAILABLE'].includes(code)) {
+          setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
+        }
+      }
+    } finally { sending.current = false; if (alive.current) setBusy(false) }
+  }
+  useEffect(() => {
+    if (!interactionReady || view.status !== 'LOGIN_REQUIRED' || credentialsConfigured !== true
+      || !sessionId || attemptedLoginFill.current.has(sessionId)) return
+    attemptedLoginFill.current.add(sessionId)
+    void fillSavedLogin()
+  }, [interactionReady, view.status, credentialsConfigured, sessionId])
+  useEffect(() => {
+    if (!autoOpen || !canConfigure || automaticallyOpened.current || initial.controlledByOther
+      || initial.status === 'UNAVAILABLE') return
+    automaticallyOpened.current = true
+    void command('open')
+  }, [autoOpen, canConfigure, initial.controlledByOther, initial.status])
   const point = (event: React.PointerEvent<HTMLImageElement>): Point => {
     const rect = event.currentTarget.getBoundingClientRect()
     return { x: Math.max(0, Math.min(1279, Math.round((event.clientX - rect.left) * 1280 / rect.width))),
       y: Math.max(0, Math.min(799, Math.round((event.clientY - rect.top) * 800 / rect.height))) }
   }
+  const remainingSeconds = view.expiresAt && Number.isFinite(Date.parse(view.expiresAt))
+    ? Math.max(0, Math.ceil((Date.parse(view.expiresAt) - now) / 1000)) : null
+  const remainingLabel = remainingSeconds == null ? '剩余时间待获取'
+    : `${Math.floor(remainingSeconds / 60)}分${String(remainingSeconds % 60).padStart(2, '0')}秒`
   return <section className="ota-cloud-store">
     <div className="ota-cloud-heading"><h4>{view.label}</h4><span role="status">{LABELS[view.status] ?? '等待核对'}</span></div>
     {view.platformCode === 'MEITUAN' ? <p>本门店使用预设的美团官方登录和采集接口。首次在云端登录，选择本店并核对即可。</p> : null}
+    {view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN' ? <p>登录接入测试中，经营数据采集待适配。可以在官方页面完成登录与门店核对。</p> : null}
     {view.binding ? <p>已核对官方门店「{view.binding.propertyName}」。{view.automationEnabled ? '关闭交互窗口后按计划采集。登录失效时请重新登录。' : '可在云端窗口发起手动采集。'}</p> : null}
     <AutomaticAttempt view={view} />
     {canConfigure ? <div className="ota-cloud-actions">
-      <button type="button" disabled={busy || opened || view.busy || view.controlledByOther || view.status === 'UNAVAILABLE'} onClick={() => void command('open')}>打开云端官方登录</button>
-      {opened ? <>
+      <button type="button" disabled={busy || (opened && sessionActive) || view.busy || view.controlledByOther} onClick={() => void command('open')}>{needsReconnect ? '重新连接云端窗口' : '打开云端官方登录'}</button>
+      {view.status === 'UNAVAILABLE' ? <button type="button" disabled={busy} onClick={onChange}>刷新云端状态</button> : null}
+      {interactionReady ? <>
         <button type="button" disabled={busy || view.busy} onClick={() => void command('inspect')}>核对登录与门店</button>
-        <button type="button" disabled={busy || view.busy || !view.binding || !['READY', 'PARTIAL', 'COLLECTION_FAILED'].includes(view.status)} onClick={() => void command('collect')}>立即云端采集</button>
+        {view.status === 'LOGIN_REQUIRED' && credentialsConfigured !== false ? <button type="button" disabled={busy || view.busy} onClick={() => void fillSavedLogin()}>填写已保存账号</button> : null}
+        {view.platformCode !== 'FLIGGY' && view.platformCode !== 'DOUYIN' ? <button type="button" disabled={busy || view.busy || !view.binding || !['READY', 'PARTIAL', 'COLLECTION_FAILED'].includes(view.status)} onClick={() => void command('collect')}>立即云端采集</button> : null}
         <button type="button" disabled={busy} onClick={() => void command('close')}>关闭云端窗口</button>
       </> : null}
     </div> : <p>请由平台管理员完成首次登录；您可以查看本门店采集结果。</p>}
-    {canConfigure && opened && view.status === 'STORE_CONFIRMATION_REQUIRED' && view.candidate?.propertyName ? (
+    {needsReconnect ? <p role="status">交互窗口已失效，旧画面不能继续操作。{canConfigure ? '点击“重新连接云端窗口”恢复操作。' : '请联系平台管理员重新连接。'}</p> : null}
+    {interactionReady && view.expiresAt ? <p role="status">交互窗口至 {new Date(view.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} 有效 · {remainingLabel}</p> : null}
+    {view.status === 'LOGIN_REQUIRED' && credentialsConfigured === false ? <p role="status">当前门店尚未保存平台账号密码。{onOpenAccountSettings ? <button className="text-link" type="button" onClick={onOpenAccountSettings}>前往账号设置</button> : '请先到采集设置填写。'}</p> : null}
+    {canConfigure && interactionReady && view.status === 'STORE_CONFIRMATION_REQUIRED' && view.candidate?.propertyName ? (
       <div className="ota-cloud-remote">
-        <p>美团页面识别到「{view.candidate.propertyName}」。请核对它是否对应当前后台的「{view.label}」。</p>
+        <p>官方页面识别到「{view.candidate.propertyName}」。请核对它是否对应当前后台的「{view.label}」。</p>
         <div className="ota-cloud-actions">
           <button type="button" disabled={busy || view.busy} onClick={() => void command('bind')}>确认同一家门店</button>
         </div>
       </div>
     ) : null}
     {error ? <p className="error" role="alert">{error}</p> : null}
+    {fillNotice ? <p role="status">{fillNotice}</p> : null}
     {view.lastErrorCode ? <p className="warning">{ERRORS[view.lastErrorCode] ?? `待处理：${view.lastErrorCode}`}</p> : null}
-    {opened ? <div className="ota-cloud-remote">
+    {interactionReady ? <div className="ota-cloud-remote">
       <p>这是服务器上的官方页面。点击画面中的输入框后，在下方输入文字；验证码、扫码和滑块由您本人完成。仅用于登录与核对，勿进行订单或价格操作。</p>
       <div className="ota-cloud-actions"><button type="button" onClick={() => setZoom(value => !value)}>{zoom ? '适应屏幕' : '放大画面'}</button>
-        <button type="button" disabled={busy} onClick={() => void command('input', { type: 'scroll', delta: -500 })}>页面上翻</button>
-        <button type="button" disabled={busy} onClick={() => void command('input', { type: 'scroll', delta: 500 })}>页面下翻</button></div>
+        <button type="button" disabled={busy || view.busy || !interactionReady} onClick={() => void command('input', { type: 'scroll', delta: -500 })}>页面上翻</button>
+        <button type="button" disabled={busy || view.busy || !interactionReady} onClick={() => void command('input', { type: 'scroll', delta: 500 })}>页面下翻</button></div>
       <div className={`ota-cloud-screen ${zoom ? 'zoomed' : ''}`}>
-        {frame ? <img ref={imageRef} src={frame} alt={`${view.label}官方登录交互画面`} draggable={false}
-          onPointerDown={event => { if (busy || view.busy) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); points.current = [point(event)] }}
-          onPointerMove={event => { if (points.current.length && points.current.length < 99) points.current.push(point(event)) }}
-          onPointerUp={event => { if (!points.current.length) return; const path = [...points.current, point(event)]; points.current = []; void command('input', { type: 'pointer', points: path }) }}
-          onPointerCancel={() => { points.current = [] }} /> : <p>正在连接云端画面…</p>}
+        <CloudFrame frame={frame} active={interactionReady} label={view.label} handlers={{
+          onPointerDown: event => { if (!interactionReady || busy || view.busy) return; event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId); points.current = [point(event)] },
+          onPointerMove: event => { if (!interactionReady) { points.current = []; return }; if (points.current.length && points.current.length < 99) points.current.push(point(event)) },
+          onPointerUp: event => { if (!interactionReady) { points.current = []; return }; if (!points.current.length) return; const path = [...points.current, point(event)]; points.current = []; void command('input', { type: 'pointer', points: path }) },
+          onPointerCancel: () => { points.current = [] },
+        }} />
       </div>
       <div className="ota-cloud-input">
-        <label>向已选中的官方输入框输入<input type="password" autoComplete="off" value={text} maxLength={256}
+        <label>向已选中的官方输入框输入<input type="password" autoComplete="off" disabled={!interactionReady || busy || view.busy} value={text} maxLength={256}
           onChange={event => setText(event.target.value)} placeholder="账号、密码或验证码（发送后清空）" /></label>
-        <button type="button" disabled={busy || view.busy || !text} onClick={() => { const value = text; setText(''); void command('input', { type: 'text', text: value }) }}>输入到官方页面</button>
-        {(['Tab', 'Enter', 'Backspace', 'Control+A'] as const).map(key => <button key={key} type="button" disabled={busy || view.busy}
+        <button type="button" disabled={busy || view.busy || !interactionReady || !text} onClick={() => { const value = text; setText(''); void command('input', { type: 'text', text: value }) }}>输入到官方页面</button>
+        {(['Tab', 'Enter', 'Backspace', 'Control+A'] as const).map(key => <button key={key} type="button" disabled={busy || view.busy || !interactionReady}
           onClick={() => void command('input', { type: 'key', key })}>{({ Tab: '下一个输入框', Enter: '回车', Backspace: '退格', 'Control+A': '全选当前输入框' })[key]}</button>)}
       </div>
       <small>交互窗口最长20分钟；关闭网页不会删除云端登录资料。遇到验证码不自动绕过。</small>
@@ -297,8 +496,13 @@ function CloudStore({ context, initial, canConfigure, onChange }: { context: Hot
   </section>
 }
 
-export function OtaCloudBrowserPanel({ context, canConfigure }: { context: HotelContext; canConfigure: boolean }) {
+export function OtaCloudBrowserPanel({ context, canConfigure, platformFilter, autoOpen = false,
+  credentialsConfigured, onOpenAccountSettings }: {
+  context: HotelContext; canConfigure: boolean; platformFilter?: OtaCloudPlatformCode; autoOpen?: boolean;
+  credentialsConfigured?: boolean; onOpenAccountSettings?: () => void
+}) {
   const [views, setViews] = useState<OtaCloudBrowserView[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [revision, setRevision] = useState(0)
   const { tenantId, hotelId } = context
@@ -307,18 +511,21 @@ export function OtaCloudBrowserPanel({ context, canConfigure }: { context: Hotel
     const refresh = () => {
       if (document.hidden) return
       void loadOtaCloudBrowsers({ tenantId, hotelId }, controller.signal).then(data => {
-        if (!controller.signal.aborted) { setViews(data); setLoadError(false) }
-      }).catch(() => { if (!controller.signal.aborted) setLoadError(true) })
+        if (!controller.signal.aborted) { setViews(data); setLoadError(false); setLoaded(true) }
+      }).catch(() => { if (!controller.signal.aborted) { setLoadError(true); setLoaded(true) } })
     }
     refresh()
     const timer = window.setInterval(refresh, 60_000)
     return () => { controller.abort(); window.clearInterval(timer) }
   }, [tenantId, hotelId, revision])
-  if (!views.length && !loadError) return null
+  const visible = platformFilter ? views.filter(view => view.platformCode === platformFilter) : views
+  if (!loaded) return <p role="status">正在读取云端登录状态…</p>
   return <section className="ota-cloud-panel" id="ota-cloud-browser" aria-label="云端浏览器采集">
     <h3>云端浏览器采集</h3>
     {loadError ? <p role="status">暂时无法读取云端采集状态。<button className="secondary" type="button" onClick={() => setRevision(value => value + 1)}>重试</button></p> : null}
-    {views.map(view => <CloudStore key={`${tenantId}:${hotelId}:${view.platformCode}`} context={context} initial={view}
-      canConfigure={canConfigure} onChange={() => setRevision(value => value + 1)} />)}
+    {!loadError && !visible.length ? <p>当前平台尚无云端会话入口，不能按已配置或已采集处理。</p> : null}
+    {!loadError && visible.map(view => <CloudStore key={`${tenantId}:${hotelId}:${view.platformCode}`} context={context} initial={view}
+      canConfigure={canConfigure} autoOpen={autoOpen} credentialsConfigured={credentialsConfigured}
+      onOpenAccountSettings={onOpenAccountSettings} onChange={() => setRevision(value => value + 1)} />)}
   </section>
 }

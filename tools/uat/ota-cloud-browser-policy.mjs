@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto'
 import { createMeituanLoginNetwork, MEITUAN_LOGIN_PORTAL_URL } from '../labs/ota-browser/meituan-login-network.mjs'
+import { fliggyCloudCapability, fliggyCloudNetworkAllowed } from '../labs/ota-browser/fliggy-cloud-adapter.mjs'
+import { DOUYIN_CLOUD_PORTAL, douyinCloudNetworkAllowed } from '../labs/ota-browser/douyin-cloud-data.mjs'
 
 export const CLOUD_VIEWPORT = Object.freeze({ width: 1280, height: 800 })
 export const CLOUD_SOCKET = '/run/sifangguan-ota-cloud/browser.sock'
@@ -15,32 +17,43 @@ export const CLOUD_PILOTS = Object.freeze([
     platformCode: 'MEITUAN', label: '009 归来 · 美团', portal: MEITUAN_LOGIN_PORTAL_URL,
     propertyName: '四方馆白宫See City·爱立斯高空城景酒店（贵阳花果园购物中心店）', poiId: '1492755909', partnerId: '4950672' }),
 ])
+const platforms = { CTRIP: { label: '携程', portal: 'https://ebooking.ctrip.com/login' },
+  MEITUAN: { label: '美团', portal: MEITUAN_LOGIN_PORTAL_URL },
+  FLIGGY: { label: '飞猪', portal: fliggyCloudCapability.portalUrl },
+  DOUYIN: { label: '抖音', portal: DOUYIN_CLOUD_PORTAL } }
+const supportedPlatforms = new Set(Object.keys(platforms))
 export const cloudPilotFor = (scope) => {
   const existing = CLOUD_PILOTS.filter(p => p.tenantId === scope?.tenantId && p.hotelId === scope?.hotelId)
-  if (existing.length) return existing.find(p => p.platformCode === scope?.platformCode) ?? null
+  const fixed = existing.find(p => p.platformCode === scope?.platformCode)
+  if (fixed) return fixed
   const store = scope?.store
-  if (scope?.platformCode !== 'MEITUAN' || typeof scope.tenantId !== 'string' || !uuid.test(scope.tenantId)
+  if (!supportedPlatforms.has(scope?.platformCode) || typeof scope.tenantId !== 'string' || !uuid.test(scope.tenantId)
     || typeof scope.hotelId !== 'string' || !uuid.test(scope.hotelId)
     || !store || typeof store !== 'object' || Object.keys(store).sort().join(',') !== 'code,name'
     || typeof store.code !== 'string' || !/^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(store.code)
     || typeof store.name !== 'string' || !store.name.trim() || store.name.length > 80 || /[\u0000-\u001f\u007f]/u.test(store.name)) return null
-  return { tenantId: scope.tenantId, hotelId: scope.hotelId, platformCode: 'MEITUAN', store,
-    label: `${store.code} ${store.name} · 美团`, portal: MEITUAN_LOGIN_PORTAL_URL }
+  return { tenantId: scope.tenantId, hotelId: scope.hotelId, platformCode: scope.platformCode, store,
+    label: `${store.code} ${store.name} · ${platforms[scope.platformCode].label}`,
+    portal: platforms[scope.platformCode].portal }
 }
 
 // The public API stamps this scope after authorizing the selected hotel.
-export const cloudScopesForHotel = ({ tenantId, hotelId, hotelCode, hotelName }) => {
+// Only explicitly enrolled channel codes may create a new dynamic scope.
+export const cloudScopesForHotel = ({ tenantId, hotelId, hotelCode, hotelName, availablePlatforms = [] }) => {
   const existing = CLOUD_PILOTS.filter(p => p.tenantId === tenantId && p.hotelId === hotelId)
     .map(p => ({ tenantId, hotelId, platformCode: p.platformCode }))
-  if (existing.length) return existing
-  const scope = { tenantId, hotelId, platformCode: 'MEITUAN', store: { code: hotelCode, name: hotelName } }
-  return cloudPilotFor(scope) ? [scope] : []
+  const dynamic = [...new Set(Array.isArray(availablePlatforms) ? availablePlatforms : [])]
+    .filter(platformCode => supportedPlatforms.has(platformCode)
+      && !existing.some(scope => scope.platformCode === platformCode))
+    .map(platformCode => ({ tenantId, hotelId, platformCode, store: { code: hotelCode, name: hotelName } }))
+    .filter(scope => cloudPilotFor(scope))
+  return [...existing, ...dynamic]
 }
 export const cloudProfileId = (scope) => {
   if (!cloudPilotFor(scope)) throw new Error('OTA_CLOUD_SCOPE_INVALID')
   return createHash('sha256').update(`${scope.tenantId}\0${scope.hotelId}\0${scope.platformCode}`).digest('hex')
 }
-export const cloudError = (error) => /^(?:OTA_CLOUD|CTRIP_DATA|MEITUAN_DATA)_[A-Z0-9_]{1,80}$/.test(error?.message ?? '')
+export const cloudError = (error) => /^(?:OTA_CLOUD|CTRIP_DATA|MEITUAN_DATA|FLIGGY_DATA|DOUYIN_DATA)_[A-Z0-9_]{1,80}$/.test(error?.message ?? '')
   ? error.message : 'OTA_CLOUD_OPERATION_FAILED'
 
 const ctripHosts = ['ebooking.ctrip.com', 'bd-s.tripcdn.cn', 'ws-s.tripcdn.cn', 'static.tripcdn.com',
@@ -51,6 +64,8 @@ const meituanHosts = new Set(createMeituanLoginNetwork().networkRules.map(r => n
 for (const host of ['certificates.meituan.com', 'awp-assets.sankuai.com',
   'root-certs-verify-digicert.meituan.com', 'root-certs-verify-globalsign.meituan.com']) meituanHosts.add(host)
 export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
+  if (platform === 'FLIGGY') return fliggyCloudNetworkAllowed(raw, method)
+  if (platform === 'DOUYIN') return douyinCloudNetworkAllowed(raw, method)
   let url
   try { url = new URL(raw) } catch { return false }
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false
@@ -63,7 +78,7 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary'].includes(body.action)
+    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary'].includes(body.action)
     || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
@@ -73,6 +88,7 @@ export const validateCloudEnvelope = (body) => {
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
   if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
+  if (body.action === 'fill-login') allowed.add('credentials')
   const forecastFlags = ['includeBooking', 'includeRoomNights', 'roomNightsOnly']
   if (forecast) for (const flag of forecastFlags) allowed.add(flag)
   if (dayClose || review) allowed.add('businessDate')
@@ -102,6 +118,18 @@ export const validateCloudEnvelope = (body) => {
   if (body.action === 'input') {
     if (!Number.isSafeInteger(body.sequence) || body.sequence < 1) throw new Error('OTA_CLOUD_INPUT_INVALID')
     validateCloudInput(body.input)
+  }
+  if (body.action === 'fill-login') {
+    const credentials = body.credentials
+    if (!credentials || typeof credentials !== 'object' || Array.isArray(credentials)
+      || Object.keys(credentials).sort().join(',') !== 'password,username'
+      || typeof credentials.username !== 'string' || !credentials.username.trim()
+      || credentials.username.length > 128 || typeof credentials.password !== 'string'
+      || !credentials.password.trim() || credentials.password.length > 256
+      || /[\u0000-\u001f\u007f]/u.test(credentials.username)
+      || /[\u0000-\u001f\u007f]/u.test(credentials.password)) {
+      throw new Error('OTA_CLOUD_LOGIN_CREDENTIALS_INVALID')
+    }
   }
   return body
 }

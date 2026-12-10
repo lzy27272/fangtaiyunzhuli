@@ -21,6 +21,15 @@ test('hotel activity check accepts only 204 as active and 404 as inactive', asyn
   }
 })
 
+test('hotel activity check sends an optional platform code for a confirmed channel retirement', async () => {
+  let body
+  const result = await queryCloudHotelActive({ ...hotel, platformCode: 'MEITUAN' }, {
+    request: async (_url, options) => { body = JSON.parse(options.body); return { status: 404 } },
+  })
+  assert.equal(result, false)
+  assert.deepEqual(body, { ...hotel, platformCode: 'MEITUAN' })
+})
+
 test('hotel activity check treats network failures and unexpected HTTP responses as unavailable', async () => {
   await assert.rejects(queryCloudHotelActive(hotel, { request: async () => {
     throw new Error('private network detail')

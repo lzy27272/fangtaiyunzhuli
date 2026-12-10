@@ -23,13 +23,25 @@ const server = createServer(async (req, res) => {
     let size = 0; const chunks = []
     for await (const chunk of req) {
       size += chunk.length
-      if (size > 16384) { send(413, { code: 'OTA_CLOUD_REQUEST_INVALID' }); return }
+      if (size > 16384) {
+        chunk.fill(0); for (const previous of chunks) previous.fill(0)
+        send(413, { code: 'OTA_CLOUD_REQUEST_INVALID' }); return
+      }
       chunks.push(chunk)
     }
     let body
-    try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')) } catch { throw new Error('OTA_CLOUD_REQUEST_INVALID') }
-    const result = await manager.execute(body)
-    send(200, { data: result })
+    const joined = Buffer.concat(chunks)
+    try { body = JSON.parse(joined.toString('utf8')) } catch { throw new Error('OTA_CLOUD_REQUEST_INVALID') }
+    finally { joined.fill(0); for (const chunk of chunks) chunk.fill(0) }
+    try {
+      const result = await manager.execute(body)
+      send(200, { data: result })
+    } finally {
+      if (body?.credentials && typeof body.credentials === 'object') {
+        body.credentials.username = ''
+        body.credentials.password = ''
+      }
+    }
   } catch (e) { if (!res.headersSent) send(400, { code: cloudError(e) }); else res.end() }
 })
 server.requestTimeout = 55_000; server.headersTimeout = 10_000; server.maxConnections = 16

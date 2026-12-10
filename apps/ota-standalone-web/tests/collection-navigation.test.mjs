@@ -25,25 +25,27 @@ const { CollectionNavigation } = component('components/CollectionNavigation.tsx'
   './ConsoleUi': ui,
 })
 
-test('collection submenu renders an ordinary same-tab link to the fixed cloud collector', () => {
-  const html = renderToStaticMarkup(createElement(CollectionNavigation))
+test('collection submenu routes to four internal functions and retains the original collector link', () => {
+  const html = renderToStaticMarkup(createElement(CollectionNavigation, { active: false, onOpen: () => {} }))
   assert.match(html, /<details class="collection-navigation">/u)
   assert.match(html, /<summary>[\s\S]*采集[\s\S]*<\/summary>/u)
-  assert.match(html, /<a href="https:\/\/www\.sfgzt\.cn\/ota-collector\/">云端采集/u)
+  for (const label of ['采集总览', '采集配置', '采集记录', '采集设置']) assert.match(html, new RegExp(`<button type="button">${label}</button>`))
+  assert.match(html, /<a href="https:\/\/www\.sfgzt\.cn\/ota-collector\/" target="_blank" rel="noopener noreferrer">原采集助手/u)
   assert.equal((html.match(/<a /gu) ?? []).length, 1)
-  assert.doesNotMatch(html, /target=|iframe|\?token=|\?password=|javascript:/iu)
+  assert.doesNotMatch(html, /iframe|\?token=|\?password=|javascript:/iu)
 })
 
 test('collection entry is in authenticated global navigation and is not admin-only', () => {
   const app = source('App.tsx')
   const nav = app.slice(app.indexOf('aria-label="全局导航"'), app.indexOf('</nav>'))
-  assert.match(nav, /门店总览[\s\S]*<CollectionNavigation \/>[\s\S]*异常处理/u)
-  assert.ok(nav.indexOf('<CollectionNavigation />') < nav.indexOf('{platformAdmin ?'))
+  assert.match(nav, /门店总览[\s\S]*<CollectionNavigation active=[\s\S]*onOpen=\{openCollection\} \/>[\s\S]*异常处理/u)
+  assert.ok(nav.indexOf('<CollectionNavigation') < nav.indexOf('{platformAdmin ?'))
+  assert.match(app, /page === 'collection'[\s\S]*<CloudCollectionPage hotels=\{hotels\}/u)
   assert.doesNotMatch(source('components/CollectionNavigation.tsx'), /fetch\(|window\.open|localStorage|sessionStorage|token|password/u)
 })
 
 test('Escape and focus leaving the submenu close it without intercepting link navigation', () => {
-  const menu = CollectionNavigation()
+  const menu = CollectionNavigation({ active: false, onOpen: () => {} })
   let focused = false, prevented = false
   const target = { open: true, contains: (node) => node === 'inside', querySelector: () => ({ focus: () => { focused = true } }) }
   menu.props.onBlur({ currentTarget: target, relatedTarget: 'inside' })
@@ -58,6 +60,15 @@ test('Escape and focus leaving the submenu close it without intercepting link na
   assert.equal(target.open, false)
   assert.equal(focused, true)
   assert.equal(prevented, true)
+})
+
+test('internal collection item opens the requested tab without leaving the page', () => {
+  let selected = '', closed = false
+  const menu = CollectionNavigation({ active: true, onOpen: tab => { selected = tab } })
+  const buttons = menu.props.children[1].props.children[0]
+  buttons[2].props.onClick({ currentTarget: { closest: () => ({ set open(value) { closed = value === false } }) } })
+  assert.equal(selected, 'records')
+  assert.equal(closed, true)
 })
 
 test('mobile collection submenu stays in navigation flow and both controls have a focus indicator', () => {
