@@ -195,6 +195,8 @@ export const collectMeituanReviews = async ({ page, scope, businessDate, assertS
     let response = await selectAllReviews(page, initialFrame, scope)
     const pages = [], ids = new Set(), secret = randomBytes(32)
     const monthStart = `${businessDate.slice(0, 7)}-01`
+    const previousBusinessDate = new Date(parsedDate.getTime() - 86_400_000).toISOString().slice(0, 10)
+    const coverageFloor = previousBusinessDate < monthStart ? previousBusinessDate : monthStart
     let previousDate = null, total = null, rawCount = 0, complete = false
     for (let offset = 1; offset <= REVIEW_MAX_PAGES; offset++) {
       const { normalized, rawRows } = await readReviewResponse(response, scope, offset)
@@ -222,9 +224,8 @@ export const collectMeituanReviews = async ({ page, scope, businessDate, assertS
       }
       rawCount += rawRows.length
       pages.push({ total, rows })
-      // A record before this month proves all current-month pages were read,
-      // provided the provider returned descending dates without duplicate IDs.
-      if (total === 0 || rawCount >= total || previousDate < monthStart) { complete = true; break }
+      // On the first of a month, yesterday's reviews belong to the previous month.
+      if (total === 0 || rawCount >= total || previousDate < coverageFloor) { complete = true; break }
       if (rawRows.length < REVIEW_LIMIT || offset === REVIEW_MAX_PAGES) break
       const frame = reviewFrame(response)
       if (!frame) throw new Error('MEITUAN_DATA_REVIEW_PAGE_REQUIRED')

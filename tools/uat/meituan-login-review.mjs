@@ -13,7 +13,7 @@ export const isMeituanLoginReviewSource = source => {
 
 export const projectMeituanLoginReviewSummary = (result, businessDate) => {
   const metrics = result?.reviewMetrics
-  const counts = ['monthlyGoodCount', 'monthlyNegativeCount', 'yesterdayNegativeCount',
+  const counts = ['monthlyGoodCount', 'monthlyNegativeCount', 'yesterdayGoodCount', 'yesterdayNegativeCount',
     'goodCountThroughPreviousBusinessDate', 'negativeCountThroughPreviousBusinessDate',
     'fetchedRowCount', 'fetchedPageCount']
   let observedAt, previousBusinessDate
@@ -43,7 +43,10 @@ export const projectMeituanLoginReviewSummary = (result, businessDate) => {
       || metrics.totalAllTime < metrics.fetchedRowCount))
     || metrics.goodCountThroughPreviousBusinessDate > metrics.monthlyGoodCount
     || metrics.negativeCountThroughPreviousBusinessDate > metrics.monthlyNegativeCount
-    || metrics.yesterdayNegativeCount > metrics.negativeCountThroughPreviousBusinessDate
+    || (previousBusinessDate >= metrics.monthStart
+      && (metrics.yesterdayGoodCount > metrics.goodCountThroughPreviousBusinessDate
+        || metrics.yesterdayNegativeCount > metrics.negativeCountThroughPreviousBusinessDate))
+    || metrics.yesterdayGoodCount + metrics.yesterdayNegativeCount > metrics.fetchedRowCount
     || metrics.monthlyGoodCount + metrics.monthlyNegativeCount > metrics.fetchedRowCount
     || metrics.validStayedOrderCountThroughPreviousBusinessDate !== null
     || metrics.goodRatePercent !== null || metrics.negativeRatePermille !== null
@@ -59,6 +62,7 @@ export const projectMeituanLoginReviewSummary = (result, businessDate) => {
       previousBusinessDate, monthStart: metrics.monthStart,
       monthlyGoodCount: metrics.monthlyGoodCount,
       monthlyNegativeCount: metrics.monthlyNegativeCount,
+      yesterdayGoodCount: metrics.yesterdayGoodCount,
       yesterdayNegativeCount: metrics.yesterdayNegativeCount,
       goodCountThroughPreviousBusinessDate: metrics.goodCountThroughPreviousBusinessDate,
       negativeCountThroughPreviousBusinessDate: metrics.negativeCountThroughPreviousBusinessDate,

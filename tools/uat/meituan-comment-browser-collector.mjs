@@ -111,8 +111,10 @@ export const summarizeMeituanCommentPages = ({
   }
   const previousBusinessDate = addCalendarDays(effectiveBusinessDate, -1)
   const monthStart = `${effectiveBusinessDate.slice(0, 7)}-01`
+  const coverageFloor = previousBusinessDate < monthStart ? previousBusinessDate : monthStart
   let monthlyGoodCount = 0
   let monthlyNegativeCount = 0
+  let yesterdayGoodCount = 0
   let yesterdayNegativeCount = 0
   let goodCountThroughPreviousBusinessDate = 0
   let negativeCountThroughPreviousBusinessDate = 0
@@ -132,6 +134,10 @@ export const summarizeMeituanCommentPages = ({
       if (!oldestObservedDate || date < oldestObservedDate) {
         oldestObservedDate = date
       }
+      if (date === previousBusinessDate) {
+        if (score >= 48) yesterdayGoodCount += 1
+        if (score < 30) yesterdayNegativeCount += 1
+      }
       if (date < monthStart || date > effectiveBusinessDate) continue
       if (score >= 48) monthlyGoodCount += 1
       if (score < 30) monthlyNegativeCount += 1
@@ -139,15 +145,12 @@ export const summarizeMeituanCommentPages = ({
         if (score >= 48) goodCountThroughPreviousBusinessDate += 1
         if (score < 30) negativeCountThroughPreviousBusinessDate += 1
       }
-      if (date === previousBusinessDate && score < 30) {
-        yesterdayNegativeCount += 1
-      }
     }
   }
 
   const paginationComplete =
     oldestObservedDate !== null
-    && oldestObservedDate < monthStart
+    && oldestObservedDate < coverageFloor
   const exhausted =
     totalAllTime !== null
     && rowCount >= totalAllTime
@@ -165,6 +168,7 @@ export const summarizeMeituanCommentPages = ({
     monthStart,
     monthlyGoodCount,
     monthlyNegativeCount,
+    yesterdayGoodCount,
     yesterdayNegativeCount,
     goodCountThroughPreviousBusinessDate,
     negativeCountThroughPreviousBusinessDate,
@@ -250,6 +254,8 @@ export const collectMeituanCommentSummary = async ({
     ? 'PMS_CONFIRMED'
     : 'SYSTEM_DATE_FALLBACK'
   const monthStart = `${effectiveBusinessDate.slice(0, 7)}-01`
+  const previousBusinessDate = addCalendarDays(effectiveBusinessDate, -1)
+  const coverageFloor = previousBusinessDate < monthStart ? previousBusinessDate : monthStart
   const browser = await chromium.launch({
     headless: true,
     executablePath: browserExecutable,
@@ -296,7 +302,7 @@ export const collectMeituanCommentSummary = async ({
         const dates = result.rows
           .map((row) => shanghaiDate(row.commentTime))
           .filter(Boolean)
-        if (dates.length > 0 && dates.every((date) => date < monthStart)) {
+        if (dates.length > 0 && dates.every((date) => date < coverageFloor)) {
           crossedMonthBoundary = true
           break
         }

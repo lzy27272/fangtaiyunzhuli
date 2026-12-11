@@ -23,6 +23,7 @@ import { otaSourceGuidance } from './otaSourceGuidance'
 import {
   buildOtaHotelReviewDashboard,
   isOtaDashboardSource,
+  previousDayGoodCount,
   projectOtaReviewRates,
   type OtaHotelReviewRateStatus,
 } from './otaReviewDashboard'
@@ -530,6 +531,7 @@ export function MonitorPage({
             <div className="ota-monitor-grid">
               {visibleOtaSources.map((source) => {
                 const rates = projectOtaReviewRates(source)
+                const previousGood = previousDayGoodCount(source.lastSummary?.reviewMetrics)
                 const guidance = source.lastRefreshStatus === 'FAILED'
                   ? otaSourceGuidance(source.lastErrorCode)
                   : null
@@ -610,6 +612,10 @@ export function MonitorPage({
                                 <strong>
                                   {source.lastSummary.reviewMetrics.monthlyGoodCount} 条
                                 </strong>
+                              </div>
+                              <div>
+                                <span>{source.lastSummary.reviewMetrics.previousBusinessDate} 发布好评</span>
+                                <strong>{previousGood === null ? '待核验' : `${previousGood} 条`}</strong>
                               </div>
                               <div>
                                 <span>本月截止昨日好评率</span>

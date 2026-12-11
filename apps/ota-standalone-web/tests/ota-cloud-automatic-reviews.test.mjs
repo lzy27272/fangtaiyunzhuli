@@ -183,6 +183,7 @@ test('unverified, foreign or future cached review aggregates never suppress a fr
     nullScope: dataset => { dataset.scope = null },
     future: dataset => { dataset.observedAt = '2026-12-09T03:26:00.000Z' },
     wrongMetricDate: dataset => { dataset.reviewMetrics.previousBusinessDate = '2026-12-07' },
+    oldSnapshotMissingYesterdayGood: dataset => { delete dataset.reviewMetrics.yesterdayGoodCount },
   }
   for (const [name, mutate] of Object.entries(mutations)) await t.test(name, async () => {
     const f = await fixture()
@@ -207,6 +208,7 @@ test('automatic review date, scope and pagination failures never publish a compl
     futureObservation: result => { result.observedAt = '2026-12-09T03:26:00.000Z' },
     previousDayObservation: result => { result.observedAt = '2026-12-08T15:59:59.000Z' },
     inconsistentPagination: result => { result.recordCount = 2 },
+    missingYesterdayGood: result => { delete result.reviewMetrics.yesterdayGoodCount },
   }
   for (const [name, mutate] of Object.entries(mutations)) await t.test(name, async () => {
     const f = await fixture({ readReviews: async (_args, ms) => {

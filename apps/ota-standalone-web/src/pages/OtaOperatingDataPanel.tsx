@@ -11,6 +11,7 @@ import {
 import { otaSourceGuidance } from './otaSourceGuidance'
 import {
   buildOtaHotelReviewDashboard,
+  previousDayGoodCount,
   projectOtaReviewRates,
   type OtaHotelReviewRateStatus,
 } from './otaReviewDashboard'
@@ -211,6 +212,7 @@ function ReviewMetricsBoard({ source }: { source: OtaSourceView }) {
   const metrics = summary?.reviewMetrics
   if (!summary || !metrics) return null
   const rates = projectOtaReviewRates(source)
+  const previousGood = previousDayGoodCount(metrics)
   const goodLabel = metrics.provider === 'DOUYIN'
     ? '本月新增平台好评'
     : '本月新增 ≥4.8分'
@@ -228,6 +230,7 @@ function ReviewMetricsBoard({ source }: { source: OtaSourceView }) {
       </header>
       <div className="ota-peer-rank-metrics">
         <div><span>{goodLabel}</span><strong>{metrics.monthlyGoodCount} 条</strong></div>
+        <div><span>{metrics.previousBusinessDate} 发布好评</span><strong>{previousGood === null ? '待核验' : `${previousGood} 条`}</strong></div>
         <div>
           <span>本月截止昨日好评率</span>
           <strong>

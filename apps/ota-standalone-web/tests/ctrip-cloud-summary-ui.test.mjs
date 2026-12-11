@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { previousDayGoodCount } from '../src/pages/otaReviewDashboard.ts'
 
 const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../src/pages/OtaCloudBrowserPanel.tsx', import.meta.url), 'utf8')
@@ -13,9 +14,11 @@ const source = readFileSync(new URL('../src/pages/OtaCloudBrowserPanel.tsx', imp
 const exports = {}
 runInNewContext(ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-}).outputText, { exports, Date, Intl, require: id => id === '../api/business' ? {} : require(id) })
+}).outputText, { exports, Date, Intl, require: id => id === '../api/business' ? {}
+  : id === './otaReviewDashboard' ? { previousDayGoodCount } : require(id) })
 const render = view => renderToStaticMarkup(createElement(exports.CtripCloudDataSummary, { view }))
 const renderAttempt = view => renderToStaticMarkup(createElement(exports.AutomaticAttempt, { view }))
+const renderDataSummary = view => renderToStaticMarkup(createElement(exports.DataSummary, { view }))
 const days = Array.from({ length: 30 }, (_, i) => ({
   date: new Date(Date.parse('2026-11-09T00:00:00Z') + i * 86400000).toISOString().slice(0, 10),
   pageViews: 100, visitors: 20, orders: 2, conversionPercent: 5,
@@ -129,4 +132,18 @@ test('Meituan automatic reviews distinguish an updated daily snapshot from a reu
   const reused = renderAttempt(view)
   assert.match(reused, /评价日快照今日已核验，沿用已采结果/u)
   assert.doesNotMatch(reused, /评价日快照已更新|评价日快照未更新/u)
+})
+
+test('cloud review counts retain the explicit publish date and leave old missing counts unknown', () => {
+  const reviews = { provider: 'MEITUAN', businessDate: '2026-12-11', previousBusinessDate: '2026-12-10',
+    monthlyGoodCount: 3, goodCountThroughPreviousBusinessDate: 2, fetchedRowCount: 10,
+    fetchedPageCount: 1, paginationComplete: true }
+  const view = { platformCode: 'MEITUAN', latest: { status: 'PARTIAL', datasets: {
+    reviews: { status: 'COMPLETE', businessDate: '2026-12-11', reviewMetrics: reviews },
+  } } }
+  assert.match(renderDataSummary(view), /2026-12-10 发布好评 待核验/u)
+  reviews.yesterdayGoodCount = 0
+  assert.match(renderDataSummary(view), /2026-12-10 发布好评 0 条/u)
+  reviews.previousBusinessDate = '2026-12-09'
+  assert.match(renderDataSummary(view), /2026-12-09 发布好评 待核验/u)
 })

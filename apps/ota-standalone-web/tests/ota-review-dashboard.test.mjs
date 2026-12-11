@@ -5,8 +5,21 @@ import { projectMeituanLoginReviewSummary } from '../../../tools/uat/meituan-log
 import {
   buildOtaHotelReviewDashboard,
   isOtaDashboardSource,
+  previousDayGoodCount,
   projectOtaReviewRates,
 } from '../src/pages/otaReviewDashboard.ts'
+
+test('previous-day good reviews require explicit complete counts and the matching published date', () => {
+  const metrics = { provider: 'MEITUAN', businessDate: '2026-12-01', previousBusinessDate: '2026-11-30',
+    yesterdayGoodCount: 3, fetchedRowCount: 8, paginationComplete: true }
+  assert.equal(previousDayGoodCount(metrics), 3)
+  assert.equal(previousDayGoodCount({ ...metrics, yesterdayGoodCount: 0 }), 0)
+  for (const patch of [{ yesterdayGoodCount: undefined }, { yesterdayGoodCount: null },
+    { yesterdayGoodCount: -1 }, { yesterdayGoodCount: 9 }, { paginationComplete: false },
+    { previousBusinessDate: '2026-11-29' }, { provider: 'DOUYIN' }, { businessDate: '2026-02-30' }]) {
+    assert.equal(previousDayGoodCount({ ...metrics, ...patch }), null)
+  }
+})
 
 const reviewSource = ({
   provider,
@@ -203,6 +216,7 @@ test('missing review pagination, unknown score basis and unverified cached rates
 test('real verified cloud review projection without metricBasis preserves the missing stayed-order denominator reason', () => {
   const source = cachedSource()
   const metrics = { ...source.lastSummary.reviewMetrics,
+    yesterdayGoodCount: 0,
     denominatorStatus: 'PMS_VALID_STAYED_ORDER_COUNT_UNAVAILABLE' }
   const result = projectMeituanLoginReviewSummary({ httpStatus: 200, rootType: 'OBJECT',
     recordPath: '$.data.commentList', recordCount: metrics.fetchedRowCount,

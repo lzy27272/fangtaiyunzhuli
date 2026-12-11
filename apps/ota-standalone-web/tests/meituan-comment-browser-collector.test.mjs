@@ -56,6 +56,7 @@ test('Meituan review summary applies frozen score thresholds and yesterday cutof
 
   assert.equal(summary.monthlyGoodCount, 3)
   assert.equal(summary.monthlyNegativeCount, 2)
+  assert.equal(summary.yesterdayGoodCount, 1)
   assert.equal(summary.yesterdayNegativeCount, 1)
   assert.equal(summary.goodCountThroughPreviousBusinessDate, 2)
   assert.equal(summary.negativeCountThroughPreviousBusinessDate, 1)
@@ -70,6 +71,39 @@ test('Meituan review summary applies frozen score thresholds and yesterday cutof
   assert.equal(summary.fetchedRowCount, 7)
   assert.equal(summary.totalAllTime, 2_952)
   assert.equal(Object.hasOwn(summary, 'reviews'), false)
+})
+
+test('yesterday good reviews use Shanghai publication date and the exact 4.8 threshold', () => {
+  const summary = summarizeMeituanCommentPages({ businessDate: '2026-12-11',
+    pages: [{ total: 5, rows: [
+      { commentTime: shanghaiTimestamp('2026-12-11T00:00:00'), score: 50 },
+      { commentTime: shanghaiTimestamp('2026-12-10T00:00:00'), score: 48 },
+      { commentTime: shanghaiTimestamp('2026-12-10T23:59:59'), score: 48 },
+      { commentTime: shanghaiTimestamp('2026-12-10T12:00:00'), score: 47 },
+      { commentTime: shanghaiTimestamp('2026-12-09T23:59:59'), score: 50 },
+    ] }] })
+  assert.equal(summary.yesterdayGoodCount, 2)
+  assert.equal(summary.goodCountThroughPreviousBusinessDate, 3)
+  assert.equal(summary.paginationComplete, true)
+})
+
+test('on month first yesterday can belong to last month without entering current-month totals', () => {
+  const pages = [{ total: 100, rows: [
+    { commentTime: shanghaiTimestamp('2026-12-01T08:00:00'), score: 50 },
+    { commentTime: shanghaiTimestamp('2026-11-30T20:00:00'), score: 48 },
+    { commentTime: shanghaiTimestamp('2026-11-30T10:00:00'), score: 29 },
+  ] }]
+  const incomplete = summarizeMeituanCommentPages({ businessDate: '2026-12-01', pages })
+  assert.equal(incomplete.paginationComplete, false)
+  const complete = summarizeMeituanCommentPages({ businessDate: '2026-12-01',
+    pages: [...pages, { total: 100, rows: [
+      { commentTime: shanghaiTimestamp('2026-11-29T23:59:59'), score: 48 },
+    ] }] })
+  assert.equal(complete.paginationComplete, true)
+  assert.equal(complete.monthlyGoodCount, 1)
+  assert.equal(complete.goodCountThroughPreviousBusinessDate, 0)
+  assert.equal(complete.yesterdayGoodCount, 1)
+  assert.equal(complete.yesterdayNegativeCount, 1)
 })
 
 test('Meituan review summary stays incomplete until pagination crosses month start', () => {

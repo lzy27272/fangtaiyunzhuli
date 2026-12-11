@@ -75,6 +75,17 @@ test('new order-definition state has a friendly business label', () => {
 })
 
 for (const [name, render] of Object.entries({ operating: renderPanel, monitor: renderMonitor })) {
+  test(`${name} displays explicit previous-day good reviews without inventing an absent count`, () => {
+    const value = source()
+    value.lastSummary.reviewMetrics.yesterdayGoodCount = 3
+    value.lastSummary.reviewMetrics.fetchedRowCount = 40
+    assert.match(render([value]), /2026-12-09 发布好评<\/span><strong>3 条/u)
+    delete value.lastSummary.reviewMetrics.yesterdayGoodCount
+    const old = render([value])
+    assert.match(old, /2026-12-09 发布好评<\/span><strong>待核验/u)
+    assert.doesNotMatch(old, /2026-12-09 发布好评<\/span><strong>0 条/u)
+  })
+
   test(`${name} hides persisted non-cancelled-order percentages while preserving review counts`, () => {
     const value = source(), before = structuredClone(value)
     const html = render([value])

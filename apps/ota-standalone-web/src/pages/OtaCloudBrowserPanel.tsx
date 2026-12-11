@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { commandOtaCloudBrowser, fillOtaCloudLogin, loadOtaCloudBrowsers, type HotelContext, type OtaCloudBrowserView,
-  type OtaCloudPlatformCode } from '../api/business'
+  type OtaCloudPlatformCode, type OtaReviewMetricsSummary } from '../api/business'
+import { previousDayGoodCount } from './otaReviewDashboard'
 
 const LABELS: Record<string, string> = {
   NOT_CONNECTED: '待首次云端登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
@@ -172,14 +173,15 @@ export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
       <li key={key}>{MEITUAN_SOURCE_LABELS[key as keyof typeof MEITUAN_SOURCE_LABELS] ?? key} · {ERRORS[issue] ?? issue}</li>
     ))}</ul> : null}
     {Object.entries(view.latest.datasets).map(([key, raw]) => {
-      const dataset = raw as { status?: string; observedAt?: string; businessDate?: string; sourceUpdatedAt?: string; publicationStatus?: string; data?: Record<string, unknown>; reviewMetrics?: { monthlyGoodCount: number; goodCountThroughPreviousBusinessDate: number; fetchedRowCount: number; fetchedPageCount: number; paginationComplete: boolean }; cards?: CloudCard[] }
+      const dataset = raw as { status?: string; observedAt?: string; businessDate?: string; sourceUpdatedAt?: string; publicationStatus?: string; data?: Record<string, unknown>; reviewMetrics?: OtaReviewMetricsSummary; cards?: CloudCard[] }
       const label = ({ TODAY: '今日实时（曝光、浏览、支付）', BOOKING_HOURS: MEITUAN_SOURCE_LABELS.BOOKING_HOURS, YESTERDAY: '昨日', LAST_7_DAYS: '近7天', LAST_30_DAYS: '近30天', inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈', ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as Record<string, string>)[key] ?? key
       const data = dataset.data
       const reviews = dataset.status === 'COMPLETE' ? dataset.reviewMetrics : undefined
+      const previousGood = dataset.businessDate === reviews?.businessDate ? previousDayGoodCount(reviews) : null
       const value = (field: string) => typeof data?.[field] === 'number' ? String(data[field]) : '—'
       const detail = key === 'BOOKING_HOURS' && Array.isArray(data?.hours) ? `近7天，已读取 ${data.hours.length} 个时段的本店与同行预订占比。`
         : key.startsWith('ordersBy') && data ? `有效订单 ${value('effectiveOrders')} 笔；${String(data.startDate)} 至 ${String(data.endDate)}。含已确认订单，不作为实际入住KPI分母。`
-        : key === 'reviews' && reviews ? `本月好评 ${reviews.monthlyGoodCount} 条；截至昨日好评 ${reviews.goodCountThroughPreviousBusinessDate} 条；已读取 ${reviews.fetchedPageCount} 页、${reviews.fetchedRowCount} 条评价，${reviews.paginationComplete ? '分页已核验' : '分页待核验'}。入住订单分母待核，暂不计算好评率。`
+        : key === 'reviews' && reviews ? `本月好评 ${reviews.monthlyGoodCount} 条；截至昨日好评 ${reviews.goodCountThroughPreviousBusinessDate} 条；${reviews.previousBusinessDate ?? '上个营业日'} 发布好评 ${previousGood === null ? '待核验' : `${previousGood} 条`}；已读取 ${reviews.fetchedPageCount} 页、${reviews.fetchedRowCount} 条评价，${reviews.paginationComplete ? '分页已核验' : '分页待核验'}。入住订单分母待核，暂不计算好评率。`
         : key === 'reviews' && data ? `累计点评 ${value('total')} 条，综合评分 ${value('rating')}。累计值不是当月好评数量。`
         : key === 'inventory' && Array.isArray(data?.rooms) ? `${data.rooms.length} 个房型；${String(data.startDate)} 至 ${String(data.endDate)}。`
         : key === 'traffic' && data ? `${String(data.startDate)} 至 ${String(data.endDate)}，本店与竞争圈流量已分别保留。` : null

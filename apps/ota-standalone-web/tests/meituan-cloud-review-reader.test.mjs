@@ -120,8 +120,8 @@ const fakePage = (makeResponses, { startupReplyTypes = [0], startupStatus = 200,
     waitForResponse: predicate => waitFor(responseWaiters, predicate) }
   return { page, frame, emit, calls }
 }
-const collect = fixture => collectMeituanReviews({ page: fixture.page, scope,
-  businessDate: '2026-12-09', assertScope: async () => { fixture.calls.push('scope') },
+const collect = (fixture, businessDate = '2026-12-09') => collectMeituanReviews({ page: fixture.page, scope,
+  businessDate, assertScope: async () => { fixture.calls.push('scope') },
   now: () => new Date('2026-12-09T02:00:00Z') })
 
 test('cloud reader follows official review UI, reaches month boundary and returns only summary', async () => {
@@ -140,6 +140,23 @@ test('cloud reader follows official review UI, reaches month boundary and return
   assert.equal(result.reviewMetrics.paginationComplete, true)
   assert.equal(JSON.stringify(result).includes('PRIVATE'), false)
   assert.equal(Object.hasOwn(result, 'rows'), false)
+})
+
+test('month-first reader continues past yesterday before publishing a complete summary', async () => {
+  const fixture = fakePage(frame => [
+    responseFor(frame, 1, Array.from({ length: 10 }, (_, index) => row(index + 1, '2026-12-01')), { total: 25 }),
+    responseFor(frame, 2, Array.from({ length: 10 }, (_, index) =>
+      row(index + 11, '2026-11-30', index === 0 ? 47 : index === 1 ? 29 : 48)), { total: 25 }),
+    responseFor(frame, 3, [row(21, '2026-11-29'), row(22, '2026-11-29')], { total: 25 }),
+  ])
+  const result = await collect(fixture, '2026-12-01')
+  assert.equal(fixture.calls.filter(value => value === 'next').length, 2)
+  assert.equal(result.reviewMetrics.paginationComplete, true)
+  assert.equal(result.reviewMetrics.monthlyGoodCount, 10)
+  assert.equal(result.reviewMetrics.goodCountThroughPreviousBusinessDate, 0)
+  assert.equal(result.reviewMetrics.yesterdayGoodCount, 8)
+  assert.equal(result.reviewMetrics.yesterdayNegativeCount, 1)
+  assert.equal(result.reviewMetrics.goodRatePercent, null)
 })
 
 test('startup all response is discarded after official page switches to a remembered filter', async () => {

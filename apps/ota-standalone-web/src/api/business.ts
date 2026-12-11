@@ -483,6 +483,7 @@ export interface OtaReviewMetricsSummary {
   monthStart: string
   monthlyGoodCount: number
   monthlyNegativeCount: number
+  yesterdayGoodCount?: number | null
   yesterdayNegativeCount: number
   goodCountThroughPreviousBusinessDate: number
   negativeCountThroughPreviousBusinessDate: number

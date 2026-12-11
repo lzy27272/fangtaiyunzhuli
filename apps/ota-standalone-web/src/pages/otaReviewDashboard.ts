@@ -36,6 +36,19 @@ const observedAtTime = (source: OtaSourceView): number => {
   return Number.isFinite(value) ? value : 0
 }
 
+export const previousDayGoodCount = (metrics?: Partial<OtaReviewMetricsSummary> | null): number | null => {
+  if (metrics?.provider !== 'MEITUAN' || metrics.paginationComplete !== true
+    || !Number.isSafeInteger(metrics.yesterdayGoodCount) || (metrics.yesterdayGoodCount ?? -1) < 0
+    || !Number.isSafeInteger(metrics.fetchedRowCount)
+    || metrics.yesterdayGoodCount! > metrics.fetchedRowCount!) return null
+  const date = metrics.businessDate
+  if (!date || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
+  const time = Date.parse(`${date}T00:00:00Z`)
+  if (!Number.isFinite(time) || new Date(time).toISOString().slice(0, 10) !== date
+    || new Date(time - 86400_000).toISOString().slice(0, 10) !== metrics.previousBusinessDate) return null
+  return metrics.yesterdayGoodCount!
+}
+
 export const projectOtaReviewRates = (source: OtaSourceView): {
   goodRatePercent: number | null
   negativeRatePermille: number | null
