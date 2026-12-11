@@ -278,7 +278,9 @@ export const projectMeituanLiveComparisonCards = (root, observedAt) => {
         throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
       }
       const scale = attr.name === '同行均值' ? attr.unit : null
-      if (scale != null && scale !== '' && scale !== '万' && scale !== '亿') {
+      const unavailableAverage = scale === '-' && values.length === 1 && values[0] === '-'
+      if (scale != null && scale !== '' && scale !== '万' && scale !== '亿'
+        && !unavailableAverage) {
         throw new Error('MEITUAN_DATA_COMPARISON_CARD_SCHEMA_UNVERIFIED')
       }
       return { kind: attr.key, label: attr.name, values,

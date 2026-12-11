@@ -29,7 +29,7 @@ const pairingFor = ({ source, orderSource }) => {
       reviewMetrics?.previousBusinessDate ?? orderDataset?.rangeEnd ?? null,
     denominatorCount: null,
     orderDataComplete: false,
-    scoreMetricsAvailable: Boolean(reviewMetrics),
+    scoreMetricsAvailable: reviewMetrics?.paginationComplete === true,
   }
   if (!orderDataset) {
     return { ...base, status: 'ORDER_SOURCE_MISSING' }
@@ -38,15 +38,14 @@ const pairingFor = ({ source, orderSource }) => {
   const orderDataComplete =
     orderDataset.scope === 'BUSINESS_MONTH_TO_DATE'
     && orderDataset.periodBasis === 'THROUGH_PREVIOUS_BUSINESS_DATE'
-    && orderDataset.paginationComplete !== false
+    && orderDataset.paginationComplete === true
     && denominator !== null
   if (!orderDataComplete) {
     return { ...base, status: 'ORDER_DATA_INCOMPLETE' }
   }
-  if (!reviewMetrics) {
+  if (!reviewMetrics || reviewMetrics.paginationComplete !== true) {
     return {
       ...base,
-      denominatorCount: denominator,
       orderDataComplete: true,
       status: 'REVIEW_SCORE_METRICS_UNAVAILABLE',
     }
@@ -57,41 +56,25 @@ const pairingFor = ({ source, orderSource }) => {
   ) {
     return {
       ...base,
-      denominatorCount: denominator,
       orderDataComplete: true,
       status: 'PERIOD_MISMATCH',
     }
   }
   return {
     ...base,
-    denominatorCount: denominator,
     orderDataComplete: true,
-    status: denominator > 0 ? 'AVAILABLE' : 'ZERO_DENOMINATOR',
+    // Non-canceled bookings are not verified ordinary stayed orders by arrival date.
+    status: 'ORDER_DEFINITION_UNVERIFIED',
   }
 }
 
 const reviewMetricsWithPairing = (reviewMetrics, pairing) => {
-  const denominator = pairing.status === 'AVAILABLE'
-    ? pairing.denominatorCount
-    : null
   return {
     ...reviewMetrics,
     validStayedOrderCountThroughPreviousBusinessDate: null,
-    eligibleOtaOrderCountThroughPreviousBusinessDate: denominator,
-    goodRatePercent: denominator === null
-      ? null
-      : Number((
-        reviewMetrics.goodCountThroughPreviousBusinessDate
-        / denominator
-        * 100
-      ).toFixed(2)),
-    negativeRatePermille: denominator === null
-      ? null
-      : Number((
-        reviewMetrics.negativeCountThroughPreviousBusinessDate
-        / denominator
-        * 1_000
-      ).toFixed(2)),
+    eligibleOtaOrderCountThroughPreviousBusinessDate: null,
+    goodRatePercent: null,
+    negativeRatePermille: null,
     denominatorSource: 'MATCHED_OTA_ORDER_SOURCE',
     denominatorStatus: pairing.status,
   }

@@ -230,6 +230,23 @@ test('live comparison cards reject duplicates, wrong labels and stale dates; unk
   assert.deepEqual(partial.cards[1].rank, { position: 4, peers: 21 })
   assert.equal(partial.cards[2].rank, null)
   assert.equal(partial.cards[2].value, null)
+  const unpublishedPeerAverage = structuredClone(cards)
+  for (const card of unpublishedPeerAverage.slice(0, 3)) {
+    const average = card.extAttrs.find(attr => attr.name === '同行均值')
+    average.values = '-'
+    average.unit = '-'
+  }
+  unpublishedPeerAverage[2].value = '-'
+  unpublishedPeerAverage[2].unit = '-'
+  unpublishedPeerAverage[2].extAttrs.find(attr => attr.name === '同行排名').values = ['-']
+  const withMissingAverages = projectMeituanLiveComparisonCards(
+    comparisonRoot(unpublishedPeerAverage), comparisonObserved)
+  assert.deepEqual(withMissingAverages.cards.map(card => card.rank), [
+    { position: 4, peers: 21 }, { position: 4, peers: 21 }, null,
+  ])
+  assert.equal(withMissingAverages.cards[2].value, null)
+  assert.deepEqual(withMissingAverages.cards[0].comparisons.find(attr => attr.label === '同行均值'),
+    { kind: 'TEXT', label: '同行均值', values: ['-'] })
   for (const marker of ['-', '—', '--', '']) {
     const partiallyUnpublished = structuredClone(cards)
     partiallyUnpublished[0].extAttrs[1].values = [marker]
@@ -246,6 +263,8 @@ test('live comparison cards reject duplicates, wrong labels and stale dates; unk
     [rows => { rows[2].extAttrs[1].values = ['22/21'] }, /RANK_UNVERIFIED/],
     [rows => { rows[0].extAttrs[1].values = ['0/21'] }, /RANK_UNVERIFIED/],
     [rows => { rows[0].extAttrs[2].unit = '千' }, /CARD_SCHEMA_UNVERIFIED/],
+    [rows => { rows[0].extAttrs[2].unit = '-'; rows[0].extAttrs[2].values = '1480.86' },
+      /CARD_SCHEMA_UNVERIFIED/],
     [rows => rows.splice(0, 1), /CARD_MISSING/],
   ]) {
     const rows = structuredClone(cards)

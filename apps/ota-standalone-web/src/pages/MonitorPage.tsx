@@ -23,6 +23,7 @@ import { otaSourceGuidance } from './otaSourceGuidance'
 import {
   buildOtaHotelReviewDashboard,
   isOtaDashboardSource,
+  projectOtaReviewRates,
   type OtaHotelReviewRateStatus,
 } from './otaReviewDashboard'
 
@@ -79,6 +80,7 @@ function observedAtLabel(value: string): string {
 }
 
 function otaPairingStatusLabel(status?: string): string {
+  if (status === 'ORDER_DEFINITION_UNVERIFIED') return '入住订单口径待核验'
   if (status === 'AVAILABLE') return '订单与评价已配对'
   if (status === 'ZERO_DENOMINATOR') return '截止昨日有效订单为0'
   if (status === 'ORDER_SOURCE_MISSING') return '待配置同平台订单接口'
@@ -91,6 +93,7 @@ function otaPairingStatusLabel(status?: string): string {
 function otaHotelReviewRateStatusLabel(
   status: OtaHotelReviewRateStatus,
 ): string {
+  if (status === 'ORDER_DEFINITION_UNVERIFIED') return '入住订单口径待核验'
   if (status === 'AVAILABLE') return '已按全渠道汇总口径计算'
   if (status === 'NO_REVIEW_DATA') return '等待渠道评价数据'
   if (status === 'PERIOD_MISMATCH') return '各渠道统计期不一致'
@@ -516,7 +519,8 @@ export function MonitorPage({
               </div>
               <small>
                 全渠道好评率＝所有已配置渠道截止昨日好评数之和 ÷
-                所有对应渠道截止昨日有效订单数之和；差评率按相同分母 ×1000‰。
+                所有对应渠道截止昨日普通已入住订单数之和，排除退款和终止订单；差评率按相同分母 ×1000‰。
+                点评按发布日归属，入住订单口径未核验时不计算评价率。
                 订单仅用于后台测算，不在看板显示。
               </small>
             </section>
@@ -525,6 +529,7 @@ export function MonitorPage({
           {visibleOtaSources.length > 0 ? (
             <div className="ota-monitor-grid">
               {visibleOtaSources.map((source) => {
+                const rates = projectOtaReviewRates(source)
                 const guidance = source.lastRefreshStatus === 'FAILED'
                   ? otaSourceGuidance(source.lastErrorCode)
                   : null
@@ -609,11 +614,9 @@ export function MonitorPage({
                               <div>
                                 <span>本月截止昨日好评率</span>
                                 <strong>
-                                  {source.lastSummary.reviewMetrics.goodRatePercent === null
-                                    ? otaPairingStatusLabel(
-                                      source.lastSummary.reviewOrderPairing?.status,
-                                    )
-                                    : `${source.lastSummary.reviewMetrics.goodRatePercent}%`}
+                                  {rates.goodRatePercent === null
+                                    ? otaPairingStatusLabel(rates.status)
+                                    : `${rates.goodRatePercent}%`}
                                 </strong>
                               </div>
                               <div>
@@ -635,11 +638,9 @@ export function MonitorPage({
                               <div>
                                 <span>本月截止昨日差评率</span>
                                 <strong>
-                                  {source.lastSummary.reviewMetrics.negativeRatePermille === null
-                                    ? otaPairingStatusLabel(
-                                      source.lastSummary.reviewOrderPairing?.status,
-                                    )
-                                    : `${source.lastSummary.reviewMetrics.negativeRatePermille}‰`}
+                                  {rates.negativeRatePermille === null
+                                    ? otaPairingStatusLabel(rates.status)
+                                    : `${rates.negativeRatePermille}‰`}
                                 </strong>
                               </div>
                             </div>

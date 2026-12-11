@@ -20,6 +20,7 @@ const meituanReviewSource = () => ({
       goodRatePercent: 6.02,
       negativeRatePermille: 1.67,
       denominatorStatus: 'AVAILABLE',
+      paginationComplete: true,
     },
   },
 })
@@ -38,31 +39,34 @@ const meituanOrderSource = () => ({
       rangeStart: '2026-08-01',
       rangeEnd: '2026-08-12',
       nonCanceledCount: 327,
+      paginationComplete: true,
     },
   },
 })
 
-test('Meituan review rates use only the matched Meituan order denominator', () => {
+test('complete Meituan non-canceled orders remain distinct from ordinary stayed orders', () => {
   const paired = pairOtaReviewAndOrderSources([
     meituanReviewSource(),
     meituanOrderSource(),
   ])
   const summary = paired[0].lastSummary
-  assert.equal(summary.reviewOrderPairing.status, 'AVAILABLE')
-  assert.equal(summary.reviewOrderPairing.denominatorCount, 327)
+  assert.equal(summary.reviewOrderPairing.status, 'ORDER_DEFINITION_UNVERIFIED')
+  assert.equal(summary.reviewOrderPairing.orderDataComplete, true)
+  assert.equal(summary.reviewOrderPairing.denominatorCount, null)
+  assert.equal(paired[1].lastSummary.providerDataset.nonCanceledCount, 327)
   assert.equal(
     summary.reviewMetrics.eligibleOtaOrderCountThroughPreviousBusinessDate,
-    327,
+    null,
   )
   assert.equal(
     summary.reviewMetrics.validStayedOrderCountThroughPreviousBusinessDate,
     null,
   )
-  assert.equal(summary.reviewMetrics.goodRatePercent, 11.01)
-  assert.equal(summary.reviewMetrics.negativeRatePermille, 3.06)
+  assert.equal(summary.reviewMetrics.goodRatePercent, null)
+  assert.equal(summary.reviewMetrics.negativeRatePermille, null)
 })
 
-test('Douyin review rates use only the matched complete Douyin order denominator', () => {
+test('complete Douyin non-canceled orders do not create a stayed-order KPI rate', () => {
   const review = meituanReviewSource()
   review.sourceId = 'review-douyin'
   review.platformCode = 'DOUYIN'
@@ -80,10 +84,44 @@ test('Douyin review rates use only the matched complete Douyin order denominator
   order.lastSummary.providerDataset.nonCanceledCount = 100
   const paired = pairOtaReviewAndOrderSources([review, order])
   const summary = paired[0].lastSummary
-  assert.equal(summary.reviewOrderPairing.status, 'AVAILABLE')
-  assert.equal(summary.reviewOrderPairing.denominatorCount, 100)
-  assert.equal(summary.reviewMetrics.goodRatePercent, 9)
-  assert.equal(summary.reviewMetrics.negativeRatePermille, 10)
+  assert.equal(summary.reviewOrderPairing.status, 'ORDER_DEFINITION_UNVERIFIED')
+  assert.equal(summary.reviewOrderPairing.denominatorCount, null)
+  assert.equal(summary.reviewMetrics.goodRatePercent, null)
+  assert.equal(summary.reviewMetrics.negativeRatePermille, null)
+})
+
+test('complete Fliggy non-canceled orders remain a diagnostic count only', () => {
+  const review = meituanReviewSource()
+  review.sourceId = 'review-fliggy'
+  review.platformCode = 'FLIGGY'
+  review.lastSummary.reviewMetrics.provider = 'FLIGGY'
+  review.lastSummary.reviewMetrics.metricBasis = 'FLIGGY_STAR_THRESHOLDS'
+  const order = meituanOrderSource()
+  order.sourceId = 'order-fliggy'
+  order.platformCode = 'FLIGGY'
+  order.lastSummary.providerDataset.provider = 'FLIGGY'
+  const paired = pairOtaReviewAndOrderSources([review, order])
+  assert.equal(paired[0].lastSummary.reviewOrderPairing.status, 'ORDER_DEFINITION_UNVERIFIED')
+  assert.equal(paired[0].lastSummary.reviewMetrics.goodRatePercent, null)
+  assert.equal(paired[0].lastSummary.reviewMetrics.eligibleOtaOrderCountThroughPreviousBusinessDate, null)
+  assert.equal(paired[1].lastSummary.providerDataset.nonCanceledCount, 327)
+})
+
+test('an absent pagination proof is incomplete even when all other dates and totals match', () => {
+  const order = meituanOrderSource()
+  delete order.lastSummary.providerDataset.paginationComplete
+  const paired = pairOtaReviewAndOrderSources([meituanReviewSource(), order])
+  assert.equal(paired[0].lastSummary.reviewOrderPairing.status, 'ORDER_DATA_INCOMPLETE')
+  assert.equal(paired[0].lastSummary.reviewMetrics.goodRatePercent, null)
+})
+
+test('review pagination also needs explicit completion before any paired score metric', () => {
+  const review = meituanReviewSource()
+  delete review.lastSummary.reviewMetrics.paginationComplete
+  const paired = pairOtaReviewAndOrderSources([review, meituanOrderSource()])
+  assert.equal(paired[0].lastSummary.reviewOrderPairing.status, 'REVIEW_SCORE_METRICS_UNAVAILABLE')
+  assert.equal(paired[0].lastSummary.reviewOrderPairing.scoreMetricsAvailable, false)
+  assert.equal(paired[0].lastSummary.reviewMetrics.goodRatePercent, null)
 })
 
 test('a review source never borrows an order denominator from another OTA', () => {

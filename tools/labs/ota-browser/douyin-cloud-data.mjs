@@ -108,7 +108,8 @@ const observeSelectedPoi = async page => {
     if (reloaded !== true) return null
     const selected = await Promise.race([selection, deadline])
     if (!selected || homeScope(page)?.search !== initial.search) return null
-    const visibleUntil = Date.now() + 1500
+    // The official home can render the selected store about 2.5 seconds after its data response.
+    const visibleUntil = Date.now() + 4000
     do {
       if (await visibleSelectedPoi(page, selected.propertyName)) {
         return homeScope(page)?.search === initial.search ? selected : null

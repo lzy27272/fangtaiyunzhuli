@@ -114,3 +114,16 @@ test('Ctrip requires all five complete datasets; login-only channels never claim
       '登录采集 · 经营数据待适配')
   }
 })
+
+test('a review observed today still requires the matching business and previous dates', () => {
+  const view = meituan()
+  view.latest.datasets.reviews = { provider: 'MEITUAN', status: 'COMPLETE', businessDate: '2026-12-10',
+    observedAt: '2026-12-10T05:59:00Z', reviewMetrics: { businessDate: '2026-12-10',
+      previousBusinessDate: '2026-12-09', monthStart: '2026-12-01', paginationComplete: true } }
+  assert.equal(Object.hasOwn(currentCloudDataView(view, now).latest.datasets, 'reviews'), true)
+  view.latest.datasets.reviews.businessDate = '2026-12-09'
+  assert.equal(Object.hasOwn(currentCloudDataView(view, now).latest.datasets, 'reviews'), false)
+  view.latest.datasets.reviews.businessDate = '2026-12-10'
+  view.latest.datasets.reviews.reviewMetrics.previousBusinessDate = '2026-12-08'
+  assert.equal(Object.hasOwn(currentCloudDataView(view, now).latest.datasets, 'reviews'), false)
+})

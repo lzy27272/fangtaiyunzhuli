@@ -497,6 +497,7 @@ export interface OtaReviewMetricsSummary {
     | 'ZERO_DENOMINATOR'
     | 'ORDER_SOURCE_MISSING'
     | 'ORDER_DATA_INCOMPLETE'
+    | 'ORDER_DEFINITION_UNVERIFIED'
     | 'REVIEW_SCORE_METRICS_UNAVAILABLE'
     | 'PERIOD_MISMATCH'
   totalAllTime: number | null
@@ -581,6 +582,7 @@ export interface OtaReviewOrderPairingSummary {
     | 'ZERO_DENOMINATOR'
     | 'ORDER_SOURCE_MISSING'
     | 'ORDER_DATA_INCOMPLETE'
+    | 'ORDER_DEFINITION_UNVERIFIED'
     | 'REVIEW_SCORE_METRICS_UNAVAILABLE'
     | 'PERIOD_MISMATCH'
 }
@@ -1534,7 +1536,7 @@ export interface OtaCloudBrowserView {
     finishedAt?: string
     status: 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED'
     errorCode?: string
-    sources?: Record<string, { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'PARTIAL' | 'FAILED'; errorCode?: string; updatedAt?: string }>
+    sources?: Record<string, { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'SKIPPED_CURRENT' | 'PARTIAL' | 'FAILED'; errorCode?: string; updatedAt?: string }>
   } | null
   automationEnabled: boolean
   alertsEnabled: boolean

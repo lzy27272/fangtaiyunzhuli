@@ -38,6 +38,7 @@ const MEITUAN_SOURCE_LABELS = {
   TODAY: '今日实时曝光／浏览／支付',
   BOOKING_HOURS: '24小时预订分布',
   HISTORICAL: '昨日／近7天／近30天卡片',
+  REVIEWS: '评价日快照',
   TODAY_COMPARISONS: '今日同行排名与均值',
 } as const
 
@@ -62,12 +63,13 @@ function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN') return null
   const attempt = view.lastAutomaticAttempt
   if (!view.automationEnabled || !attempt) return null
-  const label = (key: 'TODAY' | 'BOOKING_HOURS' | 'HISTORICAL' | keyof typeof CTRIP_SOURCE_LABELS) => {
+  const label = (key: 'TODAY' | 'BOOKING_HOURS' | 'HISTORICAL' | 'REVIEWS' | keyof typeof CTRIP_SOURCE_LABELS) => {
     const source = attempt.sources?.[key]
     const name = { ...MEITUAN_SOURCE_LABELS, ...CTRIP_SOURCE_LABELS }[key]
     if (!source) return null
     if (source.status === 'CAPTURED_UNVERIFIED') return `${name}已读取，平台日期口径待核`
     if (source.status === 'SUCCESS') return `${name}已更新`
+    if (source.status === 'SKIPPED_CURRENT') return `${name}今日已核验，沿用已采结果`
     if (source.status === 'NOT_RUN') return `${name}未读取`
     if (source.status === 'PARTIAL') return `${name}部分已读取，完整性待核对`
     return `${name}未更新：${ERRORS[source.errorCode ?? ''] ?? source.errorCode ?? '请检查官方登录'}`
@@ -80,7 +82,7 @@ function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
   return <p role="status">最近自动采集：{new Date(attempt.finishedAt ?? attempt.attemptedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} · {state}
     {attempt.sources ? `；${(view.platformCode === 'CTRIP'
       ? (Object.keys(CTRIP_SOURCE_LABELS) as (keyof typeof CTRIP_SOURCE_LABELS)[]).map(label)
-      : view.platformCode === 'MEITUAN' ? [label('TODAY'), label('BOOKING_HOURS'), label('HISTORICAL')]
+      : view.platformCode === 'MEITUAN' ? [label('TODAY'), label('BOOKING_HOURS'), label('HISTORICAL'), label('REVIEWS')]
         : Object.entries(attempt.sources).map(([key, source]) => `${({ reviews: '评价', orders: '订单', inventory: '房态', traffic: '流量' } as Record<string, string>)[key] ?? '来源'}${source?.status === 'SUCCESS' ? '已更新' : '待核对'}`)).filter(Boolean).join('；')}` : null}</p>
 }
 type Point = { x: number; y: number }

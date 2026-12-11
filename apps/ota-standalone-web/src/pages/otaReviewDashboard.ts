@@ -8,6 +8,7 @@ export type OtaHotelReviewRateStatus =
   | 'AVAILABLE'
   | 'NO_REVIEW_DATA'
   | 'DENOMINATOR_UNAVAILABLE'
+  | 'ORDER_DEFINITION_UNVERIFIED'
   | 'PERIOD_MISMATCH'
   | 'ZERO_DENOMINATOR'
 
@@ -35,7 +36,31 @@ const observedAtTime = (source: OtaSourceView): number => {
   return Number.isFinite(value) ? value : 0
 }
 
-const rounded = (value: number): number => Math.round(value * 100) / 100
+export const projectOtaReviewRates = (source: OtaSourceView): {
+  goodRatePercent: number | null
+  negativeRatePermille: number | null
+  status: OtaReviewMetricsSummary['denominatorStatus']
+} => {
+  const metrics = source.lastSummary?.reviewMetrics
+  const pairing = source.lastSummary?.reviewOrderPairing
+  // Preserve an explicit server failure reason. The verified cloud review
+  // projection intentionally omits metricBasis when only its denominator is missing.
+  for (const status of [metrics?.denominatorStatus, pairing?.status]) {
+    switch (status) {
+      case 'PMS_VALID_STAYED_ORDER_COUNT_UNAVAILABLE':
+      case 'ORDER_SOURCE_MISSING':
+      case 'ORDER_DATA_INCOMPLETE':
+      case 'ORDER_DEFINITION_UNVERIFIED':
+      case 'REVIEW_SCORE_METRICS_UNAVAILABLE':
+      case 'PERIOD_MISMATCH': return { goodRatePercent: null, negativeRatePermille: null, status }
+    }
+  }
+  // The current pairing certifies non-cancelled orders, not ordinary stayed
+  // orders excluding refunds/terminations. Cached AVAILABLE/ZERO rates or a bare
+  // validStayed count cannot prove that definition, even with a known score basis.
+  return { goodRatePercent: null, negativeRatePermille: null,
+    status: metrics ? 'ORDER_DEFINITION_UNVERIFIED' : 'PMS_VALID_STAYED_ORDER_COUNT_UNAVAILABLE' }
+}
 
 export const isOtaDashboardSource = (source: OtaSourceView): boolean =>
   Boolean(
@@ -52,10 +77,17 @@ export const buildOtaHotelReviewDashboard = (
   for (const source of sources) {
     const metrics = source.lastSummary?.reviewMetrics
     if (!metrics) continue
+    const rates = projectOtaReviewRates(source)
+    const projectedMetrics = { ...metrics, goodRatePercent: rates.goodRatePercent,
+      negativeRatePermille: rates.negativeRatePermille, denominatorStatus: rates.status }
+    const pairing = source.lastSummary?.reviewOrderPairing ?? null
+    const projectedPairing = pairing && (pairing.status === 'AVAILABLE' || pairing.status === 'ZERO_DENOMINATOR')
+      ? { ...pairing, status: 'ORDER_DEFINITION_UNVERIFIED' as const } : pairing
     const candidate = {
-      source,
-      metrics,
-      pairing: source.lastSummary?.reviewOrderPairing ?? null,
+      source: { ...source, lastSummary: { ...source.lastSummary!, reviewMetrics: projectedMetrics,
+        ...(projectedPairing ? { reviewOrderPairing: projectedPairing } : {}) } },
+      metrics: projectedMetrics,
+      pairing: projectedPairing,
     }
     const current = latestByProvider.get(metrics.provider)
     if (!current || observedAtTime(source) > observedAtTime(current.source)) {
@@ -112,47 +144,11 @@ export const buildOtaHotelReviewDashboard = (
       rateStatus: 'PERIOD_MISMATCH',
     }
   }
-  const ready = channels.every((channel) =>
-    channel.pairing?.status === 'AVAILABLE'
-    && channel.metrics.denominatorStatus === 'AVAILABLE'
-    && Number.isSafeInteger(channel.pairing.denominatorCount)
-    && (channel.pairing.denominatorCount ?? -1) >= 0
-    && channel.pairing.periodStart === channel.metrics.monthStart
-    && channel.pairing.periodEnd === channel.metrics.previousBusinessDate)
-  if (!ready) {
-    return {
-      ...base,
-      goodRatePercent: null,
-      negativeRatePermille: null,
-      rateStatus: 'DENOMINATOR_UNAVAILABLE',
-    }
-  }
-  const denominator = channels.reduce(
-    (sum, channel) => sum + (channel.pairing?.denominatorCount ?? 0),
-    0,
-  )
-  if (denominator === 0) {
-    return {
-      ...base,
-      goodRatePercent: null,
-      negativeRatePermille: null,
-      rateStatus: 'ZERO_DENOMINATOR',
-    }
-  }
-  const goodCount = channels.reduce(
-    (sum, channel) =>
-      sum + channel.metrics.goodCountThroughPreviousBusinessDate,
-    0,
-  )
-  const negativeCount = channels.reduce(
-    (sum, channel) =>
-      sum + channel.metrics.negativeCountThroughPreviousBusinessDate,
-    0,
-  )
   return {
     ...base,
-    goodRatePercent: rounded(goodCount / denominator * 100),
-    negativeRatePermille: rounded(negativeCount / denominator * 1_000),
-    rateStatus: 'AVAILABLE',
+    goodRatePercent: null,
+    negativeRatePermille: null,
+    rateStatus: channels.some(channel => channel.metrics.denominatorStatus === 'ORDER_DEFINITION_UNVERIFIED')
+      ? 'ORDER_DEFINITION_UNVERIFIED' : 'DENOMINATOR_UNAVAILABLE',
   }
 }

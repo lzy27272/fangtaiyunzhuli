@@ -3442,7 +3442,9 @@ if (otaSourceConfigPath && existsSync(otaSourceConfigPath)) {
         if (!registeredHotelFor(hotelId)) continue
         otaSourcesByHotel.set(
           hotelId,
-          normalizeOtaSources(sources, [], { persisted: true }),
+          pairOtaReviewAndOrderSources(
+            normalizeOtaSources(sources, [], { persisted: true }),
+          ),
         )
       }
     }
@@ -16141,7 +16143,7 @@ const server = createServer(async (request, response) => {
       if (request.method === 'GET' && suffix === '/ota-sources') {
         const decorated = decorateOtaSources(
           hotelId,
-          otaSourcesByHotel.get(hotelId) ?? [],
+          pairOtaReviewAndOrderSources(otaSourcesByHotel.get(hotelId) ?? []),
         )
         json(response, 200, {
           data: canConfigureHotels(requestPrincipal)

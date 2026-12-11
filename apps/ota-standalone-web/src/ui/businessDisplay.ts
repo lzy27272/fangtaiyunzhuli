@@ -4,6 +4,7 @@ const BUSINESS_CODE_LABELS: Record<string, string> = {
   HOTEL_DELETE_CONFIRMATION_INVALID: '删除确认信息不符，请核对门店编号并重新确认。',
   ACTIVE: '正常使用',
   AVAILABLE: '数据可用',
+  ORDER_DEFINITION_UNVERIFIED: '入住订单口径待核验',
   UNAVAILABLE: '数据不可用',
   COMPLETE: '数据完整',
   PARTIAL: '数据不完整',

@@ -11,6 +11,7 @@ import {
 import { otaSourceGuidance } from './otaSourceGuidance'
 import {
   buildOtaHotelReviewDashboard,
+  projectOtaReviewRates,
   type OtaHotelReviewRateStatus,
 } from './otaReviewDashboard'
 import {
@@ -111,6 +112,7 @@ const observedAtLabel = (value?: string | null): string => {
 }
 
 const otaPairingStatusLabel = (status?: string): string => {
+  if (status === 'ORDER_DEFINITION_UNVERIFIED') return '入住订单口径待核验'
   if (status === 'AVAILABLE') return '订单与评价已配对'
   if (status === 'ZERO_DENOMINATOR') return '截止昨日有效订单为0'
   if (status === 'ORDER_SOURCE_MISSING') return '待配置同平台订单接口'
@@ -123,6 +125,7 @@ const otaPairingStatusLabel = (status?: string): string => {
 const otaHotelReviewRateStatusLabel = (
   status: OtaHotelReviewRateStatus,
 ): string => {
+  if (status === 'ORDER_DEFINITION_UNVERIFIED') return '入住订单口径待核验'
   if (status === 'AVAILABLE') return '已按全渠道汇总口径计算'
   if (status === 'NO_REVIEW_DATA') return '等待渠道评价数据'
   if (status === 'PERIOD_MISMATCH') return '各渠道统计期不一致'
@@ -170,7 +173,8 @@ function HotelReviewSummary({ sources }: { sources: OtaSourceView[] }) {
         </div>
       </div>
       <small>
-        评价率仅使用同门店、同渠道、同统计期的未取消订单作为分母；
+        评价按发布日归属；分母须核验为同门店、同渠道、同统计期的普通已入住订单，并排除退款和终止订单。
+        口径未核验时不计算评价率；
         不展示订单明细、评价正文、用户名或订单号。
       </small>
     </section>
@@ -206,6 +210,7 @@ function ReviewMetricsBoard({ source }: { source: OtaSourceView }) {
   const summary = source.lastSummary
   const metrics = summary?.reviewMetrics
   if (!summary || !metrics) return null
+  const rates = projectOtaReviewRates(source)
   const goodLabel = metrics.provider === 'DOUYIN'
     ? '本月新增平台好评'
     : '本月新增 ≥4.8分'
@@ -226,9 +231,9 @@ function ReviewMetricsBoard({ source }: { source: OtaSourceView }) {
         <div>
           <span>本月截止昨日好评率</span>
           <strong>
-            {metrics.goodRatePercent === null
-              ? otaPairingStatusLabel(summary.reviewOrderPairing?.status)
-              : `${metrics.goodRatePercent}%`}
+            {rates.goodRatePercent === null
+              ? otaPairingStatusLabel(rates.status)
+              : `${rates.goodRatePercent}%`}
           </strong>
         </div>
         <div><span>{negativeLabel}</span><strong>{metrics.monthlyNegativeCount} 条</strong></div>
@@ -236,9 +241,9 @@ function ReviewMetricsBoard({ source }: { source: OtaSourceView }) {
         <div>
           <span>本月截止昨日差评率</span>
           <strong>
-            {metrics.negativeRatePermille === null
-              ? otaPairingStatusLabel(summary.reviewOrderPairing?.status)
-              : `${metrics.negativeRatePermille}‰`}
+            {rates.negativeRatePermille === null
+              ? otaPairingStatusLabel(rates.status)
+              : `${rates.negativeRatePermille}‰`}
           </strong>
         </div>
       </div>

@@ -96,9 +96,14 @@ test('official reload response and exact visible name produce a bindable candida
   })
   assert.equal(page.listenerCount('request'), 0)
   assert.equal(page.listenerCount('response'), 0)
-  page.evaluate = async () => false
+  let renderChecks = 0
+  page.evaluate = async (_fn, expected) => ++renderChecks >= 10 && expected === name
+  assert.deepEqual(await inspectDouyinBinding(page), {
+    state: 'READY', poiId: selected.PoiId, propertyName: name,
+  })
+  assert.equal(renderChecks, 10)
+  page.evaluate = async () => { page.url = () => 'https://life.douyin.com/p/login'; return false }
   assert.deepEqual(await inspectDouyinBinding(page), { state: 'STORE_UNVERIFIED' })
-  page.evaluate = async (_fn, expected) => expected === name
   page.url = () => 'https://life.douyin.com/p/home?unexpected=private'
   page.reload = () => { throw Error('unverified page must not reload') }
   assert.deepEqual(await inspectDouyinBinding(page), { state: 'STORE_UNVERIFIED' })

@@ -119,3 +119,14 @@ test('automatic attempt describes all five Ctrip sources and partial order cover
   assert.match(html, /入住日期订单未更新：携程返回的数据日期/u)
   assert.doesNotMatch(html, /曝光|支付|试点数据/u)
 })
+
+test('Meituan automatic reviews distinguish an updated daily snapshot from a reused current one', () => {
+  const view = { platformCode: 'MEITUAN', automationEnabled: true, lastAutomaticAttempt: {
+    attemptedAt: '2026-12-11T04:25:00Z', status: 'PARTIAL', sources: { REVIEWS: { status: 'SUCCESS' } },
+  } }
+  assert.match(renderAttempt(view), /评价日快照已更新/u)
+  view.lastAutomaticAttempt.sources.REVIEWS.status = 'SKIPPED_CURRENT'
+  const reused = renderAttempt(view)
+  assert.match(reused, /评价日快照今日已核验，沿用已采结果/u)
+  assert.doesNotMatch(reused, /评价日快照已更新|评价日快照未更新/u)
+})

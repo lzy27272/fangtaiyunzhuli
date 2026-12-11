@@ -60,12 +60,12 @@ const rolling = new Set(['TODAY', 'YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS', 'B
 export const currentCloudDataView = (view: OtaCloudBrowserView, now = Date.now()): OtaCloudBrowserView => {
   if (view.platformCode !== 'MEITUAN' || !view.latest) return view
   const datasets = Object.fromEntries(Object.entries(view.latest.datasets).filter(([key, raw]) => {
-    const dataset = raw as { provider?: string; period?: string; publicationStatus?: string;
+    const dataset = raw as { provider?: string; period?: string; publicationStatus?: string; businessDate?: string;
       observedAt?: string; status?: string; cards?: unknown[];
-      reviewMetrics?: { monthStart?: string; paginationComplete?: boolean } } | undefined
+      reviewMetrics?: { businessDate?: string; previousBusinessDate?: string; monthStart?: string; paginationComplete?: boolean } } | undefined
     if (key === 'TODAY') return verifiedMeituanToday(view, now)
     const observed = time(dataset?.observedAt)
-    if (!Number.isFinite(observed) || day(observed) !== day(now)) return false
+    if (!Number.isFinite(observed) || observed > now || day(observed) !== day(now)) return false
     if (key === 'YESTERDAY' || key === 'LAST_7_DAYS' || key === 'LAST_30_DAYS')
       return dataset?.provider === 'MEITUAN' && dataset.period === key
         && dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED'
@@ -74,7 +74,10 @@ export const currentCloudDataView = (view: OtaCloudBrowserView, now = Date.now()
       return dataset?.status === 'COMPLETE'
     }
     if (key === 'reviews' && dataset?.reviewMetrics) {
-      return dataset.reviewMetrics.monthStart === `${day(now).slice(0, 7)}-01`
+      return dataset.provider === 'MEITUAN' && dataset.businessDate === day(now)
+        && dataset.reviewMetrics.businessDate === day(now)
+        && dataset.reviewMetrics.previousBusinessDate === day(now - 86400_000)
+        && dataset.reviewMetrics.monthStart === `${day(now).slice(0, 7)}-01`
         && dataset.status === 'COMPLETE' && dataset.reviewMetrics.paginationComplete === true
     }
     return true

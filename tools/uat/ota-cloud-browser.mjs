@@ -102,11 +102,24 @@ const HISTORICAL_PERIODS = ['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']
 const AUTOMATIC_PERIODS = new Set([...HISTORICAL_PERIODS, 'TODAY', 'BOOKING_HOURS'])
 const bookingDataset = booking => ({ provider: 'MEITUAN', period: 'LAST_7_DAYS',
   observedAt: booking.observedAt, status: 'COMPLETE', data: { hours: booking.hours }, readyForAlerts: false })
-const pilotResult = (datasets, completedAt, sourceIssues = {}) => {
-  const observed = Date.parse(datasets.reviews?.observedAt), completed = Date.parse(completedAt)
-  const reviewsComplete = datasets.reviews?.reviewMetrics?.paginationComplete === true
-    && Number.isFinite(observed) && Number.isFinite(completed)
-    && shanghaiDay(observed) === shanghaiDay(completed)
+const completeMeituanReviewsForDay = (dataset, binding, day, ms) => {
+  const observed = Date.parse(dataset?.observedAt)
+  if (!validMeituanIdentity(binding) || dataset?.provider !== 'MEITUAN' || dataset.status !== 'COMPLETE' || dataset.businessDate !== day
+    || !Number.isFinite(observed) || observed > ms || shanghaiDay(observed) !== day
+    || (Object.hasOwn(dataset, 'scope') && (dataset.scope?.poiId !== binding.poiId || dataset.scope?.partnerId !== binding.partnerId))) return false
+  try {
+    // Earlier private review reads are already bound to this immutable profile identity,
+    // but do not carry dataset.scope. Validate their complete aggregate contract as well.
+    projectMeituanLoginReviewSummary({ httpStatus: 200, rootType: 'OBJECT', recordPath: '$.data.commentList',
+      observedAt: dataset.observedAt, recordCount: dataset.reviewMetrics?.fetchedRowCount,
+      reviewMetrics: dataset.reviewMetrics }, day)
+    return true
+  } catch { return false }
+}
+const pilotResult = (datasets, completedAt, sourceIssues = {}, { binding, businessDate } = {}) => {
+  const completed = Date.parse(completedAt)
+  const reviewsComplete = Number.isFinite(completed)
+    && completeMeituanReviewsForDay(datasets.reviews, binding, businessDate, completed)
   const missing = ['STAYED_ORDERS', 'COMPARABLE_COMPETITOR_PRICES']
   if (!reviewsComplete) missing.splice(1, 0, 'COMPLETE_PERIOD_REVIEWS')
   return { status: 'PARTIAL', completedAt, datasets, sourceIssues, missing, readyForAlerts: false }
@@ -215,7 +228,7 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
     datasets[period] = await collectMeituanBusiness({ frame, scope: binding, period })
   }
   await assertScope()
-  return pilotResult(datasets, new Date().toISOString())
+  return pilotResult(datasets, new Date().toISOString(), {}, { binding, businessDate: shanghaiDay(Date.now()) })
 }
 
 const collectForecastSource = async ({ page, includeBooking, includeRoomNights, includeComparisons = false,
@@ -424,7 +437,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             const datasets = { ...automaticDatasetsForDay(current?.latest, shanghaiDay(now())),
               reviews: { provider: 'MEITUAN', businessDate: body.businessDate, observedAt: result.observedAt,
                 status: 'COMPLETE', reviewMetrics: result.reviewMetrics, readyForAlerts: false } }
-            const latest = pilotResult(datasets, result.observedAt, { ...current?.latest?.sourceIssues })
+            const latest = pilotResult(datasets, result.observedAt, { ...current?.latest?.sourceIssues },
+              { binding, businessDate: shanghaiDay(now()) })
             delete latest.sourceIssues.REVIEWS
             save(key, { ...current, binding, latest })
             return result
@@ -582,7 +596,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           const current = snapshots.get(key)?.latest
           const updated = Object.keys(datasets).length > 0
           const latest = pilotResult({ ...automaticDatasetsForDay(current, shanghaiDay(now())), ...datasets },
-            updated ? new Date(now()).toISOString() : current?.completedAt ?? null, sourceIssues)
+            updated ? new Date(now()).toISOString() : current?.completedAt ?? null, sourceIssues,
+            { binding: identity, businessDate: shanghaiDay(now()) })
           return updated ? latest : { ...latest, status: 'COLLECTION_FAILED' }
         }
         session.task = Promise.resolve().then(read)
@@ -613,10 +628,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     locks.add(key)
     const attemptedAt = new Date(now()).toISOString()
     const sources = ctrip ? Object.fromEntries(CTRIP_DATASETS.map(name => [name, { status: 'NOT_RUN' }]))
-      : { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' } }
+      : { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' }, REVIEWS: { status: 'NOT_RUN' } }
     const sourceIssues = {}
     const day = shanghaiDay(now())
-    let temporary, timeout, expired = false, activeSource = null
+    let temporary, timeout, reviewTimeout, expired = false, activeSource = null
     const assertActive = async () => { await assertHotelActive(pilot, key); if (closing || expired) throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
     const saveLatest = async updates => {
       await assertActive()
@@ -624,7 +639,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       const datasets = { ...automaticDatasetsForDay(current?.latest, day), ...updates }
       save(key, { ...current, binding: saved.binding,
         latest: pilotResult(datasets, Object.keys(updates).length
-          ? new Date(now()).toISOString() : current?.latest?.completedAt ?? null, sourceIssues),
+          ? new Date(now()).toISOString() : current?.latest?.completedAt ?? null, sourceIssues,
+        { binding: saved.binding, businessDate: day }),
         lastAutomaticAttempt: { slotKey, attemptedAt, status: 'RUNNING', sources } })
     }
     const closeTemporary = async () => {
@@ -741,6 +757,57 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           sources.HISTORICAL = { status: 'FAILED', errorCode: cloudError(error) }
           sourceIssues.HISTORICAL = cloudError(error)
         }
+        await assertActive()
+        activeSource = 'REVIEWS'
+        let reviewExpired = false
+        const assertReviewScope = async () => {
+          if (reviewExpired) throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT')
+          await assertScope()
+          if (reviewExpired) throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT')
+          if (shanghaiDay(now()) !== day) throw new Error('MEITUAN_DATA_REVIEW_DATE_MISMATCH')
+        }
+        try {
+          const previous = snapshots.get(key)?.latest?.datasets.reviews
+          // This daily snapshot guarantees the requested through-yesterday totals,
+          // not continuously updated reviews published during the current day.
+          if (completeMeituanReviewsForDay(previous, saved.binding, day, now())) {
+            await assertReviewScope()
+            sources.REVIEWS = { status: 'SKIPPED_CURRENT', updatedAt: previous.observedAt }
+          } else {
+            const reviewWork = async () => {
+              await assertReviewScope()
+              const rawResult = await readReviews({ page: temporary.page, scope: saved.binding,
+                businessDate: day, assertScope: assertReviewScope, now: () => new Date(now()) })
+              await assertReviewScope()
+              if (Object.hasOwn(rawResult ?? {}, 'scope') && (rawResult.scope?.poiId !== expected.poiId
+                || rawResult.scope?.partnerId !== expected.partnerId)) throw new Error('MEITUAN_DATA_REVIEW_SCOPE_UNVERIFIED')
+              const result = projectMeituanLoginReviewSummary(rawResult, day)
+              const observed = Date.parse(result.observedAt)
+              if (shanghaiDay(observed) !== day || observed > now() + 60_000 || now() - observed > 3 * 60_000) {
+                throw new Error('MEITUAN_DATA_REVIEW_RESPONSE_UNVERIFIED')
+              }
+              return { provider: 'MEITUAN', businessDate: day, observedAt: result.observedAt,
+                scope: { poiId: saved.binding.poiId, partnerId: saved.binding.partnerId },
+                status: 'COMPLETE', reviewMetrics: result.reviewMetrics, readyForAlerts: false }
+            }
+            const reviewDeadline = new Promise((_, reject) => {
+              reviewTimeout = setTimeout(() => {
+                reviewExpired = true
+                void temporary.context.close().catch(() => {})
+                reject(new Error('MEITUAN_DATA_REVIEW_RESPONSE_TIMEOUT'))
+              }, Math.min(120_000, collectionTimeoutMs, automaticTimeoutMs))
+            })
+            const dataset = await Promise.race([reviewWork(), reviewDeadline])
+            clearTimeout(reviewTimeout)
+            await assertActive()
+            sources.REVIEWS = { status: 'SUCCESS', updatedAt: dataset.observedAt }
+            await saveLatest({ reviews: dataset })
+          }
+        } catch (error) {
+          if (expired || error?.message === 'OTA_CLOUD_HOTEL_INACTIVE') throw error
+          sources.REVIEWS = { status: 'FAILED', errorCode: cloudError(error) }
+          sourceIssues.REVIEWS = cloudError(error)
+        } finally { clearTimeout(reviewTimeout) }
         activeSource = null
       }
       const deadline = new Promise((_, reject) => {
@@ -755,7 +822,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       const updates = Object.values(sources).filter(source =>
         source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED' || source.status === 'PARTIAL').length
       const status = ctrip && Object.values(sources).every(source => source.status === 'SUCCESS')
-        ? 'SUCCESS' : updates ? 'PARTIAL' : 'FAILED'
+        ? 'SUCCESS' : updates || sources.REVIEWS?.status === 'SKIPPED_CURRENT' ? 'PARTIAL' : 'FAILED'
       const errorCode = Object.values(sources).find(source => source.errorCode)?.errorCode
       const current = snapshots.get(key)
       save(key, { ...current, latest: { ...current.latest, sourceIssues }, lastAutomaticAttempt: { slotKey, attemptedAt,
@@ -781,6 +848,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       return active === true && updates > 0
     } finally {
       clearTimeout(timeout)
+      clearTimeout(reviewTimeout)
       await closeTemporary()
       locks.delete(key)
     }
