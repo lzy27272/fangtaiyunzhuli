@@ -1216,3 +1216,213 @@ test('Ctrip cloud scope comes from a unique visible official hotel link, not log
   const result = await inspectCloudHotel(page([{ href: 'https://hotels.ctrip.com/hotels/12345.html', name: pilot.propertyName }]), pilot)
   assert.equal(result.state, 'READY'); assert.equal(result.hotelId, '12345')
 })
+
+const forecastRecoveryClock = Date.parse('2026-12-09T02:26:00Z')
+const forecastRecoveryResult = () => ({ live: { period: 'LIVE', businessDate: '2026-12-09',
+  observedAt: new Date(forecastRecoveryClock).toISOString(), sourceUpdatedAt: new Date(forecastRecoveryClock).toISOString(),
+  exposure: 0, browse: 0, paid: 0 },
+booking: { observedAt: new Date(forecastRecoveryClock).toISOString(), hours: Array.from({ length: 24 }, (_, hour) => ({ hour })) } })
+const forecastRecoveryIdentity = pilot => ({ state: 'READY', poiId: '777033', partnerId: '5555', propertyName: pilot.store.name })
+const forecastRecoveryFixture = async (options = {}) => {
+  const scope = testStore(33)
+  const f = await fixture({ now: () => forecastRecoveryClock, inspect: async (_page, pilot) => forecastRecoveryIdentity(pilot),
+    collect: async () => { throw new Error('MEITUAN_DATA_HTTP_403') },
+    readReviews: async () => { throw new Error('MEITUAN_DATA_REVIEW_PAGE_REQUIRED') }, ...options })
+  const call = extras => ({ ...scope, actorId, action: 'status', ...extras })
+  const open = await f.manager.execute(call({ action: 'open' }))
+  await f.manager.execute(call({ action: 'inspect', sessionId: open.sessionId }))
+  await f.manager.execute(call({ action: 'bind', sessionId: open.sessionId }))
+  return { ...f, call, sessionId: open.sessionId, async collect() {
+    await f.manager.execute(call({ action: 'collect', sessionId: open.sessionId }))
+    for (let count = 0; count < 100; count++) {
+      const state = await f.manager.execute(call())
+      if (!state.busy) return state
+      await delay(5)
+    }
+    assert.fail('Synthetic forecast collection did not finish')
+  } }
+}
+
+test('forecast recovery reloads once after an initial timeout and records recovery separately', async () => {
+  let reads = 0, reloads = 0, recovered = false
+  const f = await forecastRecoveryFixture({ readForecast: async ({ scope, includeBooking, includeComparisons, assertScope }) => {
+    reads++
+    assert.equal(scope.poiId, '777033')
+    assert.equal(includeBooking, true)
+    assert.equal(includeComparisons, true)
+    await assertScope()
+    if (reads === 1) throw new Error('OTA_CLOUD_TIMEOUT')
+    assert.equal(recovered, true)
+    return forecastRecoveryResult()
+  } })
+  f.opened[0].page.reload = async options => {
+    reloads++
+    assert.deepEqual(options, { waitUntil: 'domcontentloaded', timeout: 30_000 })
+    recovered = true
+  }
+  try {
+    const state = await f.collect()
+    assert.equal(reads, 2)
+    assert.equal(reloads, 1)
+    assert.deepEqual(state.latest.datasets.TODAY.cards.map(card => card.value), [0, 0, 0])
+    assert.equal(state.latest.datasets.BOOKING_HOURS.data.hours.length, 24)
+    assert.deepEqual(state.latest.sourceRecovery.FORECAST, { retryCount: 1, firstErrorCode: 'OTA_CLOUD_TIMEOUT',
+      attemptedAt: new Date(forecastRecoveryClock).toISOString() })
+    assert.equal(state.latest.sourceIssues.TODAY, undefined)
+    assert.equal(state.latest.sourceIssues.BOOKING_HOURS, undefined)
+  } finally { await f.cleanup() }
+})
+
+test('forecast recovery never retries successful zero values, partial success or typed source failures', async () => {
+  const zero = forecastRecoveryResult()
+  for (const result of [zero, { live: zero.live, bookingIssue: 'OTA_CLOUD_TIMEOUT' },
+    { booking: zero.booking, issue: 'OTA_CLOUD_OPERATION_FAILED' },
+    ...['OTA_CLOUD_STORE_CHANGED', 'OTA_CLOUD_LOGIN_OR_STORE_REQUIRED', 'MEITUAN_DATA_FORECAST_DATE_MISMATCH',
+      'MEITUAN_DATA_FORECAST_RESPONSE_UNVERIFIED'].map(issue => ({ issue, bookingIssue: 'OTA_CLOUD_TIMEOUT' })),
+    new Error('OTA_CLOUD_STORE_CHANGED'), new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH'),
+    { issue: 'OTA_CLOUD_OPERATION_FAILED', bookingIssue: 'MEITUAN_DATA_BOOKING_DISTRIBUTION_UNVERIFIED' }]) {
+    let reads = 0, reloads = 0
+    const f = await forecastRecoveryFixture({ readForecast: async () => {
+      reads++
+      if (result instanceof Error) throw result
+      return result
+    } })
+    f.opened[0].page.reload = async () => { reloads++ }
+    try {
+      const state = await f.collect()
+      assert.equal(reads, 1)
+      assert.equal(reloads, 0)
+      assert.equal(state.latest.sourceRecovery?.FORECAST, undefined)
+    } finally { await f.cleanup() }
+  }
+})
+
+test('forecast recovery rechecks scope after reload before a second provider read', async () => {
+  let reads = 0, reloads = 0, changed = false
+  const f = await forecastRecoveryFixture({
+    inspect: async (_page, pilot) => changed ? { state: 'STORE_MISMATCH' } : forecastRecoveryIdentity(pilot),
+    readForecast: async () => { reads++; throw new Error('OTA_CLOUD_OPERATION_FAILED') },
+  })
+  f.opened[0].page.reload = async () => { reloads++; changed = true }
+  try {
+    const state = await f.collect()
+    assert.equal(reads, 1)
+    assert.equal(reloads, 1)
+    assert.equal(state.lastErrorCode, 'OTA_CLOUD_STORE_CHANGED')
+    assert.equal(state.latest, null)
+  } finally { await f.cleanup() }
+})
+
+test('forecast recovery stops after two failed reads and preserves the second source error', async () => {
+  let reads = 0, reloads = 0
+  const f = await forecastRecoveryFixture({ readForecast: async () => {
+    reads++
+    throw new Error(reads === 1 ? 'OTA_CLOUD_TIMEOUT' : 'MEITUAN_DATA_HTTP_403')
+  } })
+  f.opened[0].page.reload = async () => { reloads++ }
+  try {
+    const state = await f.collect()
+    assert.equal(reads, 2)
+    assert.equal(reloads, 1)
+    assert.equal(state.status, 'COLLECTION_FAILED')
+    assert.equal(state.latest.status, 'COLLECTION_FAILED')
+    assert.equal(state.latest.sourceIssues.TODAY, 'MEITUAN_DATA_HTTP_403')
+    assert.equal(state.latest.sourceIssues.BOOKING_HOURS, 'MEITUAN_DATA_HTTP_403')
+    assert.deepEqual(state.latest.sourceRecovery.FORECAST, { retryCount: 1, firstErrorCode: 'OTA_CLOUD_TIMEOUT',
+      attemptedAt: new Date(forecastRecoveryClock).toISOString() })
+  } finally { await f.cleanup() }
+})
+
+test('forecast recovery preserves the actual reload error without reading again', async () => {
+  let reads = 0
+  const f = await forecastRecoveryFixture({ readForecast: async () => { reads++; throw new Error('OTA_CLOUD_TIMEOUT') } })
+  f.opened[0].page.reload = async () => { throw new Error('OTA_CLOUD_UNAVAILABLE') }
+  try {
+    const state = await f.collect()
+    assert.equal(reads, 1)
+    assert.equal(state.latest.sourceIssues.TODAY, 'OTA_CLOUD_UNAVAILABLE')
+    assert.equal(state.latest.sourceIssues.BOOKING_HOURS, 'OTA_CLOUD_UNAVAILABLE')
+    assert.deepEqual(state.latest.sourceRecovery.FORECAST, { retryCount: 1, firstErrorCode: 'OTA_CLOUD_TIMEOUT',
+      attemptedAt: new Date(forecastRecoveryClock).toISOString(), reloadErrorCode: 'OTA_CLOUD_UNAVAILABLE' })
+  } finally { await f.cleanup() }
+})
+
+test('automatic forecast recovery stays inside one scheduled attempt and one browser context', async () => {
+  let reads = 0, reloads = 0
+  const f = await forecastRecoveryFixture({ automaticCollection: true, readForecast: async ({ page }) => {
+    reads++
+    if (reads === 1) {
+      page.reload = async () => { reloads++ }
+      return { issue: 'OTA_CLOUD_OPERATION_FAILED', bookingIssue: 'OTA_CLOUD_TIMEOUT' }
+    }
+    return forecastRecoveryResult()
+  } })
+  try {
+    await f.manager.execute(f.call({ action: 'close', sessionId: f.sessionId }))
+    assert.equal(await f.manager.autoTick(), true)
+    const state = await f.manager.execute(f.call())
+    assert.equal(reads, 2)
+    assert.equal(reloads, 1)
+    assert.equal(f.opened.length, 2)
+    assert.equal(f.opened[1].context.closed, true)
+    assert.equal(state.lastAutomaticAttempt.slotKey, '2026-12-09T10')
+    assert.equal(state.lastAutomaticAttempt.sources.TODAY.status, 'SUCCESS')
+    assert.equal(state.lastAutomaticAttempt.sources.BOOKING_HOURS.status, 'SUCCESS')
+    assert.deepEqual(state.latest.sourceRecovery.FORECAST, { retryCount: 1, firstErrorCode: 'OTA_CLOUD_OPERATION_FAILED',
+      attemptedAt: new Date(forecastRecoveryClock).toISOString() })
+    assert.equal(await f.manager.autoTick(), false)
+    assert.equal(reads, 2)
+    assert.equal(f.opened.length, 2)
+  } finally { await f.cleanup() }
+})
+
+test('forecast recovery cannot extend the original collection deadline', async () => {
+  let reads = 0, reloads = 0
+  const f = await forecastRecoveryFixture({ collectionTimeoutMs: 30,
+    readForecast: async () => { reads++; throw new Error('OTA_CLOUD_TIMEOUT') } })
+  f.opened[0].page.reload = async () => { reloads++; await delay(70) }
+  try {
+    const state = await f.collect()
+    assert.equal(reads, 1)
+    assert.equal(reloads, 1)
+    assert.equal(f.opened[0].context.closed, true)
+    assert.equal(state.latest, null)
+  } finally { await f.cleanup() }
+})
+
+test('review-summary preserves same-day forecast recovery and drops it on the next Shanghai day', async () => {
+  let clock = forecastRecoveryClock, reads = 0, reviews = 0
+  const f = await forecastRecoveryFixture({ now: () => clock,
+    readForecast: async () => {
+      if (++reads === 1) throw new Error('OTA_CLOUD_TIMEOUT')
+      return forecastRecoveryResult()
+    },
+    readReviews: async ({ businessDate, assertScope }) => {
+      await assertScope()
+      reviews++
+      const reviewMetrics = summarizeMeituanCommentPages({ businessDate, businessDateBasis: 'CLOUD_REQUESTED_DATE',
+        pages: [{ total: 0, rows: [] }] })
+      return { observedAt: new Date(clock).toISOString(), httpStatus: 200, rootType: 'OBJECT',
+        recordPath: '$.data.commentList', recordCount: 0, reviewMetrics }
+    },
+  })
+  f.opened[0].page.reload = async () => {}
+  try {
+    const collected = await f.collect()
+    const recovery = collected.latest.sourceRecovery
+    assert.equal(recovery.FORECAST.attemptedAt, new Date(forecastRecoveryClock).toISOString())
+    await f.manager.execute(f.call({ action: 'close', sessionId: f.sessionId }))
+    await f.manager.execute(f.call({ action: 'review-summary', actorId: CLOUD_SOURCE_ACTOR_ID, businessDate: '2026-12-09' }))
+    const sameDay = await f.manager.execute(f.call())
+    assert.deepEqual(sameDay.latest.sourceRecovery, recovery)
+    assert.equal(sameDay.latest.datasets.reviews.businessDate, '2026-12-09')
+
+    clock = Date.parse('2026-12-09T16:01:00Z')
+    await f.manager.execute(f.call({ action: 'review-summary', actorId: CLOUD_SOURCE_ACTOR_ID, businessDate: '2026-12-10' }))
+    const nextDay = await f.manager.execute(f.call())
+    assert.equal(nextDay.latest.sourceRecovery, undefined)
+    assert.equal(nextDay.latest.datasets.reviews.businessDate, '2026-12-10')
+    assert.equal(reads, 2)
+    assert.equal(reviews, 2)
+  } finally { await f.cleanup() }
+})

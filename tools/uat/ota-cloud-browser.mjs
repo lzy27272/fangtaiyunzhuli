@@ -327,12 +327,28 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   }
   const readTemplateMetrics = async ({ page, binding, includeBooking, assertScope }) => {
     const datasets = {}, sourceIssues = {}
-    let result
-    try {
-      result = await readForecast({ page, scope: binding, includeBooking, includeComparisons: true, assertScope, now: () => new Date(now()) })
-    } catch (error) {
-      sourceIssues.TODAY = cloudError(error)
-      if (includeBooking) sourceIssues.BOOKING_HOURS = cloudError(error)
+    let result, errorCode = null, recovery
+    const read = async () => {
+      result = undefined; errorCode = null
+      try {
+        result = await readForecast({ page, scope: binding, includeBooking, includeComparisons: true, assertScope, now: () => new Date(now()) })
+      } catch (error) { errorCode = cloudError(error) }
+    }
+    await read()
+    const firstErrors = errorCode ? [errorCode]
+      : [result?.issue, result?.bookingIssue, result?.comparisonsIssue].filter(Boolean).map(code => cloudError(new Error(code)))
+    if (!result?.live && !result?.booking && firstErrors.length
+      && firstErrors.every(code => ['OTA_CLOUD_TIMEOUT', 'OTA_CLOUD_OPERATION_FAILED'].includes(code))) {
+      recovery = { retryCount: 1, firstErrorCode: firstErrors[0], attemptedAt: new Date(now()).toISOString() }
+      await assertScope(true)
+      try { await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }) }
+      catch (error) { errorCode = cloudError(error); recovery.reloadErrorCode = errorCode; result = undefined }
+      await assertScope(true)
+      if (!recovery.reloadErrorCode) await read()
+    }
+    if (errorCode) {
+      sourceIssues.TODAY = errorCode
+      if (includeBooking) sourceIssues.BOOKING_HOURS = errorCode
     }
     await assertScope()
     if (result) {
@@ -346,7 +362,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         else sourceIssues.BOOKING_HOURS = cloudError(new Error(result.bookingIssue ?? 'MEITUAN_DATA_BOOKING_RESPONSE_MISSING'))
       }
     }
-    return { datasets, sourceIssues }
+    return { datasets, sourceIssues, ...(recovery ? { sourceRecovery: { FORECAST: recovery } } : {}) }
   }
   const view = (pilot, actorId) => {
     const key = cloudProfileId(pilot), session = sessions.get(key), saved = snapshots.get(key)
@@ -439,6 +455,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
                 status: 'COMPLETE', reviewMetrics: result.reviewMetrics, readyForAlerts: false } }
             const latest = pilotResult(datasets, result.observedAt, { ...current?.latest?.sourceIssues },
               { binding, businessDate: shanghaiDay(now()) })
+            const recovery = current?.latest?.sourceRecovery?.FORECAST
+            const recoveryAt = Date.parse(recovery?.attemptedAt)
+            if (Number.isFinite(recoveryAt) && shanghaiDay(recoveryAt) === shanghaiDay(now())) {
+              latest.sourceRecovery = { FORECAST: recovery }
+            }
             delete latest.sourceIssues.REVIEWS
             save(key, { ...current, binding, latest })
             return result
@@ -590,14 +611,14 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           await assertHotelActive(pilot, key)
           if (pilot.platformCode !== 'MEITUAN') return collect(options)
           options.progress({ phase: 'TODAY' })
-          const { datasets, sourceIssues } = await readTemplateMetrics({ ...options, includeBooking: Boolean(pilot.store) })
+          const { datasets, sourceIssues, sourceRecovery } = await readTemplateMetrics({ ...options, includeBooking: Boolean(pilot.store) })
           try { await assertHotelActive(pilot, key); Object.assign(datasets, (await collect(options)).datasets) }
           catch (error) { sourceIssues.HISTORICAL = cloudError(error) }
           const current = snapshots.get(key)?.latest
           const updated = Object.keys(datasets).length > 0
-          const latest = pilotResult({ ...automaticDatasetsForDay(current, shanghaiDay(now())), ...datasets },
+          const latest = { ...pilotResult({ ...automaticDatasetsForDay(current, shanghaiDay(now())), ...datasets },
             updated ? new Date(now()).toISOString() : current?.completedAt ?? null, sourceIssues,
-            { binding: identity, businessDate: shanghaiDay(now()) })
+            { binding: identity, businessDate: shanghaiDay(now()) }), ...(sourceRecovery ? { sourceRecovery } : {}) }
           return updated ? latest : { ...latest, status: 'COLLECTION_FAILED' }
         }
         session.task = Promise.resolve().then(read)
@@ -631,16 +652,16 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       : { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' }, REVIEWS: { status: 'NOT_RUN' } }
     const sourceIssues = {}
     const day = shanghaiDay(now())
-    let temporary, timeout, reviewTimeout, expired = false, activeSource = null
+    let temporary, timeout, reviewTimeout, expired = false, activeSource = null, sourceRecovery
     const assertActive = async () => { await assertHotelActive(pilot, key); if (closing || expired) throw new Error('OTA_CLOUD_COLLECTION_TIMEOUT') }
     const saveLatest = async updates => {
       await assertActive()
       const current = snapshots.get(key)
       const datasets = { ...automaticDatasetsForDay(current?.latest, day), ...updates }
       save(key, { ...current, binding: saved.binding,
-        latest: pilotResult(datasets, Object.keys(updates).length
+        latest: { ...pilotResult(datasets, Object.keys(updates).length
           ? new Date(now()).toISOString() : current?.latest?.completedAt ?? null, sourceIssues,
-        { binding: saved.binding, businessDate: day }),
+        { binding: saved.binding, businessDate: day }), ...(sourceRecovery ? { sourceRecovery } : {}) },
         lastAutomaticAttempt: { slotKey, attemptedAt, status: 'RUNNING', sources } })
     }
     const closeTemporary = async () => {
@@ -720,6 +741,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         try {
           const includeBooking = Boolean(pilot.store && !automaticDatasetsForDay(saved.latest, day).BOOKING_HOURS)
           const result = await readTemplateMetrics({ page: temporary.page, binding: saved.binding, includeBooking, assertScope })
+          sourceRecovery = result.sourceRecovery
           Object.assign(sourceIssues, result.sourceIssues)
           sources.TODAY = result.datasets.TODAY ? { status: 'SUCCESS', updatedAt: new Date(now()).toISOString() }
             : { status: 'FAILED', errorCode: result.sourceIssues.TODAY }
