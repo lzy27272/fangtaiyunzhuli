@@ -125,25 +125,74 @@ export const ctripOrderQuery = (basis, window, pageIndex) => {
 // Only the verified semantic status is eligible; new statuses never default to valid.
 const EFFECTIVE = new Set(['Receipt', 'CheckIn'])
 const EXCLUDED = new Set(['Canceled', 'Unprocess', 'Rejected'])
+const orderFailures = new WeakMap()
+export const ctripOrderFailureDiagnostics = error => orderFailures.get(error)
+const diagnosticType = value => value === undefined ? 'missing' : value === null ? 'null'
+  : Array.isArray(value) ? 'array' : ['boolean', 'number', 'string', 'object'].includes(typeof value) ? typeof value : 'other'
+const passes = validate => value => { try { validate(value); return true } catch { return false } }
+const orderFailureStructure = (root, hotelIds, basis, window) => {
+  const field = (parents, key, valid) => {
+    const types = { missing: 0, null: 0, boolean: 0, number: 0, string: 0, array: 0, object: 0, other: 0 }
+    let presentCount = 0, validCount = 0
+    for (const parent of parents) {
+      const present = parent != null && Object.hasOwn(Object(parent), key)
+      const value = present ? parent[key] : undefined
+      if (present) presentCount++
+      types[diagnosticType(value)]++
+      if (present) { try { if (valid(value)) validCount++ } catch { /* malformed values remain invalid */ } }
+    }
+    return { presentCount, types, validCount }
+  }
+  const rows = Array.isArray(root?.orderList) ? root.orderList.slice(0, 20) : []
+  const dateValid = key => passes(value => {
+    const day = isoDay(value)
+    if (basis === 'ArrivalDate' && key === 'arrival') dataAssert(day >= window.startDate && day <= window.endDate)
+  })
+  // Fixed paths and bounded counts only; never enumerate source keys or retain values.
+  return { rootType: diagnosticType(root), fields: {
+    'resStatus.rcode': field([root?.resStatus], 'rcode', value => value === 200),
+    'ResponseStatus.Ack': field([root?.ResponseStatus], 'Ack', value => value === 'Success'),
+    total: field([root], 'total', passes(count)),
+    orderList: field([root], 'orderList', value => Array.isArray(value) && passes(count)(root.total) && value.length <= 20 && value.length <= root.total),
+  }, rowCount: rows.length, rowsTruncated: Array.isArray(root?.orderList) && root.orderList.length > 20,
+  rowFields: {
+    hotel: field(rows, 'hotel', passes(value => dataAssert(hotelIds.includes(dataId(value))))),
+    orderDate: field(rows, 'orderDate', dateValid('orderDate')),
+    arrival: field(rows, 'arrival', dateValid('arrival')),
+    sourceType: field(rows, 'sourceType', value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,32}$/u.test(value)),
+    orderStatusType: field(rows, 'orderStatusType', value => typeof value === 'string' && /^[A-Za-z]{1,32}$/u.test(value)),
+    formDateOriginal: field(rows, 'formDateOriginal', value => typeof value === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/u.test(value)),
+    orderId: field(rows, 'orderId', passes(dataId)), formId: field(rows, 'formId', passes(dataId)),
+    quantity: field(rows, 'quantity', passes(count)),
+    liveDays: field(rows, 'liveDays', passes(value => { dataAssert(/^\d+$/u.test(String(value))); count(Number(value)) })),
+  } }
+}
 export const normalizeCtripOrderPage = (root, hotelIds, basis, window) => {
-  soaSuccess(root)
-  const total = count(root.total)
-  dataAssert(Array.isArray(root.orderList) && root.orderList.length <= 20 && root.orderList.length <= total)
+  const checked = (checkId, operation) => {
+    try { return operation() } catch (error) {
+      orderFailures.set(error, { checkId, ...orderFailureStructure(root, hotelIds, basis, window) })
+      throw error
+    }
+  }
+  checked('SOA_ENVELOPE', () => soaSuccess(root))
+  const total = checked('TOTAL', () => count(root.total))
+  checked('ORDER_LIST', () => dataAssert(Array.isArray(root.orderList) && root.orderList.length <= 20 && root.orderList.length <= total))
   const rows = root.orderList.map(row => {
-    dataAssert(hotelIds.includes(dataId(row.hotel)), 'CTRIP_DATA_SCOPE_MISMATCH')
-    const date = isoDay(basis === 'OrderDate' ? row.orderDate : row.arrival)
-    if (basis === 'ArrivalDate') dataAssert(date >= window.startDate && date <= window.endDate, 'CTRIP_DATA_DATE_MISMATCH')
-    dataAssert(typeof row.sourceType === 'string' && /^[A-Za-z0-9_-]{1,32}$/u.test(row.sourceType))
-    dataAssert(typeof row.orderStatusType === 'string' && /^[A-Za-z]{1,32}$/u.test(row.orderStatusType))
-    dataAssert(typeof row.formDateOriginal === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/u.test(row.formDateOriginal))
+    checked('HOTEL_SCOPE', () => dataAssert(hotelIds.includes(dataId(row.hotel)), 'CTRIP_DATA_SCOPE_MISMATCH'))
+    const date = checked('ORDER_DATE', () => isoDay(basis === 'OrderDate' ? row.orderDate : row.arrival))
+    if (basis === 'ArrivalDate') checked('ARRIVAL_WINDOW', () => dataAssert(date >= window.startDate && date <= window.endDate, 'CTRIP_DATA_DATE_MISMATCH'))
+    checked('SOURCE_TYPE', () => dataAssert(typeof row.sourceType === 'string' && /^[A-Za-z0-9_-]{1,32}$/u.test(row.sourceType)))
+    checked('STATUS_TYPE', () => dataAssert(typeof row.orderStatusType === 'string' && /^[A-Za-z]{1,32}$/u.test(row.orderStatusType)))
+    checked('FORM_DATE', () => dataAssert(typeof row.formDateOriginal === 'string' && /^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d$/u.test(row.formDateOriginal)))
     // The official 002 response identifies this as an unprocessed modification,
     // not a cancellation or a confirmed stay. Unknown Pending variants stay unknown.
     const pendingModification = row.orderStatusType === 'Pending' && row.orderType === 'M'
       && row.orderTypeDesc === '修改' && row.orderStatus === 1 && row.orderStatusDesc === '待处理'
-    return { key: `${row.sourceType}:${dataId(row.orderId)}`, record: `${row.sourceType}:${dataId(row.formId)}`,
+    return { key: `${row.sourceType}:${checked('ORDER_ID', () => dataId(row.orderId))}`, record: `${row.sourceType}:${checked('FORM_ID', () => dataId(row.formId))}`,
       changedAt: row.formDateOriginal, date, status: row.orderStatusType,
       inWindow: date >= window.startDate && date <= window.endDate,
-      quantity: count(row.quantity), nights: /^\d+$/u.test(String(row.liveDays)) ? count(Number(row.liveDays)) : fail(),
+      quantity: checked('QUANTITY', () => count(row.quantity)),
+      nights: checked('LIVE_DAYS', () => /^\d+$/u.test(String(row.liveDays)) ? count(Number(row.liveDays)) : fail()),
       pendingModification,
       effective: EFFECTIVE.has(row.orderStatusType), known: pendingModification || EFFECTIVE.has(row.orderStatusType) || EXCLUDED.has(row.orderStatusType)
         // Observed Changed + orderType S + description 无效 identifies the obsolete

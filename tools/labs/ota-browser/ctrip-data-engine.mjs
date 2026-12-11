@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CTRIP_DATA_RECIPES as RECIPES, dataAssert, ctripDataWindow, shiftDay,
   normalizeCtripCatalog, inventoryQuery, normalizeCtripInventory, normalizeCtripReviews,
-  ctripOrderQuery, normalizeCtripOrderPage, aggregateCtripOrders,
+  ctripOrderQuery, normalizeCtripOrderPage, ctripOrderFailureDiagnostics, aggregateCtripOrders,
   normalizeCtripLiveTraffic, normalizeCtripTraffic } from './ctrip-data-contract.mjs'
 
 const ORIGIN = 'https://ebooking.ctrip.com'
@@ -106,6 +106,9 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
   const result = { version: 1, hotelId, profileId, startedAt: now().toISOString(),
     window, status: 'RUNNING', datasets: {}, verifiedRecipeCount: 0 }
   const verified = new Set(), recovered = new Set()
+  const orderFailures = new WeakMap()
+  const failureDetail = (error, checkId) => ({ errorCode: ctripDataError(error),
+    ...(ctripOrderFailureDiagnostics(error) ?? { checkId }) })
   let requestCount = 0
   let orderPhase = null
   const notify = phase => {
@@ -132,14 +135,28 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
       return commit(await read(page, recipe, body))
     }
     try { return await attempt() } catch (error) {
+      if (id === 'orders') {
+        if (error == null || !['object', 'function'].includes(typeof error)) error = new Error(ctripDataError(error))
+        orderFailures.set(error, { direct: failureDetail(error, 'DIRECT_READ') })
+      }
       if (fatal(error) || recovered.has(id)) throw error
       recovered.add(id); notify('REDISCOVERING')
       // Some eBooking routes require page-managed context beyond plain fetch.
       // Accept a normal page response only when its read-only request parameters
       // exactly cover this query; keep the same parser and before/after scope.
-      const observed = await discover(page, recipe, assertScope, body)
-      if (observed?.root) return commit(observed.root)
-      return attempt()
+      let checkId = 'REDISCOVER'
+      try {
+        const observed = await discover(page, recipe, assertScope, body)
+        if (observed?.root) { checkId = 'REDISCOVERED_RESPONSE'; return await commit(observed.root) }
+        checkId = 'DIRECT_RETRY'
+        return await attempt()
+      } catch (recoveryError) {
+        if (fatal(recoveryError) || id !== 'orders') throw recoveryError
+        orderFailures.set(error, { direct: failureDetail(error, 'DIRECT_READ'),
+          rediscover: { stage: checkId, ...failureDetail(recoveryError, checkId) } })
+        // A failed recovery must not replace the original provider/read/contract error.
+        throw error
+      }
     }
   }
   const dataset = async (key, operation) => {
@@ -148,6 +165,7 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
     catch (error) {
       if (fatal(error)) throw error
       result.datasets[key] = { status: 'FAILED', error: ctripDataError(error) }
+      if (key.startsWith('ordersBy') && orderFailures.has(error)) result.datasets[key].diagnostics = orderFailures.get(error)
     }
   }
   await assertScope()
@@ -195,7 +213,9 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
     await dataset(key, async () => {
       // A missing catalog is unavailable scope evidence, not evidence of another
       // hotel. Fail orders without discarding independently validated reviews.
-      dataAssert(catalog?.hotelIds?.length, 'CTRIP_DATA_SCHEMA_CHANGED')
+      try { dataAssert(catalog?.hotelIds?.length, 'CTRIP_DATA_SCHEMA_CHANGED') } catch (error) {
+        orderFailures.set(error, { direct: failureDetail(error, 'CATALOG_SCOPE') }); throw error
+      }
       const rows = [], records = new Set()
       // OrderDate queries also return modification forms whose original orderDate
       // is older. Include today's modifications, then filter original booking

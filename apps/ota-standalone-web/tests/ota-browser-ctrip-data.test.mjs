@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { runInNewContext } from 'node:vm'
 import { CTRIP_DATA_RECIPES, ctripDataWindow, windowDays, normalizeCtripCatalog, normalizeCtripInventory,
-  normalizeCtripReviews, ctripOrderQuery, normalizeCtripOrderPage, aggregateCtripOrders, normalizeCtripTraffic } from '../../../tools/labs/ota-browser/ctrip-data-contract.mjs'
+  normalizeCtripReviews, ctripOrderQuery, normalizeCtripOrderPage, ctripOrderFailureDiagnostics, aggregateCtripOrders, normalizeCtripTraffic } from '../../../tools/labs/ota-browser/ctrip-data-contract.mjs'
 import { collectCtripData, fetchCtripData, ctripDataQueryMatches } from '../../../tools/labs/ota-browser/ctrip-data-engine.mjs'
 import { createCtripDataStore } from '../../../tools/labs/ota-browser/ctrip-data-store.mjs'
 
@@ -149,6 +149,8 @@ test('full collector produces both bases, complete pagination, only safe summari
   assert.equal(result.status, 'COMPLETE'); assert.equal(result.verifiedRecipeCount, 8)
   assert.equal(result.datasets.ordersByBooking.data.effectiveOrders, 21)
   assert.equal(result.datasets.ordersByArrival.data.roomNights, 42)
+  assert.equal(result.datasets.ordersByBooking.diagnostics, undefined)
+  assert.equal(result.datasets.ordersByArrival.diagnostics, undefined)
   assert.ok(run.scopeChecks() >= run.calls.length * 2)
   const orderCalls = run.calls.filter(c => c.id === 'orders')
   assert.equal(orderCalls[0].body.orderQueryCondition.dateEnd, window.today)
@@ -186,6 +188,7 @@ test('missing catalog blocks orders but preserves independently verified dataset
   const result = await run.run()
   assert.equal(result.status, 'PARTIAL'); assert.equal(result.datasets.inventory.status, 'FAILED')
   assert.equal(result.datasets.ordersByBooking.status, 'FAILED')
+  assert.equal(result.datasets.ordersByBooking.diagnostics.direct.checkId, 'CATALOG_SCOPE')
   assert.equal(result.datasets.reviews.status, 'COMPLETE')
   assert.equal(run.calls.some(c => c.id === 'orders'), false)
 })
@@ -269,6 +272,110 @@ test('empty orders are zero only with a successful envelope and independently ve
   assert.equal(result.datasets.ordersByArrival.data.complete, true)
   assert.equal(result.datasets.ordersByArrival.data.effectiveOrders, 0)
   assert.throws(() => normalizeCtripOrderPage({ total: 0, orderList: [] }, [internalId], 'OrderDate', window), /PROVIDER_REJECTED/)
+})
+
+test('order contract failures identify the exact unchanged gate with bounded, value-free structure', () => {
+  const cases = [
+    [{ total: '1' }, {}, 'TOTAL'], [{ orderList: null }, {}, 'ORDER_LIST'],
+    [{ total: { toString: null, valueOf: null } }, {}, 'TOTAL'],
+    [{}, { hotel: 'bad-hotel' }, 'HOTEL_SCOPE'], [{}, { orderDate: 'bad-date' }, 'ORDER_DATE'],
+    [{}, { sourceType: 'private source' }, 'SOURCE_TYPE'], [{}, { orderStatusType: 'private status' }, 'STATUS_TYPE'],
+    [{}, { formDateOriginal: 'private date' }, 'FORM_DATE'], [{}, { orderId: 'private order' }, 'ORDER_ID'],
+    [{}, { formId: 'private form' }, 'FORM_ID'], [{}, { quantity: 'private quantity' }, 'QUANTITY'],
+    [{}, { liveDays: 'private nights' }, 'LIVE_DAYS'],
+  ]
+  for (const [patch, rowPatch, checkId] of cases) {
+    const root = soa({ total: 1, orderList: [order(0, rowPatch)], PRIVATE_UNKNOWN_KEY: 'PRIVATE_UNKNOWN_VALUE', ...patch })
+    assert.throws(() => normalizeCtripOrderPage(root, [internalId], 'OrderDate', window), error => {
+      assert.equal(error.message, 'CTRIP_DATA_SCHEMA_CHANGED')
+      const detail = ctripOrderFailureDiagnostics(error)
+      assert.equal(detail.checkId, checkId)
+      assert.deepEqual(Object.keys(detail), ['checkId', 'rootType', 'fields', 'rowCount', 'rowsTruncated', 'rowFields'])
+      assert.deepEqual(Object.keys(detail.fields), ['resStatus.rcode', 'ResponseStatus.Ack', 'total', 'orderList'])
+      assert.deepEqual(Object.keys(detail.rowFields), ['hotel', 'orderDate', 'arrival', 'sourceType', 'orderStatusType', 'formDateOriginal', 'orderId', 'formId', 'quantity', 'liveDays'])
+      for (const secret of ['PRIVATE', 'private', internalId, '1000', '2000', 'Ebooking', 'Receipt', '2026-09-17']) {
+        assert.equal(JSON.stringify(detail).includes(secret), false)
+      }
+      return true
+    })
+  }
+  const oversized = soa({ total: 21, orderList: Array.from({ length: 21 }, (_, i) => order(i)) })
+  assert.throws(() => normalizeCtripOrderPage(oversized, [internalId], 'OrderDate', window), error => {
+    const detail = ctripOrderFailureDiagnostics(error)
+    assert.equal(detail.checkId, 'ORDER_LIST'); assert.equal(detail.rowCount, 20); assert.equal(detail.rowsTruncated, true)
+    assert.equal(detail.rowFields.quantity.presentCount, 20); assert.equal(detail.rowFields.quantity.types.number, 20)
+    assert.equal(detail.rowFields.quantity.validCount, 20)
+    return true
+  })
+})
+
+test('failed order recovery retains the direct provider error and the recovery error without source values', async () => {
+  const run = fixture({ read: async id => id === 'orders' ? { total: 0, orderList: [], PRIVATE_KEY: 'PRIVATE_VALUE' } : undefined,
+    discover: async () => { const error = new Error('CTRIP_DATA_SCHEMA_CHANGED'); error.diagnostics = { private: 'PRIVATE_ERROR' }; throw error } })
+  const result = await run.run(), failed = result.datasets.ordersByBooking
+  assert.equal(failed.status, 'FAILED'); assert.equal(failed.error, 'CTRIP_DATA_PROVIDER_REJECTED')
+  assert.equal(failed.diagnostics.direct.errorCode, 'CTRIP_DATA_PROVIDER_REJECTED')
+  assert.equal(failed.diagnostics.direct.checkId, 'SOA_ENVELOPE')
+  assert.equal(failed.diagnostics.direct.fields['resStatus.rcode'].types.missing, 1)
+  assert.equal(failed.diagnostics.rediscover.errorCode, 'CTRIP_DATA_SCHEMA_CHANGED')
+  assert.equal(failed.diagnostics.rediscover.stage, 'REDISCOVER')
+  assert.equal(result.datasets.ordersByArrival.error, 'CTRIP_DATA_PROVIDER_REJECTED')
+  assert.equal(result.datasets.ordersByArrival.diagnostics.rediscover, undefined)
+  assert.equal(run.discoveries(), 1)
+  assert.equal(JSON.stringify(result).includes('PRIVATE'), false)
+})
+
+test('failed recovered responses and direct retries retain both contract checks, successful recovery has no diagnostics', async () => {
+  for (const observe of [false, true]) {
+    let calls = 0
+    const run = fixture({ read: async id => id === 'orders' ? soa({ total: 1,
+      orderList: [order(0, ++calls === 1 ? { quantity: 'bad' } : { liveDays: 'bad' })] }) : undefined,
+    discover: async () => observe ? { root: soa({ total: 1, orderList: [order(0, { liveDays: 'bad' })] }) } : undefined })
+    const failed = (await run.run()).datasets.ordersByBooking
+    assert.equal(failed.error, 'CTRIP_DATA_SCHEMA_CHANGED')
+    assert.equal(failed.diagnostics.direct.checkId, 'QUANTITY')
+    assert.equal(failed.diagnostics.direct.rowFields.quantity.types.string, 1)
+    assert.equal(failed.diagnostics.direct.rowFields.quantity.validCount, 0)
+    assert.equal(failed.diagnostics.rediscover.checkId, 'LIVE_DAYS')
+    assert.equal(failed.diagnostics.rediscover.stage, observe ? 'REDISCOVERED_RESPONSE' : 'DIRECT_RETRY')
+  }
+  const recovered = fixture({ read: async id => id === 'orders' ? {} : undefined,
+    discover: async () => ({ root: soa({ total: 0, orderList: [] }) }) })
+  const result = await recovered.run()
+  assert.equal(result.datasets.ordersByBooking.status, 'COMPLETE')
+  assert.equal(result.datasets.ordersByBooking.diagnostics, undefined)
+  assert.equal(result.datasets.ordersByBooking.data.effectiveOrders, 0)
+})
+
+test('arbitrary thrown errors cannot inject diagnostics or private messages into failed orders', async () => {
+  const run = fixture({ read: async id => {
+    if (id !== 'orders') return
+    const error = new Error('PRIVATE_READ_MESSAGE'); error.diagnostics = { secret: 'PRIVATE_READ_VALUE' }; throw error
+  }, discover: async () => { throw new Error('PRIVATE_RECOVERY_MESSAGE') } })
+  const failed = (await run.run()).datasets.ordersByBooking
+  assert.deepEqual(failed, { status: 'FAILED', error: 'CTRIP_DATA_READ_FAILED', diagnostics: {
+    direct: { errorCode: 'CTRIP_DATA_READ_FAILED', checkId: 'DIRECT_READ' },
+    rediscover: { stage: 'REDISCOVER', errorCode: 'CTRIP_DATA_READ_FAILED', checkId: 'REDISCOVER' },
+  } })
+  for (const reason of [null, 'PRIVATE_REJECTION']) {
+    const recoverable = fixture({ read: async id => { if (id === 'orders') throw reason },
+      discover: async () => ({ root: soa({ total: 0, orderList: [] }) }) })
+    assert.equal((await recoverable.run()).datasets.ordersByBooking.status, 'COMPLETE')
+  }
+})
+
+test('recovery scope, login and cancellation failures remain fatal and HTTP 403 is never an empty order page', async () => {
+  for (const code of ['CTRIP_DATA_SCOPE_MISMATCH', 'CTRIP_DATA_LOGIN_REQUIRED', 'CTRIP_DATA_CANCELLED']) {
+    const run = fixture({ read: async id => id === 'orders' ? {} : undefined,
+      discover: async () => { throw new Error(code) } })
+    await assert.rejects(run.run(), new RegExp(code))
+  }
+  const page = { url: () => 'https://ebooking.ctrip.com/ebkorderv3/domestic',
+    evaluate: async (fn, argument) => runInNewContext(`(${fn.toString()})`, {
+      fetch: async () => new Response('{"total":0,"orderList":[]}', { status: 403, headers: { 'Content-Type': 'application/json' } }),
+      AbortSignal, TextDecoder, Uint8Array,
+    })(argument) }
+  await assert.rejects(fetchCtripData(page, CTRIP_DATA_RECIPES.orders, {}), /CTRIP_DATA_LOGIN_REQUIRED/)
 })
 
 test('SQLite recipes survive recreation, reject foreign stores, changed paths and extra credential fields', async () => {
