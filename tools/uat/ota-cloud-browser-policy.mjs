@@ -53,8 +53,19 @@ export const cloudProfileId = (scope) => {
   if (!cloudPilotFor(scope)) throw new Error('OTA_CLOUD_SCOPE_INVALID')
   return createHash('sha256').update(`${scope.tenantId}\0${scope.hotelId}\0${scope.platformCode}`).digest('hex')
 }
-export const cloudError = (error) => /^(?:OTA_CLOUD|CTRIP_DATA|MEITUAN_DATA|FLIGGY_DATA|DOUYIN_DATA)_[A-Z0-9_]{1,80}$/.test(error?.message ?? '')
-  ? error.message : 'OTA_CLOUD_OPERATION_FAILED'
+const cloudCode = '(?:OTA_CLOUD|CTRIP_DATA|MEITUAN_DATA|FLIGGY_DATA|DOUYIN_DATA)_[A-Z0-9_]{1,80}'
+const exactCloudCode = new RegExp(`^${cloudCode}$`)
+const evaluatedCloudCode = new RegExp(`^(?:page|frame|locator)\\.evaluate:[ \\t]*Error:[ \\t]*(${cloudCode})(?:\\r?\\n|$)`)
+export const cloudError = (error) => {
+  const message = error?.message
+  if (typeof message !== 'string') return 'OTA_CLOUD_OPERATION_FAILED'
+  if (exactCloudCode.test(message)) return message
+  if (message.length <= 8192) {
+    const wrapped = evaluatedCloudCode.exec(message)
+    if (wrapped) return wrapped[1]
+  }
+  return error?.name === 'TimeoutError' ? 'OTA_CLOUD_TIMEOUT' : 'OTA_CLOUD_OPERATION_FAILED'
+}
 
 const ctripHosts = ['ebooking.ctrip.com', 'bd-s.tripcdn.cn', 'ws-s.tripcdn.cn', 'static.tripcdn.com',
   'file.tripcdn.com', 'dimg04.c-ctrip.com', 'dimg04.tripcdn.com', 'webresource.c-ctrip.com', 'm.ctrip.com']

@@ -231,7 +231,7 @@ export const collectCloudData = async ({ page, pilot, binding, profileId, assert
   return pilotResult(datasets, new Date().toISOString(), {}, { binding, businessDate: shanghaiDay(Date.now()) })
 }
 
-const collectForecastSource = async ({ page, includeBooking, includeRoomNights, includeComparisons = false,
+export const collectForecastSource = async ({ page, includeBooking, includeRoomNights, includeComparisons = false,
   roomNightsOnly, scope, assertScope, now }) => {
   const frame = await meituanDataCenter(page)
   await assertScope(true)

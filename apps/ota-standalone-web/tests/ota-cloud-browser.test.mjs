@@ -4,7 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { createCloudBrowserManager, inspectCloudHotel, cloudBrowserEnvironment } from '../../../tools/uat/ota-cloud-browser.mjs'
+import { createCloudBrowserManager, inspectCloudHotel, cloudBrowserEnvironment, collectForecastSource } from '../../../tools/uat/ota-cloud-browser.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, CLOUD_SOURCE_ACTOR_ID, CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
   cloudScopesForHotel, validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { meituanRealtimeTimestamp } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
@@ -664,6 +664,23 @@ test('cloud network does not admit localhost, arbitrary hosts, unsafe schemes or
 test('unexpected error details cannot disclose credentials through the public protocol', () => {
   assert.equal(cloudError(new Error('password=secret')), 'OTA_CLOUD_OPERATION_FAILED')
   assert.equal(cloudError(new Error('MEITUAN_DATA_HTTP_403')), 'MEITUAN_DATA_HTTP_403')
+  for (const source of ['page', 'frame', 'locator']) {
+    const wrapped = new Error(`${source}.evaluate: Error: MEITUAN_DATA_SCOPE_MISMATCH\nexample-sensitive-detail`)
+    assert.equal(cloudError(wrapped), 'MEITUAN_DATA_SCOPE_MISMATCH')
+  }
+  for (const message of [
+    'https://example.invalid/path/MEITUAN_DATA_SCOPE_MISMATCH',
+    'request failed; page.evaluate: Error: MEITUAN_DATA_SCOPE_MISMATCH',
+    'browser.evaluate: Error: MEITUAN_DATA_SCOPE_MISMATCH',
+    'page.evaluate: Error: UNKNOWN_DATA_SCOPE_MISMATCH',
+    'page.evaluate: Error: MEITUAN_DATA_SCOPE_MISMATCH extra',
+    'page.evaluate: Error:\nMEITUAN_DATA_SCOPE_MISMATCH',
+    `page.evaluate: Error: MEITUAN_DATA_SCOPE_MISMATCH\n${'x'.repeat(8192)}`,
+  ]) assert.equal(cloudError(new Error(message)), 'OTA_CLOUD_OPERATION_FAILED')
+  const timeout = new Error('https://example.invalid/private-path')
+  timeout.name = 'TimeoutError'
+  assert.equal(cloudError(timeout), 'OTA_CLOUD_TIMEOUT')
+  assert.equal(typeof collectForecastSource, 'function')
 })
 test('the 009 forecast reader requires a saved binding and respects interactive profile ownership', async () => {
   const pilot = CLOUD_PILOTS.find(store => store.hotelCode === '009')
