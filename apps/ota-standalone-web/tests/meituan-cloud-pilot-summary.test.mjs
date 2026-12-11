@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { previousDayGoodCount } from '../src/pages/otaReviewDashboard.ts'
 
 const require = createRequire(import.meta.url)
 const source = readFileSync(new URL('../src/pages/MeituanCloudPilotSummary.tsx', import.meta.url), 'utf8')
@@ -24,7 +25,8 @@ runInNewContext(ts.transpileModule(detailSource, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 }).outputText, {
   exports: detailExports, Date, Intl,
-  require: id => id === '../api/business' ? {} : require(id),
+  require: id => id === '../api/business' ? {}
+    : id === './otaReviewDashboard' ? { previousDayGoodCount } : require(id),
 })
 
 const nowMs = Date.parse('2026-11-24T05:00:00.000Z')
