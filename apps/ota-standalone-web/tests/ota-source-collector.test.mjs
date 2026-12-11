@@ -4,6 +4,8 @@ import {
   classifyOtaRedirect,
   collectOtaSource,
   otaProviderBooleanTrue,
+  summarizeDouyinOrderJson,
+  summarizeDouyinReviewJson,
   summarizeOtaJson,
 } from '../../../tools/uat/ota-source-collector.mjs'
 import {
@@ -1153,6 +1155,101 @@ test('Douyin review projection selects reviews instead of complaint dictionaries
   })
   assert.equal(JSON.stringify(result).includes('must-not-be-retained'), false)
   assert.equal(JSON.stringify(result).includes('metadata-'), false)
+})
+
+test('Douyin projections require explicit, valid business status codes', () => {
+  const projections = [
+    [summarizeDouyinOrderJson, { data: [] }, 'ORDER'],
+    [summarizeDouyinReviewJson, { reviews: [] }, 'REVIEW'],
+  ]
+  for (const [summarize, data, kind] of projections) {
+    for (const status of [undefined, null, '', ' ', 'unknown', true, false, [], {},
+      '00', '-0', '0.0', '0x0', '+0', '1e0', ' 0 ', 0.5]) {
+      assert.throws(() => summarize({ status_code: status, data }),
+        { message: new RegExp(`^OTA_DOUYIN_${kind}_SCHEMA_UNRECOGNIZED$`) })
+    }
+    for (const status of [0, '0']) {
+      for (const envelope of [{ status_code: status }, { BaseResp: { StatusCode: status } },
+        { BaseResp: { status_code: status } }]) {
+        assert.equal(summarize({ ...envelope, data }).recordCount, 0)
+      }
+    }
+    assert.throws(() => summarize({ status_code: 0, BaseResp: { StatusCode: 1 }, data }),
+      { message: new RegExp(`^OTA_DOUYIN_${kind}_BUSINESS_ERROR$`) })
+    assert.throws(() => summarize({ status_code: 0, BaseResp: { StatusCode: '' }, data }),
+      { message: new RegExp(`^OTA_DOUYIN_${kind}_SCHEMA_UNRECOGNIZED$`) })
+  }
+})
+
+test('Douyin totals preserve unknown values instead of converting them to zero', () => {
+  for (const total of [undefined, null, '', ' ', true, false, [], {}, -1, 1.5]) {
+    const order = summarizeDouyinOrderJson({ status_code: 0,
+      data: { data: [], pagination: { total_count: total } } })
+    const review = summarizeDouyinReviewJson({ status_code: 0,
+      data: { reviews: [], total_count: total } })
+    assert.equal(order.providerDataset.totalCount, null)
+    assert.equal(review.providerDataset.totalCount, null)
+  }
+  for (const total of [0, '0', 42, '42']) {
+    assert.equal(summarizeDouyinOrderJson({ status_code: 0,
+      data: { data: [], pagination: { total_count: total } } }).providerDataset.totalCount, Number(total))
+    assert.equal(summarizeDouyinReviewJson({ status_code: 0,
+      data: { reviews: [], total_count: total } }).providerDataset.totalCount, Number(total))
+  }
+})
+
+test('Douyin projections reject an entire mixed page when any row cannot be decoded', () => {
+  for (const invalid of [null, true, 1, [], 'broken-json', 'null', '[]', '1']) {
+    assert.throws(() => summarizeDouyinOrderJson({ status_code: 0,
+      data: { data: [{ order_base_info: { create_time: 1780000000 } }, invalid] } }),
+    /OTA_DOUYIN_ORDER_SCHEMA_UNRECOGNIZED/u)
+  }
+  for (const invalid of [null, true, 1, [], 'broken-json', '{}']) {
+    assert.throws(() => summarizeDouyinReviewJson({ status_code: 0,
+      data: { reviews: [{ publiced_time: 1780000000 }, invalid] } }),
+    /OTA_DOUYIN_REVIEW_SCHEMA_UNRECOGNIZED/u)
+  }
+})
+
+test('Douyin date diagnostics reject ambiguous timestamps and retain known date encodings', () => {
+  for (const value of [true, false, 20261211, '20261211', '', null, 1780000000.5,
+    '1.78e9', '2026/12/11', '2026-12-11T00:00:00+08:00']) {
+    const result = summarizeDouyinOrderJson({ status_code: 0,
+      data: { data: [{ order_base_info: { create_time: value } }] } })
+    assert.deepEqual(result.providerDataset.dateFieldProfiles, [])
+  }
+  for (const value of [1780000000, '1780000000', 1780000000000, '1780000000000', '2026-05-29']) {
+    const result = summarizeDouyinOrderJson({ status_code: 0,
+      data: { data: [{ order_base_info: { create_time: value } }] } })
+    assert.deepEqual(result.providerDataset.dateFieldProfiles, [{
+      fieldPath: 'order_base_info.create_time', observedCount: 1,
+      earliestDate: '2026-05-29', latestDate: '2026-05-29',
+    }])
+  }
+})
+
+test('Douyin source refresh rejects ambiguous row dates before publishing a catalog', async () => {
+  for (const kind of ['ORDER', 'REVIEW']) {
+    for (const time of [true, '20261211']) {
+      let publications = 0
+      const order = kind === 'ORDER'
+      await assert.rejects(collectOtaSource({
+        source: { platformCode: 'DOUYIN', requestMethod: order ? 'POST' : 'GET',
+          dataEndpointUrl: `https://life.douyin.com${order
+            ? '/life/trade_view/v1/workbench/book/query/list' : '/life/infra/v1/review/get_review_list/'}`,
+          requestPayloadJson: order ? '{}' : '' },
+        cookie: 'session=synthetic-douyin-cookie', businessDate: '2026-08-12',
+        lookupImpl: async () => [{ address: '203.0.113.10', family: 4 }],
+        fetchImpl: async () => new Response(JSON.stringify({ status_code: 0, data: order
+          ? { data: [{ order_base_info: { order_id: 'order-1', create_time: time } }],
+            pagination: { has_more: false } }
+          : { reviews: [{ review_id: 'review-1', publiced_time: time, attitude: 1 }], has_more: false },
+        }), { status: 200 }),
+        onRoomTypeCatalog: () => { publications += 1 },
+      }), { message: order ? 'OTA_DOUYIN_ORDER_ID_OR_DATE_MISSING' : 'OTA_DOUYIN_REVIEW_CLASSIFICATION_UNRECOGNIZED' })
+      assert.equal(publications, 0)
+    }
+  }
 })
 
 test('Douyin order projection decodes JSON-string rows without retaining order data', async () => {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { cloudError } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { DOUYIN_CLOUD_PORTAL, inspectDouyinBinding, douyinCloudFirstPartyAllowed, douyinCloudNetworkAllowed,
   collectDouyinData, douyinSelectedPoiFromJson } from '../../../tools/labs/ota-browser/douyin-cloud-data.mjs'
 
@@ -150,6 +151,26 @@ test('a different or missing official POI in a natural response fails closed', a
         root: { status_code: 0, data: { reviews: [], total_count: 0, has_more: false } } })) })
     await assert.rejects(call, /DOUYIN_DATA_SCOPE_(?:MISMATCH|UNVERIFIED)/)
   }
+})
+
+test('known Douyin projection errors retain their code through the cloud boundary', async () => {
+  for (const kind of ['ORDER', 'REVIEW']) {
+    for (const [root, issue] of [[{ status_code: 1 }, 'BUSINESS_ERROR'],
+      [{ status_code: 0, data: {} }, 'SCHEMA_UNRECOGNIZED']]) {
+      const { page, frame } = pageFixture()
+      await assert.rejects(collectDouyinData({ page, binding, inspect: ready, assertScope: async () => {},
+        trigger: async () => page.emit('response', response({ frame, kind, root })) }), error => {
+        assert.equal(error.message, `DOUYIN_DATA_${kind}_${issue}`)
+        assert.equal(cloudError(error), error.message)
+        return true
+      })
+    }
+  }
+  const { page, frame } = pageFixture()
+  const unknown = response({ frame, kind: 'ORDER', root: {} })
+  unknown.body = async () => { throw new Error('OTA_DOUYIN_ORDER_UNKNOWN_private-marker') }
+  await assert.rejects(collectDouyinData({ page, binding, inspect: ready, assertScope: async () => {},
+    trigger: async () => page.emit('response', unknown) }), /^Error: DOUYIN_DATA_READ_FAILED$/u)
 })
 
 test('a changed official store between page read and projection is rejected', async () => {

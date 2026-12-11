@@ -534,19 +534,25 @@ const dateFieldProfiles = (rows) => {
 }
 
 const douyinPublishedDate = (value) => {
+  if (!['string', 'number'].includes(typeof value)
+    || !/^[1-9]\d{9}(?:\d{3})?$/.test(String(value))) return null
   const numeric = Number(value)
-  if (!Number.isFinite(numeric) || numeric <= 0) return null
   return shanghaiDate(numeric < 10_000_000_000 ? numeric * 1_000 : numeric)
 }
+
+const douyinTotalCount = (value) => (
+  typeof value === 'number' || (typeof value === 'string' && /^\d+$/.test(value))
+) ? safeInteger(value) : null
 
 const douyinReviewRows = (root) => {
   assertDouyinBusinessSuccess(root, 'REVIEW')
   if (!Array.isArray(root?.data?.reviews)) {
     throw new Error('OTA_DOUYIN_REVIEW_SCHEMA_UNRECOGNIZED')
   }
-  return root.data.reviews.filter(
-    (row) => row !== null && typeof row === 'object' && !Array.isArray(row),
-  )
+  if (root.data.reviews.some(
+    (row) => row === null || typeof row !== 'object' || Array.isArray(row),
+  )) throw new Error('OTA_DOUYIN_REVIEW_SCHEMA_UNRECOGNIZED')
+  return root.data.reviews
 }
 
 const assertDouyinBusinessSuccess = (root, dataset) => {
@@ -555,17 +561,19 @@ const assertDouyinBusinessSuccess = (root, dataset) => {
     root?.BaseResp?.StatusCode,
     root?.BaseResp?.status_code,
   ]
-    .filter((value) => value !== undefined && value !== null)
-    .map(Number)
-    .filter(Number.isFinite)
-  if (codes.some((code) => code !== 0)) {
+    .filter((value) => value !== undefined)
+  if (!codes.length || codes.some((value) => !(
+    (typeof value === 'number' && Number.isSafeInteger(value))
+    || (typeof value === 'string' && /^(?:0|-?[1-9]\d*)$/.test(value) && Number.isSafeInteger(Number(value)))
+  ))) throw new Error(`OTA_DOUYIN_${dataset}_SCHEMA_UNRECOGNIZED`)
+  if (codes.some((code) => Number(code) !== 0)) {
     throw new Error(`OTA_DOUYIN_${dataset}_BUSINESS_ERROR`)
   }
 }
 
 export const summarizeDouyinReviewJson = (root) => {
   const rows = douyinReviewRows(root)
-  const totalCount = safeInteger(root?.data?.total_count)
+  const totalCount = douyinTotalCount(root?.data?.total_count)
   return {
     rootType: 'OBJECT',
     recordPath: '$.data.reviews',
@@ -659,7 +667,7 @@ const collectDouyinReviewDiagnosticsSummaryLegacy = async ({
     }
     pages.push(rows.length)
     fetchedRowCount += rows.length
-    const candidateTotal = safeInteger(response.root?.data?.total_count)
+    const candidateTotal = douyinTotalCount(response.root?.data?.total_count)
     if (candidateTotal !== null) totalCount = candidateTotal
     if (classificationMetadata.length === 0) {
       classificationMetadata = douyinReviewClassificationMetadata(
@@ -910,7 +918,7 @@ const collectDouyinReviewSummary = async ({
       )
     }
     fetchedPageCount += 1
-    const candidateTotal = safeInteger(response.root?.data?.total_count)
+    const candidateTotal = douyinTotalCount(response.root?.data?.total_count)
     if (candidateTotal !== null) totalCount = candidateTotal
     for (const row of rows) {
       const reviewId = row?.review_id
@@ -1064,24 +1072,17 @@ const douyinOrderRows = (root) => {
   if (!Array.isArray(root?.data?.data)) {
     throw new Error('OTA_DOUYIN_ORDER_SCHEMA_UNRECOGNIZED')
   }
-  const rows = root.data.data.flatMap((row) => {
-    if (row !== null && typeof row === 'object' && !Array.isArray(row)) {
-      return [row]
+  return root.data.data.map((row) => {
+    let parsed = row
+    if (typeof row === 'string') {
+      try { parsed = JSON.parse(row) }
+      catch { throw new Error('OTA_DOUYIN_ORDER_SCHEMA_UNRECOGNIZED') }
     }
-    if (typeof row !== 'string') return []
-    try {
-      const parsed = JSON.parse(row)
-      return parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? [parsed]
-        : []
-    } catch {
-      return []
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('OTA_DOUYIN_ORDER_SCHEMA_UNRECOGNIZED')
     }
+    return parsed
   })
-  if (root.data.data.length > 0 && rows.length < 1) {
-    throw new Error('OTA_DOUYIN_ORDER_SCHEMA_UNRECOGNIZED')
-  }
-  return rows
 }
 
 const douyinOrderBusinessDate = (row) => {
@@ -1120,7 +1121,7 @@ export const summarizeDouyinOrderJson = (root) => {
   const canceledCount = rows.filter(
     douyinOrderCanceled,
   ).length
-  const totalCount = safeInteger(root?.data?.pagination?.total_count)
+  const totalCount = douyinTotalCount(root?.data?.pagination?.total_count)
   return {
     rootType: 'OBJECT',
     recordPath: '$.data.data',

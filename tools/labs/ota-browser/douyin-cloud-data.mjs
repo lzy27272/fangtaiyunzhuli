@@ -10,6 +10,10 @@ const ROUTES = Object.freeze({
   REVIEW: Object.freeze({ path: '/life/infra/v1/review/get_review_list/', method: 'GET' }),
   ORDER: Object.freeze({ path: '/life/trade_view/v1/workbench/book/query/list', method: 'POST' }),
 })
+const SUMMARY_ERROR_CODES = new Set([
+  'OTA_DOUYIN_ORDER_BUSINESS_ERROR', 'OTA_DOUYIN_ORDER_SCHEMA_UNRECOGNIZED',
+  'OTA_DOUYIN_REVIEW_BUSINESS_ERROR', 'OTA_DOUYIN_REVIEW_SCHEMA_UNRECOGNIZED',
+])
 
 const safeUrl = raw => {
   try {
@@ -230,8 +234,11 @@ export const collectDouyinData = async ({ page, binding, assertScope, trigger,
       pages[kind].push({ returnedCount: projected.recordCount,
         reportedTotal: projected.providerDataset.totalCount,
         hasMore: projected.providerDataset.hasMore })
-    })().catch(error => { failures.push(error?.message?.startsWith('DOUYIN_DATA_') || error?.message?.startsWith('OTA_DOUYIN_')
-      ? error.message : 'DOUYIN_DATA_READ_FAILED') })
+    })().catch(error => {
+      const code = SUMMARY_ERROR_CODES.has(error?.message)
+        ? error.message.replace('OTA_DOUYIN_', 'DOUYIN_DATA_') : error?.message
+      failures.push(code?.startsWith('DOUYIN_DATA_') ? code : 'DOUYIN_DATA_READ_FAILED')
+    })
     pending.add(task)
     void task.finally(() => pending.delete(task))
   }
