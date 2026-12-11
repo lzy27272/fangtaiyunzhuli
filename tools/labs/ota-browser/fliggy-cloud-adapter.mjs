@@ -3,7 +3,7 @@ import { fliggyControlledLoginPolicy, fliggyLoginSelectors } from '../../uat/fli
 const PORTAL = fliggyControlledLoginPolicy.portalUrl
 const LOGIN_HOSTS = Object.freeze(['hotel.fliggy.com', 'login.taobao.com', 'pass.fliggy.com'])
 const STATIC_HOSTS = Object.freeze(['g.alicdn.com', 'x.alicdn.com', 'o.alicdn.com', 'at.alicdn.com',
-  'd5rgs9.tdum.alibaba.com', 'polyfill.alicdn.com', 'img.alicdn.com'])
+  'd5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com', 'polyfill.alicdn.com', 'img.alicdn.com'])
 const SOURCE_HOST = 'h5api.m.fliggy.com'
 const ORDER_API = 'mtop.taobao.hotel.ebooking.order.list.get'
 const REVIEW_API = 'mtop.taobao.hotel.ebooking.review.list.get'
@@ -60,7 +60,7 @@ const observedLoginStatic = url =>
   || (url.hostname === 'o.alicdn.com' && (url.pathname === '/seclab/f/index1.js'
     || url.pathname.startsWith('/secdev/storage-br/secaptcha/')))
   || (url.hostname === 'at.alicdn.com' && /^\/t\/(?:a\/font_583095_z60r28dimup|font_1465353706_4784257)\.(?:woff2?|ttf)$/u.test(url.pathname))
-  || (url.hostname === 'd5rgs9.tdum.alibaba.com' && url.pathname === '/dss.js')
+  || (['d5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com'].includes(url.hostname) && url.pathname === '/dss.js')
 
 // Exact-host bootstrap only. Any newly observed login dependency needs an explicit review.
 export function fliggyCloudNetworkAllowed(rawUrl, method = 'GET') {
@@ -69,6 +69,7 @@ export function fliggyCloudNetworkAllowed(rawUrl, method = 'GET') {
   // Observed after the official account-type step embeds the login form.
   if (url.hostname === 'havanalogin.taobao.com') return (method === 'GET'
     && ['/mini_login.htm', '//newlogin/login.do/_____tmd_____/punish',
+      '/newlogin/login.do/_____tmd_____/slide', '//newlogin/login.do/_____tmd_____/slide',
       '/newlogin/login.do/_____tmd_____/punishTextFetch', '/newlogin/login.do/_____tmd_____/report'].includes(url.pathname))
     || (['POST', 'OPTIONS'].includes(method) && url.pathname === '/newlogin/login.do')
   if (url.hostname === 'main.m.tmall.com') return method === 'GET' && url.pathname === '/app/vip/h5-webapp/third-party-cookie.html'

@@ -191,7 +191,7 @@ const orderFailureStructure = (root, hotelIds, basis, window) => {
   return { rootType: diagnosticType(root), fields: {
     'resStatus.rcode': field([root?.resStatus], 'rcode', value => value === 200),
     'ResponseStatus.Ack': field([root?.ResponseStatus], 'Ack', value => value === 'Success'),
-    total: field([root], 'total', passes(count)),
+    total: { ...field([root], 'total', passes(count)), zero: root?.total === 0 },
     orderList: field([root], 'orderList', value => Array.isArray(value) && passes(count)(root.total) && value.length <= 20 && value.length <= root.total),
   }, rowCount: rows.length, rowsTruncated: Array.isArray(root?.orderList) && root.orderList.length > 20,
   rowFields: {

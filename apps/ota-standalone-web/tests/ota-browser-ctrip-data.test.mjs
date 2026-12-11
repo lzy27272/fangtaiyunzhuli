@@ -333,6 +333,23 @@ test('empty orders are zero only with a successful envelope and independently ve
   assert.throws(() => normalizeCtripOrderPage({ total: 0, orderList: [] }, [internalId], 'OrderDate', window), /PROVIDER_REJECTED/)
 })
 
+test('order failure total zero flag uses strict numeric zero and never accepts a missing list', () => {
+  for (const total of [0, 123456789, '0', null, -1, 0.5, { PRIVATE_KEY: 'PRIVATE_VALUE' }]) {
+    assert.throws(() => normalizeCtripOrderPage(soa({ total }), [internalId], 'OrderDate', window), error => {
+      const valid = typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
+      assert.equal(error.message, 'CTRIP_DATA_SCHEMA_CHANGED')
+      const detail = ctripFailureDiagnostics(error)
+      assert.equal(detail.checkId, valid ? 'ORDER_LIST' : 'TOTAL')
+      assert.equal(detail.fields.total.zero, total === 0)
+      assert.equal(detail.fields.total.validCount, valid ? 1 : 0)
+      assert.equal(detail.fields.orderList.presentCount, 0)
+      assert.equal(JSON.stringify(detail).includes('123456789'), false)
+      assert.equal(JSON.stringify(detail).includes('PRIVATE'), false)
+      return true
+    })
+  }
+})
+
 test('order contract failures identify the exact unchanged gate with bounded, value-free structure', () => {
   const cases = [
     [{ total: '1' }, {}, 'TOTAL'], [{ orderList: null }, {}, 'ORDER_LIST'],

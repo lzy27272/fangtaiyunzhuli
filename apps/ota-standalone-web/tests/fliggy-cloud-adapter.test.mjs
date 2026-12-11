@@ -58,6 +58,8 @@ test('Fliggy cloud bootstrap is explicit and denies unobserved or mutating netwo
   assert.equal(fliggyCloudNetworkAllowed('https://o.alicdn.com/seclab/f/index1.js'), true)
   assert.equal(fliggyCloudNetworkAllowed('https://o.alicdn.com/seclab/f/index1.js', 'POST'), false)
   assert.equal(fliggyCloudNetworkAllowed('https://g.alicdn.com/alilog/mlog/aplus_v2.js'), false)
+  assert.equal(fliggyCloudNetworkAllowed('https://d5rgs9.tdum.alibaba.com/dss.js'), true)
+  assert.equal(fliggyCloudNetworkAllowed('https://4an2ri.tdum.alibaba.com/dss.js'), true)
   assert.equal(fliggyCloudNetworkAllowed('https://g.alicdn.com/trip/hotel-ebk-login/1.0.13/umi.js', 'POST'), false)
   assert.equal(fliggyCloudNetworkAllowed(orderUrl('123')), true)
   const accountSite = 'https://h5api.m.fliggy.com/h5/mtop.trip.fuc.account.site.get/1.0/'
@@ -77,6 +79,46 @@ test('Fliggy cloud bootstrap is explicit and denies unobserved or mutating netwo
   assert.equal(fliggyCloudNetworkAllowed('https://hotel.fliggy.com.evil.example/ebooking/'), false)
   assert.equal(fliggyCloudNetworkAllowed('https://hotel.fliggy.com:8443/ebooking/'), false)
   assert.equal(fliggyCloudNetworkAllowed('https://h5api.m.fliggy.com/h5/mtop.taobao.hotel.ebooking.order.list.get/1.0/?api=mtop.taobao.hotel.ebooking.order.list.get', 'POST'), false)
+})
+
+test('Fliggy manual slider verification only allows exact official GET endpoints', () => {
+  for (const path of ['/newlogin/login.do/_____tmd_____/slide', '//newlogin/login.do/_____tmd_____/slide']) {
+    const url = `https://havanalogin.taobao.com${path}`
+    assert.equal(fliggyCloudNetworkAllowed(url, 'GET'), true)
+    assert.equal(fliggyCloudNetworkAllowed(`${url}?challenge=synthetic`, 'GET'), true)
+    for (const method of ['POST', 'HEAD', 'OPTIONS', 'PUT']) {
+      assert.equal(fliggyCloudNetworkAllowed(url, method), false, method)
+    }
+    for (const suffix of ['/', '/confirmOrder', '.js', '%2FconfirmOrder']) {
+      assert.equal(fliggyCloudNetworkAllowed(`${url}${suffix}`), false, suffix)
+    }
+    for (const host of ['evil.example', 'havanalogin.taobao.com.evil.example', 'fake-havanalogin.taobao.com']) {
+      assert.equal(fliggyCloudNetworkAllowed(`https://${host}${path}`), false, host)
+    }
+    assert.equal(fliggyCloudNetworkAllowed(`http://havanalogin.taobao.com${path}`), false)
+    assert.equal(fliggyCloudNetworkAllowed(`https://havanalogin.taobao.com:8443${path}`), false)
+  }
+  assert.equal(fliggyCloudNetworkAllowed('https://havanalogin.taobao.com/newlogin/login.do/_____tmd_____/other'), false)
+  for (const method of ['GET', 'POST']) {
+    assert.equal(fliggyCloudNetworkAllowed('https://hotel.fliggy.com/ebooking/order/confirmOrder', method), false)
+    assert.equal(fliggyCloudNetworkAllowed('https://h5api.m.fliggy.com/h5/mtop.trip.fuc.account.site.update/1.0/', method), false)
+  }
+})
+
+test('Fliggy challenge security SDK only allows reviewed hosts and the exact GET script', () => {
+  for (const host of ['d5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com']) {
+    const url = `https://${host}/dss.js`
+    assert.equal(fliggyCloudNetworkAllowed(`${url}?version=synthetic`, 'GET'), true)
+    for (const method of ['POST', 'HEAD', 'OPTIONS', 'PUT']) {
+      assert.equal(fliggyCloudNetworkAllowed(url, method), false, method)
+    }
+    for (const path of ['/dss.js/extra', '/dss.js.evil.js', '//dss.js', '/other.js', '/alilog/mlog/aplus_v2.js']) {
+      assert.equal(fliggyCloudNetworkAllowed(`https://${host}${path}`), false, path)
+    }
+  }
+  for (const host of ['unobserved.tdum.alibaba.com', 'tdum.alibaba.com', '4an2ri.tdum.alibaba.com.evil.example']) {
+    assert.equal(fliggyCloudNetworkAllowed(`https://${host}/dss.js`), false, host)
+  }
 })
 
 test('Fliggy login and URL-only hotel ID cannot become a verified binding', async () => {
