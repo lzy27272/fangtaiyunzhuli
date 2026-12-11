@@ -3,7 +3,8 @@ import { fliggyControlledLoginPolicy, fliggyLoginSelectors } from '../../uat/fli
 const PORTAL = fliggyControlledLoginPolicy.portalUrl
 const LOGIN_HOSTS = Object.freeze(['hotel.fliggy.com', 'login.taobao.com', 'pass.fliggy.com'])
 const STATIC_HOSTS = Object.freeze(['g.alicdn.com', 'x.alicdn.com', 'o.alicdn.com', 'at.alicdn.com',
-  'd5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com', 'polyfill.alicdn.com', 'img.alicdn.com'])
+  'd5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com', '6bc3vt.tdum.alibaba.com', 't9lel.tdum.alibaba.com',
+  'polyfill.alicdn.com', 'img.alicdn.com'])
 const SOURCE_HOST = 'h5api.m.fliggy.com'
 const ORDER_API = 'mtop.taobao.hotel.ebooking.order.list.get'
 const REVIEW_API = 'mtop.taobao.hotel.ebooking.review.list.get'
@@ -60,9 +61,8 @@ const observedLoginStatic = url =>
   || (url.hostname === 'o.alicdn.com' && (url.pathname === '/seclab/f/index1.js'
     || url.pathname.startsWith('/secdev/storage-br/secaptcha/')))
   || (url.hostname === 'at.alicdn.com' && /^\/t\/(?:a\/font_583095_z60r28dimup|font_1465353706_4784257)\.(?:woff2?|ttf)$/u.test(url.pathname))
-  || (['d5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com'].includes(url.hostname) && url.pathname === '/dss.js')
 
-// Exact-host bootstrap only. Any newly observed login dependency needs an explicit review.
+// Reviewed login dependencies only. Any new service or path needs an explicit review.
 export function fliggyCloudNetworkAllowed(rawUrl, method = 'GET') {
   const url = safeUrl(rawUrl)
   if (!url || !['GET', 'POST', 'HEAD', 'OPTIONS'].includes(method)) return false
@@ -78,6 +78,8 @@ export function fliggyCloudNetworkAllowed(rawUrl, method = 'GET') {
     || (['POST', 'OPTIONS'].includes(method) && url.pathname === '/service/um.json')
   if (url.hostname === 'umdcv4.taobao.com') return ['POST', 'OPTIONS'].includes(method)
     && ['/repTw.json', '/repWd.json'].includes(url.pathname)
+  // Official challenge retries rotate the SDK hostname within this reviewed service.
+  if (/^[a-z0-9]{5,6}\.tdum\.alibaba\.com$/u.test(url.hostname)) return method === 'GET' && url.pathname === '/dss.js'
   if (STATIC_HOSTS.includes(url.hostname)) return method === 'GET' && observedLoginStatic(url)
   if (![...LOGIN_HOSTS, SOURCE_HOST].includes(url.hostname)) return false
   const action = `${url.pathname} ${url.searchParams.get('api') ?? ''}`

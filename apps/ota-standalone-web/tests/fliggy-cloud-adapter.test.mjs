@@ -105,18 +105,27 @@ test('Fliggy manual slider verification only allows exact official GET endpoints
   }
 })
 
-test('Fliggy challenge security SDK only allows reviewed hosts and the exact GET script', () => {
-  for (const host of ['d5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com']) {
+test('Fliggy challenge security SDK only allows its bounded rotating service and exact GET script', () => {
+  for (const host of ['d5rgs9.tdum.alibaba.com', '4an2ri.tdum.alibaba.com', '6bc3vt.tdum.alibaba.com',
+    't9lel.tdum.alibaba.com', 'abc12.tdum.alibaba.com', 'abc123.tdum.alibaba.com']) {
     const url = `https://${host}/dss.js`
+    assert.equal(fliggyCloudNetworkAllowed(url, 'GET'), true)
     assert.equal(fliggyCloudNetworkAllowed(`${url}?version=synthetic`, 'GET'), true)
+    assert.equal(fliggyCloudNetworkAllowed(`https://${host}:443/dss.js`, 'GET'), true)
+    assert.equal(fliggyCloudNetworkAllowed(`http://${host}/dss.js`), false)
+    assert.equal(fliggyCloudNetworkAllowed(`https://${host}:8443/dss.js`), false)
+    assert.equal(fliggyCloudNetworkAllowed(`https://synthetic@${host}/dss.js`), false)
     for (const method of ['POST', 'HEAD', 'OPTIONS', 'PUT']) {
       assert.equal(fliggyCloudNetworkAllowed(url, method), false, method)
     }
-    for (const path of ['/dss.js/extra', '/dss.js.evil.js', '//dss.js', '/other.js', '/alilog/mlog/aplus_v2.js']) {
+    for (const path of ['/dss.js/extra', '/dss.js.evil.js', '//dss.js', '/dss.js%2Fextra',
+      '/other.js', '/alilog/mlog/aplus_v2.js']) {
       assert.equal(fliggyCloudNetworkAllowed(`https://${host}${path}`), false, path)
     }
   }
-  for (const host of ['unobserved.tdum.alibaba.com', 'tdum.alibaba.com', '4an2ri.tdum.alibaba.com.evil.example']) {
+  for (const host of ['abcd.tdum.alibaba.com', 'abcdefg.tdum.alibaba.com', 'abc-12.tdum.alibaba.com',
+    'nested.abc12.tdum.alibaba.com', 'tdum.alibaba.com', 'abc12.alibaba.com',
+    'abc12.tdum.alibaba.com.evil.example', 'abc12.tdumxalibabaxcom', 'abc12.tdum.alibaba.com.']) {
     assert.equal(fliggyCloudNetworkAllowed(`https://${host}/dss.js`), false, host)
   }
 })
