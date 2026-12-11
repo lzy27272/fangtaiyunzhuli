@@ -8,20 +8,24 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
 
 const require = createRequire(import.meta.url)
-function load(path, rewrites = []) {
+function load(path, rewrites = [], modules = {}) {
   let source = readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
   for (const [before, after] of rewrites) source = source.replace(before, after)
   const exports = {}
   runInNewContext(ts.transpileModule(source, {
     compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
-  }).outputText, { exports, Date, Intl, AbortController, require: id => id.startsWith('.') ? {} : require(id) })
+  }).outputText, { exports, Date, Intl, AbortController,
+    require: id => modules[id] ?? (id.startsWith('.') ? {} : require(id)) })
   return exports
 }
+const ctripCloud = load('domain/ctripCloud.ts')
+const cloudOperatingData = load('domain/cloudOperatingData.ts', [], { './ctripCloud': ctripCloud })
+const reviewDashboard = load('pages/otaReviewDashboard.ts')
 const { verifiedDatasets, rowState, accountUpsertFields } = load('pages/CloudCollectionPage.tsx', [
   ['const verifiedDatasets =', 'export const verifiedDatasets ='],
   ['const rowState =', 'export const rowState ='],
   ['const accountUpsertFields =', 'export const accountUpsertFields ='],
-])
+], { '../domain/cloudOperatingData': cloudOperatingData, './otaReviewDashboard': reviewDashboard })
 const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, createCloudResponseGuard } = load('pages/OtaCloudBrowserPanel.tsx', [
   ['function DataSummary(', 'export function DataSummary('],
   ['function CloudFrame(', 'export function CloudFrame('],
@@ -30,18 +34,28 @@ const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, crea
   ['const cloudInteractionReady =', 'export const cloudInteractionReady ='],
 ])
 const hotel = { hotelCode: '003', hotelName: '测试店', collectionEnabled: true, lifecycleStatus: 'ACTIVE' }
+const reviewClock = Date.parse('2026-12-10T07:01:00Z')
 const view = { platformCode: 'MEITUAN', status: 'READY', binding: { propertyName: '测试店' },
   latest: { status: 'PARTIAL', completedAt: '2026-12-10T07:00:00Z', datasets: {
-    reviews: { status: 'COMPLETE', observedAt: '2026-12-10T07:00:00Z', reviewMetrics: { monthlyGoodCount: 3, paginationComplete: true } },
+    reviews: { provider: 'MEITUAN', status: 'COMPLETE', businessDate: '2026-12-10',
+      observedAt: '2026-12-10T07:00:00Z', reviewMetrics: { provider: 'MEITUAN', businessDate: '2026-12-10',
+        previousBusinessDate: '2026-12-09', monthStart: '2026-12-01', yesterdayGoodCount: 1,
+        fetchedRowCount: 3, monthlyGoodCount: 3, paginationComplete: true } },
     orders: { status: 'PARTIAL', providerDataset: { nonCanceledCount: 20, paginationComplete: false } },
   } } }
 
 test('channel list only credits complete datasets with a verified hotel binding', () => {
-  assert.equal(verifiedDatasets(view).join(','), '评价')
-  assert.equal(verifiedDatasets({ ...view, binding: null }).length, 0)
+  assert.equal(verifiedDatasets(view, reviewClock).join(','), '评价')
+  assert.equal(verifiedDatasets({ ...view, binding: null }, reviewClock).length, 0)
+  assert.equal(verifiedDatasets({ ...view, binding: { propertyName: '' } }, reviewClock).length, 0)
   assert.equal(verifiedDatasets({ ...view, latest: { ...view.latest, datasets: {
     reviews: { status: 'COMPLETE', publicationStatus: 'SOURCE_DATE_CONFIRMATION_REQUIRED' },
-  } } }).length, 0)
+  } } }, reviewClock).length, 0)
+  const oldSchema = { ...view, latest: { ...view.latest, datasets: {
+    reviews: { ...view.latest.datasets.reviews,
+      reviewMetrics: { ...view.latest.datasets.reviews.reviewMetrics, yesterdayGoodCount: undefined } },
+  } } }
+  assert.equal(verifiedDatasets(oldSchema, reviewClock).length, 0)
 })
 
 const todayClock = Date.parse('2026-12-10T12:00:00Z')
@@ -57,13 +71,15 @@ const todayDataset = {
   ],
 }
 const todayView = dataset => ({ ...view, status: 'SESSION_SAVED',
-  latest: { ...view.latest, datasets: { TODAY: dataset } } })
+  latest: { ...view.latest, completedAt: '2026-12-10T11:59:00Z', datasets: { TODAY: dataset } } })
 
 test('verified live Meituan today counts without status credit only business while total stays partial', () => {
   const onlyBusiness = todayView(todayDataset)
   assert.equal(Object.hasOwn(todayDataset, 'status'), false)
   assert.equal(verifiedDatasets(onlyBusiness, todayClock).join(','), '今日经营')
-  assert.equal(rowState({ hotel, platformCode: 'MEITUAN', view: onlyBusiness, accountError: false, cloudError: false }, todayClock).text, '部分已核验')
+  const state = rowState({ hotel, platformCode: 'MEITUAN', view: onlyBusiness, accountError: false, cloudError: false }, todayClock)
+  assert.equal(state.text, '今日部分数据已核验')
+  assert.equal(state.tone, 'warning')
   assert.equal(onlyBusiness.latest.status, 'PARTIAL')
   const zeroCounts = { ...todayDataset, cards: todayDataset.cards.map(card => ({ ...card, value: 0, displayValue: '0' })) }
   assert.equal(verifiedDatasets(todayView(zeroCounts), todayClock).join(','), '今日经营')
@@ -96,7 +112,9 @@ test('old, missing, inconsistent or future live dates cannot be credited as toda
   assert.equal(verifiedDatasets(todayView(todayDataset), Date.parse('2026-12-10T16:00:00Z')).length, 0,
     'Shanghai midnight retires the previous business day even before UTC date changes')
   const shanghaiMorning = { ...todayDataset, businessDate: '2026-12-11', observedAt: '2026-12-10T16:00:00Z', sourceUpdatedAt: '2026-12-10T16:00:00Z' }
-  assert.equal(verifiedDatasets(todayView(shanghaiMorning), Date.parse('2026-12-10T16:00:01Z')).join(','), '今日经营')
+  const newDay = { ...todayView(shanghaiMorning), latest: { ...todayView(shanghaiMorning).latest,
+    completedAt: '2026-12-10T16:00:00Z' } }
+  assert.equal(verifiedDatasets(newDay, Date.parse('2026-12-10T16:00:01Z')).join(','), '今日经营')
 })
 
 test('live cards require all three unique, integral counts and matching displayed values', () => {
@@ -111,9 +129,62 @@ test('live cards require all three unique, integral counts and matching displaye
 
 test('read failure and disabled hotel remain explicit even with a previous successful dataset', () => {
   const row = { hotel, platformCode: 'MEITUAN', view, accountError: false, cloudError: false }
-  assert.equal(rowState(row).text, '部分已核验')
-  assert.equal(rowState({ ...row, cloudError: true }).text, '状态读取失败')
-  assert.equal(rowState({ ...row, hotel: { ...hotel, collectionEnabled: false } }).text, '采集已停用')
+  assert.equal(rowState(row, reviewClock).text, '部分来源待核验')
+  assert.equal(rowState({ ...row, cloudError: true }, reviewClock).text, '状态读取失败')
+  assert.equal(rowState({ ...row, hotel: { ...hotel, collectionEnabled: false } }, reviewClock).text, '采集已停用')
+})
+
+test('a newer manual Meituan read supersedes an older automatic failure, but equal or newer failure remains visible', () => {
+  const latest = todayView(todayDataset)
+  const row = { hotel, platformCode: 'MEITUAN', accountError: false, cloudError: false,
+    view: { ...latest, lastAutomaticAttempt: { status: 'FAILED',
+      finishedAt: '2026-12-10T11:58:00Z', errorCode: 'MEITUAN_DATA_HTTP_403' } } }
+  assert.equal(row.view.lastAutomaticAttempt.status, 'FAILED', 'the recent-task record is not rewritten')
+  assert.equal(rowState(row, todayClock).text, '今日部分数据已核验')
+  assert.equal(rowState(row, todayClock).tone, 'warning')
+  for (const finishedAt of ['2026-12-10T11:59:00Z', '2026-12-10T12:00:00Z']) {
+    const failed = { ...row, view: { ...row.view, lastAutomaticAttempt: {
+      ...row.view.lastAutomaticAttempt, finishedAt } } }
+    assert.equal(rowState(failed, todayClock).text, '最近一轮失败')
+    assert.equal(rowState(failed, todayClock).tone, 'error')
+  }
+  assert.equal(rowState({ ...row, view: { ...row.view, status: 'COLLECTION_FAILED' } }, todayClock).text, '采集未完成')
+  assert.equal(rowState({ ...row, view: { ...row.view, status: 'COLLECTION_FAILED' } }, todayClock).tone, 'warning')
+})
+
+test('old and stale Meituan cards are not credited as current verified data', () => {
+  const current = todayView(todayDataset)
+  const oldSource = todayView({ ...todayDataset, sourceUpdatedAt: '2026-12-10T10:40:00Z' })
+  assert.equal(verifiedDatasets(oldSource, todayClock).length, 0)
+  assert.equal(rowState({ hotel, platformCode: 'MEITUAN', view: oldSource,
+    accountError: false, cloudError: false }, todayClock).text, '今日数据待更新')
+  const staleSnapshot = { ...current, latest: { ...current.latest, completedAt: '2026-12-10T08:59:00Z' } }
+  assert.equal(verifiedDatasets(staleSnapshot, todayClock).length, 0)
+  const priorDay = { ...current, latest: { ...current.latest, completedAt: '2026-12-09T11:59:00Z' } }
+  assert.equal(verifiedDatasets(priorDay, todayClock).length, 0)
+  assert.equal(rowState({ hotel, platformCode: 'MEITUAN', view: priorDay,
+    accountError: false, cloudError: false }, todayClock).tone, 'warning')
+})
+
+test('Ctrip needs five current complete sources for green; partial and prior-day results remain warning', () => {
+  const keys = ['inventory', 'reviews', 'traffic', 'ordersByBooking', 'ordersByArrival']
+  const current = { platformCode: 'CTRIP', status: 'SESSION_SAVED', binding: { propertyName: '测试店' },
+    latest: { status: 'COMPLETE', completedAt: '2026-12-10T11:59:00Z', datasets: Object.fromEntries(
+      keys.map(key => [key, { status: 'COMPLETE' }])) } }
+  const row = { hotel, platformCode: 'CTRIP', view: current, accountError: false, cloudError: false }
+  assert.equal(verifiedDatasets(current, todayClock).length, 5)
+  assert.equal(rowState(row, todayClock).tone, 'ok')
+  const partial = { ...current, latest: { ...current.latest, status: 'PARTIAL',
+    datasets: { ...current.latest.datasets, ordersByArrival: { status: 'PARTIAL' } } } }
+  assert.equal(verifiedDatasets(partial, todayClock).length, 4)
+  assert.equal(rowState({ ...row, view: partial }, todayClock).tone, 'warning')
+  const priorDay = { ...current, latest: { ...current.latest, completedAt: '2026-12-09T11:59:00Z' } }
+  assert.equal(verifiedDatasets(priorDay, todayClock).length, 0)
+  assert.equal(rowState({ ...row, view: priorDay }, todayClock).text, '云端数据待更新')
+  const oldFailure = { ...current, lastAutomaticAttempt: { status: 'FAILED', finishedAt: '2026-12-10T11:58:00Z' } }
+  assert.equal(rowState({ ...row, view: oldFailure }, todayClock).tone, 'ok')
+  const sameTimeFailure = { ...current, lastAutomaticAttempt: { status: 'FAILED', finishedAt: current.latest.completedAt } }
+  assert.equal(rowState({ ...row, view: sameTimeFailure }, todayClock).text, '最近一轮失败')
 })
 
 test('Fliggy and Douyin login trials never claim business collection is complete', () => {

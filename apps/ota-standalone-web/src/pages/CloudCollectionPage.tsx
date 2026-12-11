@@ -3,7 +3,9 @@ import { listOtaCloudAccounts, loadOtaCloudBrowsers, saveOtaCloudAccount,
   type OtaCloudAccountView, type OtaCloudBrowserView, type OtaCloudPlatformCode,
   type SimulationHotelView } from '../api/business'
 import { PlatformIcon } from '../components/ConsoleUi'
+import { cloudOperatingState, currentCloudDataView, verifiedMeituanToday } from '../domain/cloudOperatingData'
 import { OtaCloudBrowserPanel } from './OtaCloudBrowserPanel'
+import { previousDayGoodCount } from './otaReviewDashboard'
 
 export type CollectionTab = 'overview' | 'config' | 'records' | 'settings'
 const PLATFORMS: OtaCloudPlatformCode[] = ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN']
@@ -25,25 +27,26 @@ type Selection = { hotelId: string; platformCode: OtaCloudPlatformCode }
 const context = (hotel: SimulationHotelView) => ({ tenantId: hotel.tenantId, hotelId: hotel.hotelId })
 const timestamp = (value?: string | null) => value && Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '尚无记录'
-const verifiedDatasets = (view?: OtaCloudBrowserView, nowMs = Date.now()) => Object.entries(view?.binding && !loginOnlyPlatform(view.platformCode) ? view.latest?.datasets ?? {} : {})
-  .filter(([key, raw]) => {
-    const dataset = raw as { status?: string; publicationStatus?: string; provider?: string; period?: string;
-      businessDate?: string; observedAt?: string; sourceUpdatedAt?: string;
-      cards?: { id?: string; value?: number; displayValue?: string }[] }
-    if (key === 'TODAY') {
-      const observed = Date.parse(dataset?.observedAt ?? ''), updated = Date.parse(dataset?.sourceUpdatedAt ?? '')
-      if (view?.platformCode !== 'MEITUAN' || dataset?.provider !== 'MEITUAN' || dataset.period !== 'TODAY'
-        || dataset.publicationStatus !== 'VERIFIED_LIVE' || !Number.isFinite(nowMs)
-        || !Number.isFinite(observed) || !Number.isFinite(updated) || updated > observed || observed > nowMs) return false
-      const day = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
-      return dataset.businessDate === day(nowMs) && day(observed) === dataset.businessDate && day(updated) === dataset.businessDate
-        && Array.isArray(dataset.cards) && dataset.cards.length === 3
-        && ['EXPOSURE_UV', 'BROWSE_UV', 'PAID_ORDER_COUNT'].every(id => dataset.cards!.filter(card =>
-          card?.id === id && typeof card.value === 'number' && Number.isSafeInteger(card.value) && card.value >= 0
-          && card.displayValue === String(card.value)).length === 1)
-    }
-    return dataset?.status === 'COMPLETE' && dataset.publicationStatus !== 'SOURCE_DATE_CONFIRMATION_REQUIRED'
+const shanghaiDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
+const verifiedDatasets = (view?: OtaCloudBrowserView, nowMs = Date.now()) => {
+  if (!view?.binding?.propertyName?.trim() || !Number.isFinite(nowMs) || loginOnlyPlatform(view.platformCode)) return []
+  const completed = Date.parse(view.latest?.completedAt ?? '')
+  if (!Number.isFinite(completed) || completed > nowMs + 60_000
+    || nowMs - completed > 3 * 3600_000 || shanghaiDay(completed) !== shanghaiDay(nowMs)) return []
+  const datasets = currentCloudDataView(view, nowMs).latest?.datasets ?? {}
+  return Object.entries(datasets).filter(([key, raw]) => {
+    const dataset = raw as { status?: string; sourceUpdatedAt?: string;
+      reviewMetrics?: Parameters<typeof previousDayGoodCount>[0] }
+    if (view.platformCode === 'CTRIP') return ['inventory', 'reviews', 'traffic', 'ordersByBooking', 'ordersByArrival'].includes(key)
+      && dataset?.status === 'COMPLETE'
+    if (view.platformCode !== 'MEITUAN') return false
+    if (key === 'TODAY') return verifiedMeituanToday(view, nowMs)
+      && nowMs - Date.parse(dataset.sourceUpdatedAt ?? '') <= 70 * 60_000
+    if (key === 'reviews') return dataset?.status === 'COMPLETE'
+      && previousDayGoodCount(dataset.reviewMetrics) !== null
+    return key === 'BOOKING_HOURS' && dataset?.status === 'COMPLETE'
   }).map(([key]) => DATASETS[key] ?? '').filter(Boolean)
+}
 const rowState = (row: ChannelRow, nowMs = Date.now()) => {
   if (row.hotel.lifecycleStatus === 'DELETED' || !row.hotel.collectionEnabled) return { text: '采集已停用', tone: 'muted' }
   if (row.accountError || row.cloudError) return { text: '状态读取失败', tone: 'error' }
@@ -53,9 +56,16 @@ const rowState = (row: ChannelRow, nowMs = Date.now()) => {
   if (row.view?.status === 'STORE_UNVERIFIED' || row.view?.status === 'STORE_CONFIRMATION_REQUIRED') return { text: '门店待核对', tone: 'warning' }
   if (row.view?.status === 'LOGIN_REQUIRED') return { text: '等待官方验证', tone: 'warning' }
   if (row.view?.status === 'UNAVAILABLE') return { text: '云端暂不可用', tone: 'error' }
-  if (row.view?.lastAutomaticAttempt?.status === 'FAILED') return { text: '最近一轮失败', tone: 'error' }
-  if (verifiedDatasets(row.view, nowMs).length) return { text: row.view?.latest?.status === 'COMPLETE' ? '已采集' : '部分已核验', tone: 'ok' }
-  if (row.view?.binding) return { text: '已核对，待采集', tone: 'warning' }
+  const completed = Date.parse(row.view?.latest?.completedAt ?? '')
+  const failed = Date.parse(row.view?.lastAutomaticAttempt?.finishedAt ?? row.view?.lastAutomaticAttempt?.attemptedAt ?? '')
+  if (row.view?.lastAutomaticAttempt?.status === 'FAILED'
+    && (!Number.isFinite(completed) || !Number.isFinite(failed) || failed >= completed))
+    return { text: '最近一轮失败', tone: 'error' }
+  if (row.view?.status === 'COLLECTION_FAILED') return { text: '采集未完成', tone: 'warning' }
+  if (row.view?.binding?.propertyName?.trim()) {
+    const state = cloudOperatingState(row.view, nowMs)
+    if (state) return { text: state.label.replace(/^登录采集 · /, ''), tone: state.tone }
+  }
   if (row.account?.enabled && row.account.credentialsConfigured === false) return { text: '等待账号资料', tone: 'warning' }
   if (row.account || row.view) return { text: '待登录', tone: 'muted' }
   return { text: '待接入', tone: 'muted' }
