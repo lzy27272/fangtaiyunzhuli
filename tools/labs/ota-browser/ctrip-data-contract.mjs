@@ -215,8 +215,10 @@ export const normalizeCtripOrderPage = (root, hotelIds, basis, window) => {
   }
   checked('SOA_ENVELOPE', () => soaSuccess(root))
   const total = checked('TOTAL', () => count(root.total))
-  checked('ORDER_LIST', () => dataAssert(Array.isArray(root.orderList) && root.orderList.length <= 20 && root.orderList.length <= total))
-  const rows = root.orderList.map(row => {
+  // Official successful zero-order responses may omit the empty orderList.
+  const orderList = total === 0 && root.orderList === undefined ? [] : root.orderList
+  checked('ORDER_LIST', () => dataAssert(Array.isArray(orderList) && orderList.length <= 20 && orderList.length <= total))
+  const rows = orderList.map(row => {
     checked('HOTEL_SCOPE', () => dataAssert(hotelIds.includes(dataId(row.hotel)), 'CTRIP_DATA_SCOPE_MISMATCH'))
     const date = checked('ORDER_DATE', () => isoDay(basis === 'OrderDate' ? row.orderDate : row.arrival))
     if (basis === 'ArrivalDate') checked('ARRIVAL_WINDOW', () => dataAssert(date >= window.startDate && date <= window.endDate, 'CTRIP_DATA_DATE_MISMATCH'))

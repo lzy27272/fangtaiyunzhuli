@@ -333,16 +333,67 @@ test('empty orders are zero only with a successful envelope and independently ve
   assert.throws(() => normalizeCtripOrderPage({ total: 0, orderList: [] }, [internalId], 'OrderDate', window), /PROVIDER_REJECTED/)
 })
 
-test('order failure total zero flag uses strict numeric zero and never accepts a missing list', () => {
+test('official zero-order pages may omit the list only after successful envelope and strict total validation', () => {
+  for (const root of [soa({ total: 0 }), soa({ total: 0, orderList: undefined }), soa({ total: 0, orderList: [] })]) {
+    assert.deepEqual(normalizeCtripOrderPage(root, [internalId], 'OrderDate', window), { total: 0, rows: [] })
+  }
+  for (const root of [soa({ total: 1 }), soa({ total: '0' }), soa({}),
+    ...[null, {}, '', 0, false, [order(0)]].map(orderList => soa({ total: 0, orderList }))]) {
+    assert.throws(() => normalizeCtripOrderPage(root, [internalId], 'OrderDate', window), /SCHEMA_CHANGED/)
+  }
+  for (const root of [{ total: 0 }, soa({ total: 0, resStatus: { rcode: 500 } }),
+    soa({ total: 0, ResponseStatus: { Ack: 'Failure' } })]) {
+    assert.throws(() => normalizeCtripOrderPage(root, [internalId], 'OrderDate', window), /PROVIDER_REJECTED/)
+  }
+})
+
+test('omitted zero-order lists complete both bases with verified scope and no extra page reads', async () => {
+  const run = fixture({ read: async id => id === 'orders' ? soa({ total: 0 }) : undefined })
+  const result = await run.run()
+  assert.equal(result.status, 'COMPLETE')
+  for (const key of ['ordersByBooking', 'ordersByArrival']) {
+    const dataset = result.datasets[key]
+    assert.equal(dataset.status, 'COMPLETE'); assert.equal(dataset.diagnostics, undefined)
+    for (const field of ['totalRecords', 'fetchedRecords', 'uniqueOrders', 'effectiveOrders', 'roomNights']) assert.equal(dataset.data[field], 0)
+    assert.equal(dataset.data.pages, 1); assert.equal(dataset.data.paginationComplete, true); assert.equal(dataset.data.complete, true)
+  }
+  assert.equal(run.calls.filter(call => call.id === 'orders').length, 2)
+  const unscoped = fixture({ read: async id => id === 'catalog' ? {} : id === 'orders' ? soa({ total: 0 }) : undefined })
+  const blocked = await unscoped.run()
+  assert.equal(blocked.datasets.ordersByBooking.status, 'FAILED')
+  assert.equal(blocked.datasets.ordersByArrival.status, 'FAILED')
+  assert.equal(unscoped.calls.some(call => call.id === 'orders'), false)
+})
+
+test('invalid empty-order responses stay failed and a later zero total cannot complete an earlier positive total', async () => {
+  for (const root of [soa({ total: 0, orderList: null }), soa({ total: 0, orderList: {} }), soa({ total: 1 }), { total: 0 }]) {
+    const result = await fixture({ read: async id => id === 'orders' ? root : undefined }).run()
+    for (const key of ['ordersByBooking', 'ordersByArrival']) {
+      assert.equal(result.datasets[key].status, 'FAILED')
+      assert.equal(result.datasets[key].data, undefined)
+    }
+  }
+  const changed = fixture({ read: async (id, body) => id === 'orders' && body.orderQueryCondition.pageInfo.pageIndex === 1 ? soa({ total: 0 }) : undefined })
+  const result = await changed.run()
+  for (const key of ['ordersByBooking', 'ordersByArrival']) {
+    assert.equal(result.datasets[key].status, 'PARTIAL')
+    assert.equal(result.datasets[key].data.issue, 'TOTAL_CHANGED')
+    assert.equal(result.datasets[key].data.totalRecords, 21)
+    assert.equal(result.datasets[key].data.fetchedRecords, 20)
+    assert.equal(result.datasets[key].data.complete, false)
+  }
+})
+
+test('order failure total zero flag uses strict numeric zero while null lists remain invalid', () => {
   for (const total of [0, 123456789, '0', null, -1, 0.5, { PRIVATE_KEY: 'PRIVATE_VALUE' }]) {
-    assert.throws(() => normalizeCtripOrderPage(soa({ total }), [internalId], 'OrderDate', window), error => {
+    assert.throws(() => normalizeCtripOrderPage(soa({ total, orderList: null }), [internalId], 'OrderDate', window), error => {
       const valid = typeof total === 'number' && Number.isSafeInteger(total) && total >= 0
       assert.equal(error.message, 'CTRIP_DATA_SCHEMA_CHANGED')
       const detail = ctripFailureDiagnostics(error)
       assert.equal(detail.checkId, valid ? 'ORDER_LIST' : 'TOTAL')
       assert.equal(detail.fields.total.zero, total === 0)
       assert.equal(detail.fields.total.validCount, valid ? 1 : 0)
-      assert.equal(detail.fields.orderList.presentCount, 0)
+      assert.equal(detail.fields.orderList.presentCount, 1)
       assert.equal(JSON.stringify(detail).includes('123456789'), false)
       assert.equal(JSON.stringify(detail).includes('PRIVATE'), false)
       return true
