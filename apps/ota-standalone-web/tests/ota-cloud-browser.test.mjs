@@ -9,6 +9,7 @@ import { CLOUD_FORECAST_ACTOR_ID, CLOUD_SOURCE_ACTOR_ID, CLOUD_PILOTS, cloudNetw
   cloudScopesForHotel, validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { meituanRealtimeTimestamp } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 import { summarizeMeituanCommentPages } from '../../../tools/uat/meituan-comment-browser-collector.mjs'
+import { queryCloudHotelActive } from '../../../tools/uat/ota-cloud-hotel-active.mjs'
 
 const actorId = '90000000-0000-4000-8000-000000000001'
 const secondActor = '90000000-0000-4000-8000-000000000002'
@@ -98,6 +99,29 @@ test('002 Ctrip schedules its bound isolated session, preserves partial orders a
     assert.equal((await restarted.execute(request(pilot))).automationEnabled, true)
     assert.equal(await restarted.autoTick({ startup: true }), false)
   } finally { await restarted?.closeAll(); await f.cleanup() }
+})
+
+test('a brief hotel-active API restart recovers within one automatic slot', async () => {
+  const pilot = CLOUD_PILOTS.find(row => row.hotelCode === '002')
+  const clock = Date.parse('2026-12-09T02:26:00Z')
+  let automatic = false, interrupted = false, reads = 0
+  const f = await fixture({ automaticCollection: true, now: () => clock,
+    hotelActive: scope => queryCloudHotelActive(scope, { request: async () => {
+      if (automatic && !interrupted) { interrupted = true; throw new Error('connection refused') }
+      return { status: 204 }
+    }, wait: async () => {} }),
+    collect: async options => { reads++; return ctripResult(clock, options) } })
+  try {
+    const opened = await f.manager.execute(request(pilot, { action: 'open' }))
+    await f.manager.execute(request(pilot, { action: 'inspect', sessionId: opened.sessionId }))
+    await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
+    automatic = true
+    assert.equal(await f.manager.autoTick(), true)
+    assert.equal(interrupted, true)
+    assert.equal(reads, 1)
+    assert.equal((await f.manager.execute(request(pilot))).lastAutomaticAttempt.status, 'SUCCESS')
+    assert.equal(await f.manager.autoTick(), false)
+  } finally { await f.cleanup() }
 })
 
 test('unknown hotel activity after an automatic attempt starts records failure and continues to the next store', async () => {
