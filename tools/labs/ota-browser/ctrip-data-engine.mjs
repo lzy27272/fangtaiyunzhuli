@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CTRIP_DATA_RECIPES as RECIPES, dataAssert, ctripDataWindow, shiftDay,
   normalizeCtripCatalog, inventoryQuery, normalizeCtripInventory, normalizeCtripReviews,
-  ctripOrderQuery, normalizeCtripOrderPage, ctripOrderFailureDiagnostics, aggregateCtripOrders,
+  ctripOrderQuery, normalizeCtripOrderPage, ctripFailureDiagnostics, aggregateCtripOrders,
   normalizeCtripLiveTraffic, normalizeCtripTraffic } from './ctrip-data-contract.mjs'
 
 const ORIGIN = 'https://ebooking.ctrip.com'
@@ -106,9 +106,9 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
   const result = { version: 1, hotelId, profileId, startedAt: now().toISOString(),
     window, status: 'RUNNING', datasets: {}, verifiedRecipeCount: 0 }
   const verified = new Set(), recovered = new Set()
-  const orderFailures = new WeakMap()
+  const queryFailures = new WeakMap()
   const failureDetail = (error, checkId) => ({ errorCode: ctripDataError(error),
-    ...(ctripOrderFailureDiagnostics(error) ?? { checkId }) })
+    ...(ctripFailureDiagnostics(error) ?? { checkId }) })
   let requestCount = 0
   let orderPhase = null
   const notify = phase => {
@@ -135,9 +135,9 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
       return commit(await read(page, recipe, body))
     }
     try { return await attempt() } catch (error) {
-      if (id === 'orders') {
+      if (id === 'orders' || id === 'inventory') {
         if (error == null || !['object', 'function'].includes(typeof error)) error = new Error(ctripDataError(error))
-        orderFailures.set(error, { direct: failureDetail(error, 'DIRECT_READ') })
+        queryFailures.set(error, { direct: failureDetail(error, 'DIRECT_READ') })
       }
       if (fatal(error) || recovered.has(id)) throw error
       recovered.add(id); notify('REDISCOVERING')
@@ -151,8 +151,8 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
         checkId = 'DIRECT_RETRY'
         return await attempt()
       } catch (recoveryError) {
-        if (fatal(recoveryError) || id !== 'orders') throw recoveryError
-        orderFailures.set(error, { direct: failureDetail(error, 'DIRECT_READ'),
+        if (fatal(recoveryError) || (id !== 'orders' && id !== 'inventory')) throw recoveryError
+        queryFailures.set(error, { direct: failureDetail(error, 'DIRECT_READ'),
           rediscover: { stage: checkId, ...failureDetail(recoveryError, checkId) } })
         // A failed recovery must not replace the original provider/read/contract error.
         throw error
@@ -165,7 +165,7 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
     catch (error) {
       if (fatal(error)) throw error
       result.datasets[key] = { status: 'FAILED', error: ctripDataError(error) }
-      if (key.startsWith('ordersBy') && orderFailures.has(error)) result.datasets[key].diagnostics = orderFailures.get(error)
+      if ((key === 'inventory' || key.startsWith('ordersBy')) && queryFailures.has(error)) result.datasets[key].diagnostics = queryFailures.get(error)
     }
   }
   await assertScope()
@@ -176,8 +176,14 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
     catalog = await query('catalog', null, normalizeCtripCatalog)
     const inventoryWindow = { startDate: window.today, endDate: shiftDay(window.today, 13) }
     const rooms = []
-    for (const room of catalog.rooms) {
-      rooms.push(await query('inventory', inventoryQuery(room, inventoryWindow), root => normalizeCtripInventory(root, room, inventoryWindow)))
+    for (const [index, room] of catalog.rooms.entries()) {
+      try {
+        rooms.push(await query('inventory', inventoryQuery(room, inventoryWindow), root => normalizeCtripInventory(root, room, inventoryWindow)))
+      } catch (error) {
+        if (queryFailures.has(error)) queryFailures.set(error, { ...queryFailures.get(error),
+          roomOrdinal: index + 1, catalogRoomCount: catalog.rooms.length, completedRoomCount: rooms.length })
+        throw error
+      }
       await pace()
     }
     return { ...inventoryWindow, scope: 'CHANNEL_ROOM_STATUS', rooms }
@@ -214,7 +220,7 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
       // A missing catalog is unavailable scope evidence, not evidence of another
       // hotel. Fail orders without discarding independently validated reviews.
       try { dataAssert(catalog?.hotelIds?.length, 'CTRIP_DATA_SCHEMA_CHANGED') } catch (error) {
-        orderFailures.set(error, { direct: failureDetail(error, 'CATALOG_SCOPE') }); throw error
+        queryFailures.set(error, { direct: failureDetail(error, 'CATALOG_SCOPE') }); throw error
       }
       const rows = [], records = new Set()
       // OrderDate queries also return modification forms whose original orderDate

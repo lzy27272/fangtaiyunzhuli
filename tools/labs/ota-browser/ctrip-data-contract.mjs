@@ -24,6 +24,24 @@ const number = (value, max = Number.MAX_SAFE_INTEGER) => {
 }
 const count = value => { number(value); dataAssert(Number.isSafeInteger(value)); return value }
 const optionalCount = value => value == null ? null : count(value)
+const contractFailures = new WeakMap()
+export const ctripFailureDiagnostics = error => contractFailures.get(error)
+export const ctripOrderFailureDiagnostics = ctripFailureDiagnostics
+const diagnosticType = value => value === undefined ? 'missing' : value === null ? 'null'
+  : Array.isArray(value) ? 'array' : ['boolean', 'number', 'string', 'object'].includes(typeof value) ? typeof value : 'other'
+const passes = validate => value => { try { validate(value); return true } catch { return false } }
+const diagnosticField = (parents, key, valid) => {
+  const types = { missing: 0, null: 0, boolean: 0, number: 0, string: 0, array: 0, object: 0, other: 0 }
+  let presentCount = 0, validCount = 0
+  for (const parent of parents) {
+    const present = parent != null && Object.hasOwn(Object(parent), key)
+    const value = present ? parent[key] : undefined
+    if (present) presentCount++
+    types[diagnosticType(value)]++
+    if (present) { try { if (valid(value)) validCount++ } catch { /* malformed values remain invalid */ } }
+  }
+  return { presentCount, types, validCount }
+}
 export const isoDay = (value) => {
   dataAssert(typeof value === 'string' && /^\d{4}-\d{2}-\d{2}(?:$|[ T])/u.test(value))
   const day = value.slice(0, 10)
@@ -84,19 +102,56 @@ export const inventoryQuery = (room, window) => ({
   startDate: window.startDate, endDate: window.endDate, returnDateHead: true,
   enableBasicRoomQuantity: room.quantityEnabled, hideBasicSoldedQuantity: false,
 })
+const inventoryFailureStructure = (root, room, window) => {
+  let expected = []
+  try { expected = windowDays(window) } catch { /* an invalid request window has no expected dates */ }
+  const rows = Array.isArray(root?.otherData) ? root.otherData.slice(0, 90) : []
+  const dates = []
+  for (const row of rows) { try { dates.push(isoDay(row?.effectDate)) } catch { /* counted by effectDate validity */ } }
+  const unique = new Set(dates), expectedDates = new Set(expected)
+  const optionalQuantity = (key, enabledOnly = false) => {
+    const applicable = enabledOnly ? rows.filter(row => row?.enableBasicRoomQuantity === true && room.quantityEnabled === true) : rows
+    return { ...diagnosticField(rows, key, passes(optionalCount)), applicableCount: applicable.length,
+      validCount: applicable.filter(row => passes(optionalCount)(row?.[key])).length }
+  }
+  return { rootType: diagnosticType(root), fields: {
+    code: diagnosticField([root], 'code', value => value === 200),
+    returnCode: { ...diagnosticField([root], 'returnCode', value => value == null || value === 0),
+      validCount: root?.returnCode == null || root.returnCode === 0 ? 1 : 0 },
+    otherData: diagnosticField([root], 'otherData', value => Array.isArray(value) && value.length === expected.length),
+  }, expectedDayCount: expected.length, rowCount: rows.length,
+  rowsTruncated: Array.isArray(root?.otherData) && root.otherData.length > 90,
+  dateCounts: { validCount: dates.length, uniqueCount: unique.size,
+    inWindowCount: dates.filter(date => expectedDates.has(date)).length, duplicateCount: dates.length - unique.size,
+    coverageMatchCount: dates.sort().filter((date, i) => date === expected[i]).length },
+  rowFields: {
+    roomTypeID: diagnosticField(rows, 'roomTypeID', passes(value => dataAssert(dataId(value) === room.id))),
+    roomStatus: diagnosticField(rows, 'roomStatus', value => ['ROOMED', 'FULL'].includes(value)),
+    enableBasicRoomQuantity: diagnosticField(rows, 'enableBasicRoomQuantity', value => typeof value === 'boolean'),
+    effectDate: diagnosticField(rows, 'effectDate', passes(isoDay)),
+    canUsedQuantity: optionalQuantity('canUsedQuantity', true),
+    soldRoomQuantity: optionalQuantity('soldRoomQuantity'), roomQuantity: optionalQuantity('roomQuantity'),
+  } }
+}
 export const normalizeCtripInventory = (root, room, window) => {
-  inventorySuccess(root)
-  const expected = windowDays(window)
-  dataAssert(Array.isArray(root.otherData) && root.otherData.length === expected.length)
+  const checked = (checkId, operation) => {
+    try { return operation() } catch (error) {
+      contractFailures.set(error, { checkId, ...inventoryFailureStructure(root, room, window) }); throw error
+    }
+  }
+  checked('INVENTORY_ENVELOPE', () => inventorySuccess(root))
+  const expected = checked('INVENTORY_WINDOW', () => windowDays(window))
+  checked('INVENTORY_DAY_COUNT', () => dataAssert(Array.isArray(root.otherData) && root.otherData.length === expected.length))
   const rows = root.otherData.map(row => {
-    dataAssert(dataId(row.roomTypeID) === room.id, 'CTRIP_DATA_SCOPE_MISMATCH')
-    dataAssert(['ROOMED', 'FULL'].includes(row.roomStatus))
-    dataAssert(typeof row.enableBasicRoomQuantity === 'boolean')
-    return { date: isoDay(row.effectDate), status: row.roomStatus,
-      available: row.enableBasicRoomQuantity === true && room.quantityEnabled === true ? optionalCount(row.canUsedQuantity) : null,
-      sold: optionalCount(row.soldRoomQuantity), roomQuantity: optionalCount(row.roomQuantity) }
+    checked('INVENTORY_ROOM_SCOPE', () => dataAssert(dataId(row.roomTypeID) === room.id, 'CTRIP_DATA_SCOPE_MISMATCH'))
+    checked('INVENTORY_ROOM_STATUS', () => dataAssert(['ROOMED', 'FULL'].includes(row.roomStatus)))
+    checked('INVENTORY_QUANTITY_FLAG', () => dataAssert(typeof row.enableBasicRoomQuantity === 'boolean'))
+    return { date: checked('INVENTORY_EFFECT_DATE', () => isoDay(row.effectDate)), status: row.roomStatus,
+      available: checked('INVENTORY_AVAILABLE_COUNT', () => row.enableBasicRoomQuantity === true && room.quantityEnabled === true ? optionalCount(row.canUsedQuantity) : null),
+      sold: checked('INVENTORY_SOLD_COUNT', () => optionalCount(row.soldRoomQuantity)),
+      roomQuantity: checked('INVENTORY_ROOM_COUNT', () => optionalCount(row.roomQuantity)) }
   }).sort((a, b) => a.date.localeCompare(b.date))
-  dataAssert(rows.every((row, i) => row.date === expected[i]))
+  checked('INVENTORY_DATE_COVERAGE', () => dataAssert(rows.every((row, i) => row.date === expected[i])))
   return { id: room.id, name: room.name, days: rows }
 }
 export const normalizeCtripReviews = (rating, counts, scope, hotelId) => {
@@ -125,24 +180,8 @@ export const ctripOrderQuery = (basis, window, pageIndex) => {
 // Only the verified semantic status is eligible; new statuses never default to valid.
 const EFFECTIVE = new Set(['Receipt', 'CheckIn'])
 const EXCLUDED = new Set(['Canceled', 'Unprocess', 'Rejected'])
-const orderFailures = new WeakMap()
-export const ctripOrderFailureDiagnostics = error => orderFailures.get(error)
-const diagnosticType = value => value === undefined ? 'missing' : value === null ? 'null'
-  : Array.isArray(value) ? 'array' : ['boolean', 'number', 'string', 'object'].includes(typeof value) ? typeof value : 'other'
-const passes = validate => value => { try { validate(value); return true } catch { return false } }
 const orderFailureStructure = (root, hotelIds, basis, window) => {
-  const field = (parents, key, valid) => {
-    const types = { missing: 0, null: 0, boolean: 0, number: 0, string: 0, array: 0, object: 0, other: 0 }
-    let presentCount = 0, validCount = 0
-    for (const parent of parents) {
-      const present = parent != null && Object.hasOwn(Object(parent), key)
-      const value = present ? parent[key] : undefined
-      if (present) presentCount++
-      types[diagnosticType(value)]++
-      if (present) { try { if (valid(value)) validCount++ } catch { /* malformed values remain invalid */ } }
-    }
-    return { presentCount, types, validCount }
-  }
+  const field = diagnosticField
   const rows = Array.isArray(root?.orderList) ? root.orderList.slice(0, 20) : []
   const dateValid = key => passes(value => {
     const day = isoDay(value)
@@ -170,7 +209,7 @@ const orderFailureStructure = (root, hotelIds, basis, window) => {
 export const normalizeCtripOrderPage = (root, hotelIds, basis, window) => {
   const checked = (checkId, operation) => {
     try { return operation() } catch (error) {
-      orderFailures.set(error, { checkId, ...orderFailureStructure(root, hotelIds, basis, window) })
+      contractFailures.set(error, { checkId, ...orderFailureStructure(root, hotelIds, basis, window) })
       throw error
     }
   }

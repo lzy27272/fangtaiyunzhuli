@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { DatabaseSync } from 'node:sqlite'
 import { runInNewContext } from 'node:vm'
 import { CTRIP_DATA_RECIPES, ctripDataWindow, windowDays, normalizeCtripCatalog, normalizeCtripInventory,
-  normalizeCtripReviews, ctripOrderQuery, normalizeCtripOrderPage, ctripOrderFailureDiagnostics, aggregateCtripOrders, normalizeCtripTraffic } from '../../../tools/labs/ota-browser/ctrip-data-contract.mjs'
+  normalizeCtripReviews, ctripOrderQuery, normalizeCtripOrderPage, ctripOrderFailureDiagnostics, ctripFailureDiagnostics,
+  aggregateCtripOrders, normalizeCtripTraffic } from '../../../tools/labs/ota-browser/ctrip-data-contract.mjs'
 import { collectCtripData, fetchCtripData, ctripDataQueryMatches } from '../../../tools/labs/ota-browser/ctrip-data-engine.mjs'
 import { createCtripDataStore } from '../../../tools/labs/ota-browser/ctrip-data-store.mjs'
 
@@ -78,6 +79,63 @@ test('catalog establishes product hotel scope and inventory disabled zero stays 
   assert.throws(() => normalizeCtripInventory(missing, room, scope), /SCHEMA_CHANGED/)
 })
 
+test('inventory failures identify strict gates without retaining source fields or values', () => {
+  const room = { ...normalizeCtripCatalog(catalogRoot()).rooms[0], quantityEnabled: true }
+  const scope = { startDate: window.today, endDate: window.today }
+  const cases = [
+    [{ code: '200' }, {}, 'INVENTORY_ENVELOPE', 'PROVIDER_REJECTED'],
+    [{ otherData: [] }, {}, 'INVENTORY_DAY_COUNT', 'SCHEMA_CHANGED'],
+    [{}, { roomTypeID: 'PRIVATE_ID' }, 'INVENTORY_ROOM_SCOPE', 'SCHEMA_CHANGED'],
+    [{}, { roomTypeID: 999 }, 'INVENTORY_ROOM_SCOPE', 'SCOPE_MISMATCH'],
+    [{}, { roomStatus: 'PRIVATE_STATUS' }, 'INVENTORY_ROOM_STATUS', 'SCHEMA_CHANGED'],
+    [{}, { enableBasicRoomQuantity: 'PRIVATE_FLAG' }, 'INVENTORY_QUANTITY_FLAG', 'SCHEMA_CHANGED'],
+    [{}, { effectDate: 'PRIVATE_DATE' }, 'INVENTORY_EFFECT_DATE', 'SCHEMA_CHANGED'],
+    [{}, { canUsedQuantity: 'PRIVATE_COUNT' }, 'INVENTORY_AVAILABLE_COUNT', 'SCHEMA_CHANGED'],
+    [{}, { soldRoomQuantity: 'PRIVATE_COUNT' }, 'INVENTORY_SOLD_COUNT', 'SCHEMA_CHANGED'],
+    [{}, { roomQuantity: 'PRIVATE_COUNT' }, 'INVENTORY_ROOM_COUNT', 'SCHEMA_CHANGED'],
+    [{}, { effectDate: '2026-09-19' }, 'INVENTORY_DATE_COVERAGE', 'SCHEMA_CHANGED'],
+  ]
+  for (const [patch, rowPatch, checkId, code] of cases) {
+    const root = inventoryRoot(scope)
+    Object.assign(root.otherData[0], { enableBasicRoomQuantity: true, PRIVATE_KEY: 'PRIVATE_VALUE', ...rowPatch })
+    Object.assign(root, { PRIVATE_ROOT: 'PRIVATE_BODY', ...patch })
+    assert.throws(() => normalizeCtripInventory(root, room, scope), error => {
+      assert.equal(error.message, `CTRIP_DATA_${code}`)
+      const detail = ctripFailureDiagnostics(error)
+      assert.equal(detail.checkId, checkId)
+      assert.deepEqual(Object.keys(detail.fields), ['code', 'returnCode', 'otherData'])
+      assert.deepEqual(Object.keys(detail.rowFields), ['roomTypeID', 'roomStatus', 'enableBasicRoomQuantity', 'effectDate', 'canUsedQuantity', 'soldRoomQuantity', 'roomQuantity'])
+      for (const secret of ['PRIVATE', '<script>', 'ROOMED', '2026-09-18', '2026-09-19', room.name]) assert.equal(JSON.stringify(detail).includes(secret), false)
+      return true
+    })
+  }
+})
+
+test('inventory diagnostics preserve optional quantities, disabled availability and exact date coverage', () => {
+  const room = normalizeCtripCatalog(catalogRoot()).rooms[0]
+  const scope = { startDate: window.today, endDate: window.today }
+  const root = inventoryRoot(scope)
+  Object.assign(root.otherData[0], { canUsedQuantity: 'IGNORED', roomStatus: 'UNKNOWN' })
+  delete root.otherData[0].soldRoomQuantity; delete root.otherData[0].roomQuantity
+  assert.throws(() => normalizeCtripInventory(root, room, scope), error => {
+    const detail = ctripFailureDiagnostics(error)
+    assert.equal(detail.rowFields.canUsedQuantity.applicableCount, 0)
+    assert.equal(detail.rowFields.canUsedQuantity.validCount, 0)
+    assert.equal(detail.rowFields.soldRoomQuantity.types.missing, 1)
+    assert.equal(detail.rowFields.soldRoomQuantity.validCount, 1)
+    assert.equal(detail.rowFields.roomQuantity.validCount, 1)
+    return true
+  })
+  root.otherData[0].roomStatus = 'FULL'
+  assert.equal(normalizeCtripInventory(root, room, scope).days[0].available, null)
+  const twoDays = { startDate: window.today, endDate: '2026-09-19' }, duplicate = inventoryRoot(twoDays)
+  duplicate.otherData[1].effectDate = window.today
+  assert.throws(() => normalizeCtripInventory(duplicate, room, twoDays), error => {
+    assert.deepEqual(ctripFailureDiagnostics(error).dateCounts, { validCount: 2, uniqueCount: 1, inWindowCount: 2, duplicateCount: 1, coverageMatchCount: 1 })
+    return true
+  })
+})
+
 test('reviews are cumulative, bounded and scoped; private review text never leaves projection', () => {
   const scope = soa({ masterHotelId: hotelId, commentlist: [{ text: 'PRIVATE-REVIEW' }] })
   const data = normalizeCtripReviews(rating(), reviews(), scope, hotelId)
@@ -149,6 +207,7 @@ test('full collector produces both bases, complete pagination, only safe summari
   assert.equal(result.status, 'COMPLETE'); assert.equal(result.verifiedRecipeCount, 8)
   assert.equal(result.datasets.ordersByBooking.data.effectiveOrders, 21)
   assert.equal(result.datasets.ordersByArrival.data.roomNights, 42)
+  assert.equal(result.datasets.inventory.diagnostics, undefined)
   assert.equal(result.datasets.ordersByBooking.diagnostics, undefined)
   assert.equal(result.datasets.ordersByArrival.diagnostics, undefined)
   assert.ok(run.scopeChecks() >= run.calls.length * 2)
@@ -323,6 +382,38 @@ test('failed order recovery retains the direct provider error and the recovery e
   assert.equal(result.datasets.ordersByArrival.diagnostics.rediscover, undefined)
   assert.equal(run.discoveries(), 1)
   assert.equal(JSON.stringify(result).includes('PRIVATE'), false)
+})
+
+test('inventory failure keeps both errors and only a room ordinal after prior room success', async () => {
+  const run = fixture({ read: async (id, body) => {
+    if (id === 'catalog') {
+      const root = catalogRoot(); root.data.push({ ...root.data[0], basicRoomTypeID: 102, roomName: 'PRIVATE_ROOM' }); return root
+    }
+    if (id === 'inventory' && body.masterBasicRoomID === 102) return { code: 503, data: 'PRIVATE_HTML', PRIVATE_KEY: 'PRIVATE_VALUE' }
+  }, discover: async () => { throw new Error('CTRIP_DATA_SCHEMA_CHANGED') } })
+  const result = await run.run(), failed = result.datasets.inventory
+  assert.equal(failed.status, 'FAILED'); assert.equal(failed.error, 'CTRIP_DATA_PROVIDER_REJECTED')
+  assert.equal(failed.diagnostics.roomOrdinal, 2); assert.equal(failed.diagnostics.catalogRoomCount, 2)
+  assert.equal(failed.diagnostics.completedRoomCount, 1)
+  assert.equal(failed.diagnostics.direct.checkId, 'INVENTORY_ENVELOPE')
+  assert.equal(failed.diagnostics.direct.expectedDayCount, 14)
+  assert.equal(failed.diagnostics.rediscover.errorCode, 'CTRIP_DATA_SCHEMA_CHANGED')
+  assert.equal(failed.diagnostics.rediscover.stage, 'REDISCOVER')
+  assert.equal(result.datasets.ordersByBooking.status, 'COMPLETE')
+  assert.equal(result.datasets.ordersByArrival.status, 'COMPLETE')
+  assert.equal(result.verifiedRecipeCount, 8)
+  assert.equal(JSON.stringify(failed).includes('PRIVATE'), false)
+})
+
+test('inventory recovery uses the same strict parser, has no diagnostics on success and keeps scope failures fatal', async () => {
+  const recovered = fixture({ read: async id => id === 'inventory' ? {} : undefined,
+    discover: async () => ({ root: inventoryRoot({ startDate: window.today, endDate: '2026-10-01' }) }) })
+  const result = await recovered.run()
+  assert.equal(result.datasets.inventory.status, 'COMPLETE')
+  assert.equal(result.datasets.inventory.diagnostics, undefined)
+  const rejected = fixture({ read: async id => id === 'inventory' ? {} : undefined,
+    discover: async () => { throw new Error('CTRIP_DATA_SCOPE_MISMATCH') } })
+  await assert.rejects(rejected.run(), /CTRIP_DATA_SCOPE_MISMATCH/)
 })
 
 test('failed recovered responses and direct retries retain both contract checks, successful recovery has no diagnostics', async () => {
