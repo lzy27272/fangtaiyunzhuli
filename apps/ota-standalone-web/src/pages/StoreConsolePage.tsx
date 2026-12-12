@@ -15,7 +15,7 @@ import {
   triggerLiveCollection,
   triggerZhuzheShadowCollection,
   type BriefView,
-  type FliggyTrafficSnapshot,
+  type FliggyTrafficView,
   type HotelContext,
   type IncidentView,
   type MonitorView,
@@ -154,6 +154,16 @@ const platformStatuses = (sources: OtaSourceView[], views: OtaCloudBrowserView[]
     lastRefreshAt: source.lastRefreshAt as string | null,
   }))
   return !views.length && !readError ? legacy : preferBoundCloudStatuses(legacy, views, readError)
+}
+
+const retainLatestFliggySample = (current: FliggyTrafficView | null, incoming: FliggyTrafficView | null) => {
+  if (incoming?.state === 'VERIFIED' && current?.state === 'VERIFIED'
+    && incoming.binding.nativeHotelId === current.binding.nativeHotelId
+    && current.snapshot && (!incoming.snapshot
+      || Date.parse(current.snapshot.importedAt) > Date.parse(incoming.snapshot.importedAt))) {
+    return { ...incoming, snapshot: current.snapshot }
+  }
+  return incoming
 }
 
 const cloudStatusUnavailable = (views: OtaCloudBrowserView[] = []) =>
@@ -480,7 +490,7 @@ interface DetailData {
   configuration: SimulationConfiguration | null
   monitor: MonitorView | null
   otaSources: OtaSourceView[]
-  fliggyTraffic: FliggyTrafficSnapshot | null
+  fliggyTraffic: FliggyTrafficView | null
   fliggyReadError: boolean
   ctripCloud: OtaCloudBrowserView | null
   cloudViews: OtaCloudBrowserView[]
@@ -559,9 +569,7 @@ export function StoreDetailPage({
   const refreshSequenceRef = useRef(0)
   const contextKey = `${context.tenantId}\u0000${context.hotelId}`
   const zhuzhePilot = isZhuzhePilotStore(hotel)
-  const fliggyPilot = hotel.collectionEnabled && hotel.hotelCode === '009'
-    && hotel.tenantId === '10000000-0000-4000-8000-000000000001'
-    && hotel.hotelId === '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
+  const fliggyEnabled = hotel.collectionEnabled === true
 
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequenceRef.current
@@ -574,7 +582,7 @@ export function StoreDetailPage({
       loadTrustedDeviceStatus(context),
       loadOutboxPreview(context),
       loadOtaCloudBrowsers(context),
-      fliggyPilot ? loadFliggyTraffic(context) : Promise.resolve(null),
+      fliggyEnabled ? loadFliggyTraffic(context) : Promise.resolve(null),
     ])
     if (sequence !== refreshSequenceRef.current) return
     setData((current) => ({
@@ -593,13 +601,11 @@ export function StoreDetailPage({
           results[9].value.some(view => view.status === 'UNAVAILABLE')) : current.cloudViews,
       cloudReadError: results[9].status === 'rejected',
       fliggyTraffic: results[10].status === 'fulfilled'
-        && (!current.fliggyTraffic || (results[10].value
-          && Date.parse(results[10].value.importedAt) >= Date.parse(current.fliggyTraffic.importedAt)))
-        ? results[10].value : current.fliggyTraffic,
+        ? retainLatestFliggySample(current.fliggyTraffic, results[10].value) : current.fliggyTraffic,
       fliggyReadError: results[10].status === 'rejected',
     }))
     // Only count requests actually made for this store and role.
-    const actualResults = results.slice(0, fliggyPilot ? results.length : -1)
+    const actualResults = results.slice(0, fliggyEnabled ? results.length : -1)
     const requestedResults = canConfigure ? actualResults : actualResults.slice(1)
     const failures = requestedResults.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [])
@@ -617,7 +623,7 @@ export function StoreDetailPage({
       )
     }
     setLoading(false)
-  }, [canConfigure, context, fliggyPilot, hotel])
+  }, [canConfigure, context, fliggyEnabled, hotel])
 
   useEffect(() => {
     setTab(authorizedInitialTab)
@@ -857,7 +863,8 @@ export function StoreDetailPage({
     })
   }
 
-  const fliggyTraffic = fliggyPilot ? data.fliggyTraffic : null
+  const fliggyView = fliggyEnabled ? data.fliggyTraffic : null
+  const fliggyTraffic = fliggyView?.snapshot ?? null
   const failedFliggyOrder = fliggyTraffic ? data.otaSources.find(source =>
     source.platformCode === 'FLIGGY' && source.enabled && otaOperatingDataState(source).state === 'FAILED'
       && (source.lastSummary?.providerDataset?.dataset === 'ORDER'
@@ -995,9 +1002,17 @@ export function StoreDetailPage({
           </section> : null}
           <CloudOperatingDataPanel hotel={hotel} views={data.cloudViews} readError={data.cloudReadError}
             onOpenCollection={() => openCollection('ota')} />
-          {fliggyPilot ? <FliggyTrafficPanel key={contextKey} context={context} canConfigure={canConfigure}
+          {fliggyView?.state === 'WAITING_FOR_BINDING' ? <section className="content-panel ota-cloud-panel">
+            <div className="section-heading small"><div><h2>飞猪经营数据</h2><p>请先登录飞猪并核对官方门店。</p></div>
+              <button className="text-link" onClick={() => openCollection('ota', null, 'FLIGGY')} type="button">查看飞猪采集配置</button></div>
+            <Status tone="warning">门店待核对</Status>
+          </section> : null}
+          {fliggyView?.state === 'VERIFIED' ? <FliggyTrafficPanel key={contextKey} context={context} canConfigure={canConfigure}
+            hotelName={hotel.hotelName} binding={fliggyView.binding}
             snapshot={fliggyTraffic} readError={data.fliggyReadError} onRefresh={refresh}
-            onImported={snapshot => setData(current => ({ ...current, fliggyTraffic: snapshot, fliggyReadError: false }))} /> : null}
+            onImported={snapshot => setData(current => current.fliggyTraffic?.state === 'VERIFIED'
+              && current.fliggyTraffic.binding.nativeHotelId === snapshot.sample.nativeHotelId
+              ? { ...current, fliggyTraffic: { ...current.fliggyTraffic, snapshot }, fliggyReadError: false } : current)} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeOrders
             ? <GoldenSwanOrdersPanel summary={data.monitor.nativeOrders} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeForecast?.length

@@ -13,13 +13,18 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
   const root = await mkdtemp(join(tmpdir(), 'ota-cloud-api-'))
   const forecastHotelId = '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
   const tenantId = '10000000-0000-4000-8000-000000000001'
+  const fliggySecondHotel = '20000000-0000-4000-8000-000000000006'
+  await writeFile(join(root, 'fliggy-traffic-verified-bindings.json'), JSON.stringify([{
+    tenantId, hotelId: fliggySecondHotel, hotelCode: '006', nativeHotelId: '8321000099',
+    propertyName: 'Synthetic official hotel', verifiedAt: '2025-12-12',
+  }]))
   await writeFile(join(root, 'simulation-hotels.json'), JSON.stringify([
-    [forecastHotelId, '009'], ['20000000-0000-4000-8000-000000000002', '002'],
+    [forecastHotelId, '009'], ['20000000-0000-4000-8000-000000000002', '002'], [fliggySecondHotel, '006'],
   ].map(([hotelId, hotelCode]) => ({
     tenantId, hotelId, tenantCode: '001', tenantName: 'Synthetic tenant',
     hotelCode, hotelName: `Synthetic ${hotelCode}`, ownershipType: 'DIRECT',
     pmsSystemCode: 'LUOPAN_CLOUD', pmsSystemName: '罗盘PMS', timezone: 'Asia/Shanghai',
-    collectionEnabled: hotelCode === '009', rowVersion: 1, lifecycleStatus: 'PILOT', messageEnabled: false,
+    collectionEnabled: true, rowVersion: 1, lifecycleStatus: 'PILOT', messageEnabled: false,
     configuredMockConnectors: 0, simulationOnly: true,
   }))))
   const accessToken = randomUUID()
@@ -112,8 +117,31 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     })
     assert.equal((await fetch(api + fliggyPath)).status, 401)
     assert.equal((await fetch(api + fliggyPath, { headers: viewerAuth })).status, 404)
-    assert.equal((await fetch(api + wrongFliggyPath, { headers: auth })).status, 404)
-    assert.deepEqual(await (await fetch(api + fliggyPath, { headers: auth })).json(), { data: null })
+    const readFliggy = async (target, headers = auth) => {
+      const result = await fetch(api + target, { headers })
+      assert.equal(result.status, 200)
+      return (await result.json()).data
+    }
+    assert.deepEqual(await readFliggy(wrongFliggyPath), {
+      state: 'NOT_CONFIGURED', binding: null, snapshot: null,
+    })
+    const fliggyBefore = await readFliggy(fliggyPath)
+    assert.equal(fliggyBefore.state, 'VERIFIED')
+    assert.equal(fliggyBefore.binding.nativeHotelId, '5628079554')
+    assert.equal(fliggyBefore.snapshot, null)
+    const pendingSource = await fetch(api + path.replace('/ota-cloud-browser', '/ota-sources'), {
+      method: 'POST', headers: auth, body: JSON.stringify({ reasonCode: 'TEST_FLIGGY_PENDING_STORE',
+        sources: [{ sourceId: randomUUID(), displayName: '飞猪未核对源', platformCode: 'FLIGGY',
+          portalUrl: '', dataEndpointUrl: '', requestMethod: 'GET', requestPayloadJson: '',
+          enabled: true, pollIntervalMinutes: 120, rowVersion: 0 }] }),
+    })
+    assert.equal(pendingSource.status, 200)
+    assert.deepEqual(await readFliggy(wrongFliggyPath), {
+      state: 'WAITING_FOR_BINDING', binding: null, snapshot: null,
+    })
+    assert.equal((await fetch(api + wrongFliggyPath, {
+      method: 'POST', headers: auth, body: JSON.stringify(sample),
+    })).status, 409)
     assert.equal((await sendFliggy({ ...sample, nativeHotelId: '1111111111' })).status, 400)
     const imported = await sendFliggy(sample)
     assert.equal(imported.status, 200)
@@ -123,10 +151,30 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     const older = structuredClone(sample)
     older.overview[0].updatedAt = '2025-12-12T14:56:00+08:00'
     assert.equal((await sendFliggy(older)).status, 409)
-    assert.deepEqual((await (await fetch(api + fliggyPath, { headers: auth })).json()).data, saved)
-    const persisted = JSON.parse(await readFile(join(root, 'fliggy-traffic-sample.json'), 'utf8'))
+    assert.deepEqual((await readFliggy(fliggyPath)).snapshot, saved)
+    const oldPath = join(root, 'fliggy-traffic-sample.json')
+    const persisted = JSON.parse(await readFile(oldPath, 'utf8'))
     assert.equal(persisted.hotelId, forecastHotelId)
     assert.deepEqual(persisted.sample, saved.sample)
+    delete persisted.tenantId
+    await writeFile(oldPath, JSON.stringify(persisted))
+    assert.deepEqual((await readFliggy(fliggyPath)).snapshot, saved)
+
+    const anotherFliggyPath = fliggyPath.replace(forecastHotelId, fliggySecondHotel)
+    const another = await readFliggy(anotherFliggyPath)
+    assert.equal(another.state, 'VERIFIED')
+    assert.equal(another.binding.nativeHotelId, '8321000099')
+    assert.equal(another.snapshot, null)
+    const importAnother = sample => fetch(api + anotherFliggyPath, {
+      method: 'POST', headers: auth, body: JSON.stringify(sample),
+    })
+    assert.equal((await importAnother(sample)).status, 400)
+    const secondSample = structuredClone(sample)
+    secondSample.nativeHotelId = '8321000099'
+    secondSample.overview[0].metrics[0].own = 8.2
+    assert.equal((await importAnother(secondSample)).status, 200)
+    assert.equal((await readFliggy(anotherFliggyPath)).snapshot.sample.overview[0].metrics[0].own, 8.2)
+    assert.equal((await readFliggy(fliggyPath)).snapshot.sample.overview[0].metrics[0].own, 17.8)
     const hotelManager = await fetch(api + '/api/v1/auth/accounts', {
       method: 'POST', headers: auth, body: JSON.stringify({ username: 'fliggy-test-viewer',
         displayName: 'Fliggy test viewer', password: 'example-Fliggy-Viewer-Password-42',

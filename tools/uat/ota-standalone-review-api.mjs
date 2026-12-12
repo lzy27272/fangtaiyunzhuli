@@ -65,6 +65,7 @@ import { createReviewAuthStore } from './review-auth-store.mjs'
 import { createOtaCloudAccountStore } from './ota-cloud-account-store.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
 import { validateFliggyTrafficSample } from './fliggy-traffic-sample.mjs'
+import { fliggyTrafficBindingFor } from './fliggy-traffic-bindings.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
 import { collectMeituanLoginReview, isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
@@ -446,13 +447,9 @@ const pmsLoginSecretPath = dataPath
 const yilianRepairStatusPath = dataPath
   ? join(dirname(dataPath), 'yilian-cloud-repair-statuses.json')
   : null
-const fliggyTrafficPilot = Object.freeze({
-  tenantId: '10000000-0000-4000-8000-000000000001',
-  hotelId: '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9',
-  nativeHotelId: '5628079554',
-})
-const fliggyTrafficPath = dataPath
-  ? join(dirname(dataPath), 'fliggy-traffic-sample.json')
+const fliggyTrafficRoot = dataPath ? dirname(dataPath) : null
+const fliggyTrafficBindingsPath = fliggyTrafficRoot
+  ? join(fliggyTrafficRoot, 'fliggy-traffic-verified-bindings.json')
   : null
 const otaSourceConfigPath = dataPath
   ? join(dirname(dataPath), 'ota-source-configs.json')
@@ -4527,19 +4524,51 @@ const atomicWritePrivateJson = (targetPath, value) => {
   }
 }
 
-const fliggyTrafficValidation = { expectedNativeHotelId: fliggyTrafficPilot.nativeHotelId }
+const verifiedFliggyTrafficBinding = (hotel) => {
+  const records = fliggyTrafficBindingsPath && existsSync(fliggyTrafficBindingsPath)
+    ? JSON.parse(readFileSync(fliggyTrafficBindingsPath, 'utf8')) : []
+  return fliggyTrafficBindingFor(hotel, records)
+}
 
-const readFliggyTrafficSample = () => {
-  if (!fliggyTrafficPath) throw new Error('FLIGGY_TRAFFIC_UNAVAILABLE')
-  if (!existsSync(fliggyTrafficPath)) return null
-  const stored = JSON.parse(readFileSync(fliggyTrafficPath, 'utf8'))
-  if (stored?.hotelId !== fliggyTrafficPilot.hotelId
+const fliggyTrafficUsesLegacy = (binding) => binding.hotelId === '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
+  && binding.tenantId === '10000000-0000-4000-8000-000000000001' && binding.nativeHotelId === '5628079554'
+
+const fliggyTrafficPathFor = (binding) => {
+  if (!fliggyTrafficRoot) throw new Error('FLIGGY_TRAFFIC_UNAVAILABLE')
+  // The verified registry uses canonical UUIDs and digit-only native hotel IDs.
+  return fliggyTrafficUsesLegacy(binding)
+    ? join(fliggyTrafficRoot, 'fliggy-traffic-sample.json')
+    : join(fliggyTrafficRoot, 'fliggy-traffic-samples', binding.tenantId, binding.hotelId, binding.nativeHotelId + '.json')
+}
+
+const fliggyTrafficValidationFor = (binding) => ({ expectedNativeHotelId: binding.nativeHotelId })
+
+const readFliggyTrafficSample = (binding) => {
+  const file = fliggyTrafficPathFor(binding)
+  if (!existsSync(file)) return null
+  const stored = JSON.parse(readFileSync(file, 'utf8'))
+  if (stored?.hotelId !== binding.hotelId
+    || (stored.tenantId !== binding.tenantId && !(stored.tenantId == null && fliggyTrafficUsesLegacy(binding)))
     || typeof stored.importedAt !== 'string' || !Number.isFinite(Date.parse(stored.importedAt))) {
     throw new Error('FLIGGY_TRAFFIC_UNAVAILABLE')
   }
   return {
-    sample: validateFliggyTrafficSample(stored.sample, fliggyTrafficValidation),
+    sample: validateFliggyTrafficSample(stored.sample, fliggyTrafficValidationFor(binding)),
     importedAt: stored.importedAt,
+  }
+}
+
+const readFliggyTrafficView = (hotel, binding) => {
+  if (binding) return {
+    state: 'VERIFIED',
+    binding: { nativeHotelId: binding.nativeHotelId, propertyName: binding.propertyName, verifiedAt: binding.verifiedAt },
+    snapshot: readFliggyTrafficSample(binding),
+  }
+  return {
+    state: hotel.collectionEnabled && cloudAvailablePlatformsForHotel(hotel).includes('FLIGGY')
+      ? 'WAITING_FOR_BINDING' : 'NOT_CONFIGURED',
+    binding: null,
+    snapshot: null,
   }
 }
 
@@ -4569,8 +4598,8 @@ const fliggySampleLosesExistingData = (previous, next) => {
     || fliggySampleTimeGoesBack(previous.interfaceUpdatedAt, next.interfaceUpdatedAt)
 }
 
-const importFliggyTrafficSample = (sample) => {
-  const existing = readFliggyTrafficSample()
+const importFliggyTrafficSample = (sample, binding) => {
+  const existing = readFliggyTrafficSample(binding)
   if (existing && JSON.stringify(existing.sample) === JSON.stringify(sample)) {
     return { snapshot: existing, changed: false }
   }
@@ -4585,7 +4614,9 @@ const importFliggyTrafficSample = (sample) => {
     }
   }
   const snapshot = { sample, importedAt: new Date().toISOString() }
-  atomicWritePrivateJson(fliggyTrafficPath, { hotelId: fliggyTrafficPilot.hotelId, ...snapshot })
+  atomicWritePrivateJson(fliggyTrafficPathFor(binding), {
+    tenantId: binding.tenantId, hotelId: binding.hotelId, ...snapshot,
+  })
   return { snapshot, changed: true }
 }
 
@@ -15778,28 +15809,30 @@ const server = createServer(async (request, response) => {
       }
 
       if (suffix === '/fliggy-traffic' && ['GET', 'POST'].includes(request.method)) {
-        if (hotelId !== fliggyTrafficPilot.hotelId || selected.tenantId !== fliggyTrafficPilot.tenantId
-          || selected.hotelCode !== '009' || selected.collectionEnabled === false) {
-          json(response, 404, { code: 'FLIGGY_TRAFFIC_NOT_CONFIGURED' })
+        let binding
+        try {
+          binding = verifiedFliggyTrafficBinding(selected)
+          if (request.method === 'GET') {
+            json(response, 200, { data: readFliggyTrafficView(selected, binding) })
+            return
+          }
+        } catch {
+          json(response, 503, { code: 'FLIGGY_TRAFFIC_UNAVAILABLE' })
           return
         }
-        if (request.method === 'GET') {
-          try {
-            json(response, 200, { data: readFliggyTrafficSample() })
-          } catch {
-            json(response, 503, { code: 'FLIGGY_TRAFFIC_UNAVAILABLE' })
-          }
+        if (!binding) {
+          json(response, 409, { code: 'FLIGGY_TRAFFIC_BINDING_REQUIRED' })
           return
         }
         let sample
         try {
-          sample = validateFliggyTrafficSample(await readBody(request), fliggyTrafficValidation)
+          sample = validateFliggyTrafficSample(await readBody(request), fliggyTrafficValidationFor(binding))
         } catch {
           json(response, 400, { code: 'FLIGGY_TRAFFIC_SAMPLE_INVALID' })
           return
         }
         try {
-          const { snapshot, changed } = importFliggyTrafficSample(sample)
+          const { snapshot, changed } = importFliggyTrafficSample(sample, binding)
           if (changed) {
             try {
               auditSecurityEvent({

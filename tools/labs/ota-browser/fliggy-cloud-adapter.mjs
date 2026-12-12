@@ -1,4 +1,5 @@
 import { fliggyControlledLoginPolicy, fliggyLoginSelectors } from '../../uat/fliggy-controlled-login.mjs'
+import { projectFliggyOperatingResponse } from './fliggy-operating-projection.mjs'
 
 const PORTAL = fliggyControlledLoginPolicy.portalUrl
 const LOGIN_HOSTS = Object.freeze(['hotel.fliggy.com', 'login.taobao.com', 'pass.fliggy.com'])
@@ -10,6 +11,10 @@ const ORDER_API = 'mtop.taobao.hotel.ebooking.order.list.get'
 const REVIEW_API = 'mtop.taobao.hotel.ebooking.review.list.get'
 const ACCOUNT_SITE_API = 'mtop.trip.fuc.account.site.get'
 const LEGACY_REVIEW_PATH = '/ebooking/review/guestReviewV3.do'
+const VERIFIED_OPERATING_READ_PATHS = new Set([
+  '/ebooking/operation/board/queryTrafficInfo.do',
+  '/ebooking/operation/data/queryDataLatestTime.do',
+])
 const MAX_RESPONSE_BYTES = 512_000
 const MAX_ROWS = 5_000
 const nativeHotelId = value => typeof value === 'string' && /^[1-9]\d{0,15}$/u.test(value) ? value : null
@@ -127,6 +132,8 @@ export async function inspectFliggyBinding(page) {
 
 const observedKind = (url, method) => {
   if (!fliggyCloudNetworkAllowed(url.href, method)) return null
+  if (url.origin === 'https://hotel.fliggy.com' && method === 'GET'
+    && VERIFIED_OPERATING_READ_PATHS.has(url.pathname)) return 'OPERATING'
   if (url.hostname === SOURCE_HOST) {
     const api = url.searchParams.get('api')
     return api === ORDER_API ? 'ORDER' : api === REVIEW_API ? 'REVIEW' : null
@@ -141,6 +148,9 @@ export function projectFliggyObservedResponse({ requestUrl, method = 'GET', requ
   const url = safeUrl(requestUrl)
   const kind = url && observedKind(url, method)
   if (!kind || httpStatus !== 200) throw new Error('FLIGGY_DATA_RESPONSE_UNVERIFIED')
+  if (kind === 'OPERATING') return projectFliggyOperatingResponse({
+    requestUrl, method, httpStatus, root, expectedNativeHotelId,
+  })
   const expected = nativeHotelId(expectedNativeHotelId)
   if (!expected) throw new Error('FLIGGY_DATA_SCOPE_INVALID')
   let requestData

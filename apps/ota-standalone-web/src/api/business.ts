@@ -1576,7 +1576,17 @@ export interface FliggyTrafficSnapshot {
   importedAt: string
 }
 
-export function loadFliggyTraffic(context: HotelContext, signal?: AbortSignal): Promise<FliggyTrafficSnapshot | null> {
+export interface FliggyTrafficBinding {
+  nativeHotelId: string
+  propertyName: string
+  verifiedAt: string
+}
+
+export type FliggyTrafficView =
+  | { state: 'VERIFIED'; binding: FliggyTrafficBinding; snapshot: FliggyTrafficSnapshot | null }
+  | { state: 'NOT_CONFIGURED' | 'WAITING_FOR_BINDING'; binding: null; snapshot: null }
+
+export function loadFliggyTraffic(context: HotelContext, signal?: AbortSignal): Promise<FliggyTrafficView> {
   return authenticatedRequest(scopedPath(context, '/fliggy-traffic'), { signal })
 }
 

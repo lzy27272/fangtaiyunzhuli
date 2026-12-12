@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   importFliggyTraffic,
+  type FliggyTrafficBinding,
   type FliggyTrafficMetric,
   type FliggyTrafficPeriod,
   type FliggyTrafficSnapshot,
@@ -55,13 +56,16 @@ function importFailure(cause: unknown) {
   if (cause instanceof Error) {
     if (cause.message === 'FLIGGY_TRAFFIC_SAMPLE_INVALID') return '样本格式或门店不匹配，请核对后重试。'
     if (cause.message === 'FLIGGY_TRAFFIC_SAMPLE_STALE') return '后台已有较新的样本，旧样本无法覆盖。'
+    if (cause.message === 'FLIGGY_TRAFFIC_BINDING_REQUIRED') return '请先核对飞猪平台门店。'
   }
   return '导入失败，请刷新状态后重试。'
 }
 
-export function FliggyTrafficPanel({ context, canConfigure, snapshot, readError, onRefresh, onImported }: {
+export function FliggyTrafficPanel({ context, canConfigure, hotelName, binding, snapshot, readError, onRefresh, onImported }: {
   context: HotelContext
   canConfigure: boolean
+  hotelName: string
+  binding: FliggyTrafficBinding
   snapshot: FliggyTrafficSnapshot | null
   readError: boolean
   onRefresh: () => Promise<void>
@@ -130,7 +134,7 @@ export function FliggyTrafficPanel({ context, canConfigure, snapshot, readError,
     <div className="section-heading small">
       <div>
         <h2 id={`${id}-title`}><PlatformIcon name="FLIGGY" /> 飞猪经营数据</h2>
-        <p>归来 · 实采样本导入 · 北京时间</p>
+        <p>{hotelName} · {binding.propertyName} · 北京时间</p>
       </div>
       <button className="text-link" type="button" disabled={pending || refreshing} onClick={() => void refreshSample()}>刷新飞猪数据</button>
     </div>
