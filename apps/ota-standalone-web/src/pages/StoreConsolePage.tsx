@@ -3,6 +3,7 @@ import {
   listSimulationHotels,
   loadBriefs,
   loadConfiguration,
+  loadFliggyTraffic,
   loadIncidents,
   loadMonitor,
   loadOutboxPreview,
@@ -14,6 +15,7 @@ import {
   triggerLiveCollection,
   triggerZhuzheShadowCollection,
   type BriefView,
+  type FliggyTrafficSnapshot,
   type HotelContext,
   type IncidentView,
   type MonitorView,
@@ -478,6 +480,8 @@ interface DetailData {
   configuration: SimulationConfiguration | null
   monitor: MonitorView | null
   otaSources: OtaSourceView[]
+  fliggyTraffic: FliggyTrafficSnapshot | null
+  fliggyReadError: boolean
   ctripCloud: OtaCloudBrowserView | null
   cloudViews: OtaCloudBrowserView[]
   cloudReadError: boolean
@@ -492,6 +496,7 @@ interface DetailData {
 const emptyDetail: DetailData = {
   configuration: null, monitor: null, otaSources: [], ctripCloud: null,
   cloudViews: [], cloudReadError: false, wecom: null,
+  fliggyTraffic: null, fliggyReadError: false,
   briefs: [], incidents: [], roomTypes: null, trustedDeviceStatus: null,
   outbox: [],
 }
@@ -554,6 +559,9 @@ export function StoreDetailPage({
   const refreshSequenceRef = useRef(0)
   const contextKey = `${context.tenantId}\u0000${context.hotelId}`
   const zhuzhePilot = isZhuzhePilotStore(hotel)
+  const fliggyPilot = hotel.collectionEnabled && hotel.hotelCode === '009'
+    && hotel.tenantId === '10000000-0000-4000-8000-000000000001'
+    && hotel.hotelId === '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
 
   const refresh = useCallback(async () => {
     const sequence = ++refreshSequenceRef.current
@@ -566,6 +574,7 @@ export function StoreDetailPage({
       loadTrustedDeviceStatus(context),
       loadOutboxPreview(context),
       loadOtaCloudBrowsers(context),
+      fliggyPilot ? loadFliggyTraffic(context) : Promise.resolve(null),
     ])
     if (sequence !== refreshSequenceRef.current) return
     setData((current) => ({
@@ -583,11 +592,14 @@ export function StoreDetailPage({
         ? retainCloudViewsOnReadError(current.cloudViews, results[9].value,
           results[9].value.some(view => view.status === 'UNAVAILABLE')) : current.cloudViews,
       cloudReadError: results[9].status === 'rejected',
+      fliggyTraffic: results[10].status === 'fulfilled'
+        && (!current.fliggyTraffic || (results[10].value
+          && Date.parse(results[10].value.importedAt) >= Date.parse(current.fliggyTraffic.importedAt)))
+        ? results[10].value : current.fliggyTraffic,
+      fliggyReadError: results[10].status === 'rejected',
     }))
-    // Non-admins intentionally skip configuration. Exclude that synthetic
-    // fulfilled result so a complete failure of their eight real reads is not
-    // incorrectly reported as success.
-    const actualResults = results
+    // Only count requests actually made for this store and role.
+    const actualResults = results.slice(0, fliggyPilot ? results.length : -1)
     const requestedResults = canConfigure ? actualResults : actualResults.slice(1)
     const failures = requestedResults.flatMap((result) =>
       result.status === 'rejected' ? [result.reason] : [])
@@ -605,7 +617,7 @@ export function StoreDetailPage({
       )
     }
     setLoading(false)
-  }, [canConfigure, context, hotel])
+  }, [canConfigure, context, fliggyPilot, hotel])
 
   useEffect(() => {
     setTab(authorizedInitialTab)
@@ -845,6 +857,28 @@ export function StoreDetailPage({
     })
   }
 
+  const fliggyTraffic = fliggyPilot ? data.fliggyTraffic : null
+  const failedFliggyOrder = fliggyTraffic ? data.otaSources.find(source =>
+    source.platformCode === 'FLIGGY' && source.enabled && otaOperatingDataState(source).state === 'FAILED'
+      && (source.lastSummary?.providerDataset?.dataset === 'ORDER'
+        || (source.lastSummary?.providerDataset?.dataset !== 'REVIEW' && /订单/u.test(source.displayName)))) : null
+  const detailPlatformStatuses = platformStatuses(data.otaSources, data.cloudViews, data.cloudReadError)
+    .map(source => source.platformCode === 'FLIGGY' && failedFliggyOrder ? {
+      ...source, sourceId: failedFliggyOrder.sourceId, lastRefreshAt: failedFliggyOrder.lastRefreshAt,
+      state: { tone: 'error' as const, label: failedFliggyOrder.lastErrorCode === 'OTA_FLIGGY_SESSION_INVALID' ? '订单会话已失效' : '订单采集异常' },
+    } : source)
+
+  const openFliggyTraffic = () => {
+    setTab('overview')
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        const target = document.getElementById('fliggy-traffic-panel')
+        target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+        target?.focus({ preventScroll: true })
+      })
+    })
+  }
+
   const openOtaSource = (sourceId?: string) => {
     const source = sourceId
       ? data.otaSources.find((candidate) => candidate.sourceId === sourceId)
@@ -890,7 +924,13 @@ export function StoreDetailPage({
           else if (pmsRepair.required || !canConfigure) openRepair()
           else openCollection('pms')
         }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
-        {platformStatuses(data.otaSources, data.cloudViews, data.cloudReadError).map((source) => <button className="channel-status-link" key={source.platformCode} onClick={() => openCollection('ota', source.sourceId, source.platformCode)} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={source.state.tone}>{sourceDisplayName(source.platformCode)} · {source.state.label}</Status></button>)}
+        {fliggyTraffic ? <button className="channel-status-link" onClick={openFliggyTraffic} type="button">
+          <PlatformIcon name="FLIGGY" />
+          <Status tone={data.fliggyReadError ? 'warning' : 'info'}>
+            飞猪 · {data.fliggyReadError ? '经营样本读取失败' : '经营样本已入库'}
+          </Status>
+        </button> : null}
+        {detailPlatformStatuses.map((source) => <button className="channel-status-link" key={source.platformCode} onClick={() => openCollection('ota', source.sourceId, source.platformCode)} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={source.state.tone}>{sourceDisplayName(source.platformCode)} · {source.state.label}</Status></button>)}
         {data.cloudReadError || cloudStatusUnavailable(data.cloudViews)
           ? <span role="status"><Status tone="warning">云端采集 · 状态读取失败</Status></span> : null}
         <button className="channel-status-link" onClick={() => setTab(broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
@@ -955,10 +995,9 @@ export function StoreDetailPage({
           </section> : null}
           <CloudOperatingDataPanel hotel={hotel} views={data.cloudViews} readError={data.cloudReadError}
             onOpenCollection={() => openCollection('ota')} />
-          {hotel.collectionEnabled && hotel.hotelCode === '009'
-            && hotel.tenantId === '10000000-0000-4000-8000-000000000001'
-            && hotel.hotelId === '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
-            ? <FliggyTrafficPanel key={contextKey} context={context} canConfigure={canConfigure} /> : null}
+          {fliggyPilot ? <FliggyTrafficPanel key={contextKey} context={context} canConfigure={canConfigure}
+            snapshot={fliggyTraffic} readError={data.fliggyReadError} onRefresh={refresh}
+            onImported={snapshot => setData(current => ({ ...current, fliggyTraffic: snapshot, fliggyReadError: false }))} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeOrders
             ? <GoldenSwanOrdersPanel summary={data.monitor.nativeOrders} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeForecast?.length
@@ -977,7 +1016,7 @@ export function StoreDetailPage({
               <div className="section-heading small"><div><h2>数据连接</h2><p>连接状态与最近同步时间</p></div><button className="text-link" onClick={() => canConfigure ? setTab('collection') : openRepair()} type="button">{canConfigure ? '查看配置' : repairTabLabel}</button></div>
               <div className="connection-table">
                 <div><strong className="connection-name"><PlatformIcon name="PMS" />{pmsDisplayName(hotel)}</strong><Status tone={pms.tone}>{pms.label}</Status><span>{formatTime(latestPmsCollectionAt)}</span></div>
-                {platformStatuses(data.otaSources, data.cloudViews, data.cloudReadError).map((source) => <div key={source.platformCode}><strong className="connection-name"><PlatformIcon name={source.platformCode as PlatformIconName} />{sourceDisplayName(source.platformCode)}</strong><Status tone={source.state.tone}>{source.state.label}</Status><span>{formatTime(source.lastRefreshAt)}</span></div>)}
+                {detailPlatformStatuses.map((source) => <div key={source.platformCode}><strong className="connection-name"><PlatformIcon name={source.platformCode as PlatformIconName} />{sourceDisplayName(source.platformCode)}</strong><Status tone={source.state.tone}>{source.state.label}</Status><span>{formatTime(source.lastRefreshAt)}</span></div>)}
               </div>
             </section>
             <section className="content-panel">

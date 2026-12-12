@@ -1,7 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import {
   importFliggyTraffic,
-  loadFliggyTraffic,
   type FliggyTrafficMetric,
   type FliggyTrafficPeriod,
   type FliggyTrafficSnapshot,
@@ -60,37 +59,36 @@ function importFailure(cause: unknown) {
   return '导入失败，请刷新状态后重试。'
 }
 
-export function FliggyTrafficPanel({ context, canConfigure }: { context: HotelContext; canConfigure: boolean }) {
+export function FliggyTrafficPanel({ context, canConfigure, snapshot, readError, onRefresh, onImported }: {
+  context: HotelContext
+  canConfigure: boolean
+  snapshot: FliggyTrafficSnapshot | null
+  readError: boolean
+  onRefresh: () => Promise<void>
+  onImported: (snapshot: FliggyTrafficSnapshot) => void
+}) {
   const { tenantId, hotelId } = context
   const id = useId()
-  const [snapshot, setSnapshot] = useState<FliggyTrafficSnapshot | null>(null)
   const [period, setPeriod] = useState<FliggyTrafficPeriod>('TODAY')
-  const [loading, setLoading] = useState(true)
-  const [readError, setReadError] = useState(false)
-  const [reloadCount, setReloadCount] = useState(0)
+  const [refreshing, setRefreshing] = useState(false)
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null)
   const writeRef = useRef<AbortController | null>(null)
 
-  useEffect(() => {
-    const controller = new AbortController()
-    setLoading(true)
-    setReadError(false)
-    void loadFliggyTraffic({ tenantId, hotelId }, controller.signal).then(value => {
-      if (!controller.signal.aborted) setSnapshot(value)
-    }).catch(() => {
-      if (!controller.signal.aborted) setReadError(true)
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false)
-    })
-    return () => controller.abort()
-  }, [tenantId, hotelId, reloadCount])
-
   useEffect(() => () => writeRef.current?.abort(), [tenantId, hotelId])
+
+  const refreshSample = async () => {
+    setRefreshing(true)
+    try {
+      await onRefresh()
+    } finally {
+      setRefreshing(false)
+    }
+  }
 
   const submitSample = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (!canConfigure || loading || writeRef.current) return
+    if (!canConfigure || refreshing || writeRef.current) return
     const form = event.currentTarget
     const file = new FormData(form).get('sample')
     if (!(file instanceof File) || !file.size || file.size > maxSampleBytes) {
@@ -113,8 +111,7 @@ export function FliggyTrafficPanel({ context, canConfigure }: { context: HotelCo
       if (controller.signal.aborted) return
       const imported = await importFliggyTraffic({ tenantId, hotelId }, sample, controller.signal)
       if (controller.signal.aborted) return
-      setSnapshot(imported)
-      setReadError(false)
+      onImported(imported)
       form.reset()
       setMessage({ text: '飞猪经营样本已导入。' })
     } catch (cause) {
@@ -129,21 +126,21 @@ export function FliggyTrafficPanel({ context, canConfigure }: { context: HotelCo
   const overview = sample?.overview.find(item => item.period === period)
   const periodLabel = periods.find(item => item.value === period)?.label
 
-  return <section className="content-panel native-pms-report" aria-labelledby={`${id}-title`}>
+  return <section className="content-panel native-pms-report" id="fliggy-traffic-panel" tabIndex={-1} aria-labelledby={`${id}-title`}>
     <div className="section-heading small">
       <div>
         <h2 id={`${id}-title`}><PlatformIcon name="FLIGGY" /> 飞猪经营数据</h2>
         <p>归来 · 实采样本导入 · 北京时间</p>
       </div>
-      <button className="text-link" type="button" disabled={pending || loading} onClick={() => setReloadCount(count => count + 1)}>刷新飞猪数据</button>
+      <button className="text-link" type="button" disabled={pending || refreshing} onClick={() => void refreshSample()}>刷新飞猪数据</button>
     </div>
-    {loading ? <p role="status">正在读取飞猪经营数据…</p> : null}
+    {refreshing ? <p role="status">正在读取飞猪经营数据…</p> : null}
     {readError ? <p className="inline-message error" role="status">{snapshot ? '刷新失败，仍显示上次读取的样本。' : '飞猪经营数据读取失败，请刷新重试。'}</p> : null}
-    {!loading && !readError && !snapshot ? <p>尚未导入飞猪经营样本。</p> : null}
+    {!refreshing && !readError && !snapshot ? <p>尚未导入飞猪经营样本。</p> : null}
     {canConfigure ? <form className="fliggy-sample-form" onSubmit={event => void submitSample(event)}>
       <label htmlFor={`${id}-sample`}>飞猪经营样本（JSON）</label>
-      <input id={`${id}-sample`} name="sample" type="file" accept=".json,application/json" required disabled={pending || loading} />
-      <button className="quiet-button" type="submit" disabled={pending || loading}>{pending ? '正在导入…' : '导入经营样本'}</button>
+      <input id={`${id}-sample`} name="sample" type="file" accept=".json,application/json" required disabled={pending || refreshing} />
+      <button className="quiet-button" type="submit" disabled={pending || refreshing}>{pending ? '正在导入…' : '导入经营样本'}</button>
     </form> : null}
     {message ? <p className={`inline-message ${message.error ? 'error' : 'success'}`} role={message.error ? 'alert' : 'status'}>{message.text}</p> : null}
 
