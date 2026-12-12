@@ -290,7 +290,7 @@ test('Golden Swan readiness requires real current-store provenance and preserves
     '../api/trustedDevice': {}, '../components/ConsoleUi': {}, '../ui/businessDisplay': {},
     './HistoryPage': {}, './HotSellingRoomConfigPanel': {}, './MappingTargetPage': {},
     './MeituanCloudPilotSummary': {}, './OtaCloudBrowserPanel': {}, '../domain/ctripCloud': {},
-    '../domain/cloudOperatingData': {}, './CloudOperatingDataPanel': {},
+    '../domain/cloudOperatingData': {}, './CloudOperatingDataPanel': {}, './FliggyTrafficPanel': {},
     './GoldenSwanOrdersPanel': {}, './GoldenSwanForecastPanel': {},
     './OtaOperatingDataPanel': {}, './ReportSourceConfigPage': {},
     './OtaSourceConfigPanel': {}, './StoreRepairPanel': {}, './ZhuzheShadowStatusPanel': {}, './StoreDeletionButton': {},

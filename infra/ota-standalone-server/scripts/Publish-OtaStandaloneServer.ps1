@@ -119,6 +119,7 @@ $runtimeSourcePaths = @(
     'tools/uat/ota-cloud-account-store.mjs',
     'tools/uat/ota-cloud-account-import.mjs',
     'tools/uat/ota-cloud-login-fill.mjs',
+    'tools/uat/fliggy-traffic-sample.mjs',
     'tools/uat/ota-cloud-browser-client.mjs',
     'tools/uat/ota-cloud-browser.mjs',
     'tools/uat/ota-cloud-hotel-active.mjs',

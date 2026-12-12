@@ -1545,6 +1545,47 @@ export interface OtaCloudBrowserView {
 export function loadOtaCloudBrowsers(context: HotelContext, signal?: AbortSignal): Promise<OtaCloudBrowserView[]> {
   return authenticatedRequest(scopedPath(context, '/ota-cloud-browser'), { signal })
 }
+
+export type FliggyTrafficPeriod = 'TODAY' | 'YESTERDAY' | 'LAST_7_DAYS' | 'LAST_30_DAYS'
+type FliggyConversionCode = 'BROWSE_CONVERSION' | 'BOOKING_CONVERSION'
+type FliggyTrafficCode = FliggyConversionCode | 'LIST_EXPOSURE' | 'DETAIL_EXPOSURE' | 'ONLINE_BOOKING_PEOPLE'
+
+export interface FliggyTrafficMetric<T extends FliggyTrafficCode = FliggyTrafficCode> {
+  code: T
+  own: number
+  peer: number
+}
+
+export interface FliggyTrafficSample {
+  version: 1
+  nativeHotelId: string
+  businessDate: string
+  overview: {
+    period: FliggyTrafficPeriod
+    dataDate: string
+    updatedAt: string | null
+    metrics: FliggyTrafficMetric<FliggyConversionCode>[]
+  }[]
+  traffic: { dataDate: string; metrics: FliggyTrafficMetric[] } | null
+  trend: { date: string; previousDate: string; own: number; peer: number; previous: number }[]
+  interfaceUpdatedAt: string | null
+}
+
+export interface FliggyTrafficSnapshot {
+  sample: FliggyTrafficSample
+  importedAt: string
+}
+
+export function loadFliggyTraffic(context: HotelContext, signal?: AbortSignal): Promise<FliggyTrafficSnapshot | null> {
+  return authenticatedRequest(scopedPath(context, '/fliggy-traffic'), { signal })
+}
+
+export function importFliggyTraffic(context: HotelContext, sample: unknown, signal?: AbortSignal): Promise<FliggyTrafficSnapshot> {
+  return authenticatedRequest(scopedPath(context, '/fliggy-traffic'), {
+    method: 'POST', headers: writeHeaders(), body: JSON.stringify(sample), signal,
+  })
+}
+
 export function listOtaCloudAccounts(context: HotelContext, signal?: AbortSignal): Promise<OtaCloudAccountView[]> {
   return authenticatedRequest(scopedPath(context, '/ota-cloud-accounts'), { signal })
 }

@@ -68,6 +68,7 @@ import { GoldenSwanOrdersPanel } from './GoldenSwanOrdersPanel'
 import { GoldenSwanForecastPanel } from './GoldenSwanForecastPanel'
 import { OtaOperatingDataPanel } from './OtaOperatingDataPanel'
 import { CloudOperatingDataPanel } from './CloudOperatingDataPanel'
+import { FliggyTrafficPanel } from './FliggyTrafficPanel'
 import {
   groupOtaOperatingSources,
   latestSuccessfulCollectionAt,
@@ -954,6 +955,10 @@ export function StoreDetailPage({
           </section> : null}
           <CloudOperatingDataPanel hotel={hotel} views={data.cloudViews} readError={data.cloudReadError}
             onOpenCollection={() => openCollection('ota')} />
+          {hotel.collectionEnabled && hotel.hotelCode === '009'
+            && hotel.tenantId === '10000000-0000-4000-8000-000000000001'
+            && hotel.hotelId === '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9'
+            ? <FliggyTrafficPanel key={contextKey} context={context} canConfigure={canConfigure} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeOrders
             ? <GoldenSwanOrdersPanel summary={data.monitor.nativeOrders} /> : null}
           {hasGoldenSwanSnapshot(hotel, data.monitor) && data.monitor?.nativeForecast?.length

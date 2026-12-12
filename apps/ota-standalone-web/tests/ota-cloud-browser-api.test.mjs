@@ -19,7 +19,7 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     tenantId, hotelId, tenantCode: '001', tenantName: 'Synthetic tenant',
     hotelCode, hotelName: `Synthetic ${hotelCode}`, ownershipType: 'DIRECT',
     pmsSystemCode: 'LUOPAN_CLOUD', pmsSystemName: '罗盘PMS', timezone: 'Asia/Shanghai',
-    collectionEnabled: false, rowVersion: 1, lifecycleStatus: 'PILOT', messageEnabled: false,
+    collectionEnabled: hotelCode === '009', rowVersion: 1, lifecycleStatus: 'PILOT', messageEnabled: false,
     configuredMockConnectors: 0, simulationOnly: true,
   }))))
   const accessToken = randomUUID()
@@ -98,6 +98,48 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     const reviewStatus = (await (await fetch(api + sourcesPath, { headers: auth })).json()).data[0]
     assert.equal(reviewStatus.lastErrorCode, 'OTA_CLOUD_UNAVAILABLE')
     assert.equal(reviewStatus.lastRefreshStatus, 'FAILED')
+
+    const fliggyPath = forecastPath.replace('/ota-hourly-forecast', '/fliggy-traffic')
+    const wrongFliggyPath = path.replace('/ota-cloud-browser', '/fliggy-traffic')
+    const sample = {
+      version: 1, nativeHotelId: '5628079554', businessDate: '2025-12-12',
+      overview: [{ period: 'TODAY', dataDate: '2025-12-12', updatedAt: '2025-12-12T14:57:00+08:00',
+        metrics: [{ code: 'BROWSE_CONVERSION', own: 17.8, peer: 30.6 }] }],
+      traffic: null, trend: [], interfaceUpdatedAt: null,
+    }
+    const sendFliggy = (body, headers = auth) => fetch(api + fliggyPath, {
+      method: 'POST', headers, body: JSON.stringify(body),
+    })
+    assert.equal((await fetch(api + fliggyPath)).status, 401)
+    assert.equal((await fetch(api + fliggyPath, { headers: viewerAuth })).status, 404)
+    assert.equal((await fetch(api + wrongFliggyPath, { headers: auth })).status, 404)
+    assert.deepEqual(await (await fetch(api + fliggyPath, { headers: auth })).json(), { data: null })
+    assert.equal((await sendFliggy({ ...sample, nativeHotelId: '1111111111' })).status, 400)
+    const imported = await sendFliggy(sample)
+    assert.equal(imported.status, 200)
+    const saved = (await imported.json()).data
+    assert.equal(saved.sample.overview[0].metrics[0].own, 17.8)
+    assert.deepEqual((await (await sendFliggy(sample)).json()).data, saved)
+    const older = structuredClone(sample)
+    older.overview[0].updatedAt = '2025-12-12T14:56:00+08:00'
+    assert.equal((await sendFliggy(older)).status, 409)
+    assert.deepEqual((await (await fetch(api + fliggyPath, { headers: auth })).json()).data, saved)
+    const persisted = JSON.parse(await readFile(join(root, 'fliggy-traffic-sample.json'), 'utf8'))
+    assert.equal(persisted.hotelId, forecastHotelId)
+    assert.deepEqual(persisted.sample, saved.sample)
+    const hotelManager = await fetch(api + '/api/v1/auth/accounts', {
+      method: 'POST', headers: auth, body: JSON.stringify({ username: 'fliggy-test-viewer',
+        displayName: 'Fliggy test viewer', password: 'example-Fliggy-Viewer-Password-42',
+        roles: ['GENERAL_MANAGER'], hotelIds: [forecastHotelId] }),
+    })
+    assert.equal(hotelManager.status, 201)
+    const managerLogin = await fetch(api + '/api/v1/auth/login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'fliggy-test-viewer', password: 'example-Fliggy-Viewer-Password-42' }),
+    })
+    const managerAuth = { Authorization: 'Bearer ' + (await managerLogin.json()).accessToken, 'Content-Type': 'application/json' }
+    assert.equal((await fetch(api + fliggyPath, { headers: managerAuth })).status, 200)
+    assert.equal((await sendFliggy(sample, managerAuth)).status, 403)
   } finally {
     if (child.exitCode === null) { child.kill(); await once(child, 'exit') }
     await rm(root, { recursive: true, force: true })

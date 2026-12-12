@@ -64,6 +64,7 @@ import {
 import { createReviewAuthStore } from './review-auth-store.mjs'
 import { createOtaCloudAccountStore } from './ota-cloud-account-store.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-cloud-browser-policy.mjs'
+import { validateFliggyTrafficSample } from './fliggy-traffic-sample.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
 import { collectMeituanLoginReview, isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
@@ -444,6 +445,14 @@ const pmsLoginSecretPath = dataPath
   : null
 const yilianRepairStatusPath = dataPath
   ? join(dirname(dataPath), 'yilian-cloud-repair-statuses.json')
+  : null
+const fliggyTrafficPilot = Object.freeze({
+  tenantId: '10000000-0000-4000-8000-000000000001',
+  hotelId: '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9',
+  nativeHotelId: '5628079554',
+})
+const fliggyTrafficPath = dataPath
+  ? join(dirname(dataPath), 'fliggy-traffic-sample.json')
   : null
 const otaSourceConfigPath = dataPath
   ? join(dirname(dataPath), 'ota-source-configs.json')
@@ -4516,6 +4525,68 @@ const atomicWritePrivateJson = (targetPath, value) => {
     } catch {}
     throw error
   }
+}
+
+const fliggyTrafficValidation = { expectedNativeHotelId: fliggyTrafficPilot.nativeHotelId }
+
+const readFliggyTrafficSample = () => {
+  if (!fliggyTrafficPath) throw new Error('FLIGGY_TRAFFIC_UNAVAILABLE')
+  if (!existsSync(fliggyTrafficPath)) return null
+  const stored = JSON.parse(readFileSync(fliggyTrafficPath, 'utf8'))
+  if (stored?.hotelId !== fliggyTrafficPilot.hotelId
+    || typeof stored.importedAt !== 'string' || !Number.isFinite(Date.parse(stored.importedAt))) {
+    throw new Error('FLIGGY_TRAFFIC_UNAVAILABLE')
+  }
+  return {
+    sample: validateFliggyTrafficSample(stored.sample, fliggyTrafficValidation),
+    importedAt: stored.importedAt,
+  }
+}
+
+const fliggyTrafficSourceTime = (sample) => {
+  const times = [sample.interfaceUpdatedAt, ...sample.overview.map(period => period.updatedAt)]
+    .map(value => Date.parse(value))
+    .filter(Number.isFinite)
+  return Math.max(-Infinity, ...times)
+}
+
+const fliggySampleTimeGoesBack = (previous, next) =>
+  previous !== null && (next === null || Date.parse(next) < Date.parse(previous))
+
+const fliggySampleLosesMetrics = (previous, next) =>
+  previous.some(metric => !next.some(candidate => candidate.code === metric.code))
+
+const fliggySampleLosesExistingData = (previous, next) => {
+  const losesOverview = previous.overview.some(period => {
+    const updated = next.overview.find(candidate => candidate.period === period.period)
+    return !updated || fliggySampleTimeGoesBack(period.updatedAt, updated.updatedAt)
+      || fliggySampleLosesMetrics(period.metrics, updated.metrics)
+  })
+  const losesTraffic = previous.traffic && (!next.traffic
+    || fliggySampleLosesMetrics(previous.traffic.metrics, next.traffic.metrics))
+  const losesTrend = previous.trend.some(point => !next.trend.some(candidate => candidate.date === point.date))
+  return losesOverview || losesTraffic || losesTrend
+    || fliggySampleTimeGoesBack(previous.interfaceUpdatedAt, next.interfaceUpdatedAt)
+}
+
+const importFliggyTrafficSample = (sample) => {
+  const existing = readFliggyTrafficSample()
+  if (existing && JSON.stringify(existing.sample) === JSON.stringify(sample)) {
+    return { snapshot: existing, changed: false }
+  }
+  if (existing) {
+    const sameDate = sample.businessDate === existing.sample.businessDate
+    const olderDate = sample.businessDate < existing.sample.businessDate
+    if (olderDate || (sameDate && (
+      fliggySampleLosesExistingData(existing.sample, sample)
+      || fliggyTrafficSourceTime(sample) <= fliggyTrafficSourceTime(existing.sample)
+    ))) {
+      throw new Error('FLIGGY_TRAFFIC_SAMPLE_STALE')
+    }
+  }
+  const snapshot = { sample, importedAt: new Date().toISOString() }
+  atomicWritePrivateJson(fliggyTrafficPath, { hotelId: fliggyTrafficPilot.hotelId, ...snapshot })
+  return { snapshot, changed: true }
 }
 
 const assertWeComRepairBotDocumentsMatch = ({
@@ -15706,6 +15777,46 @@ const server = createServer(async (request, response) => {
         })
       }
 
+      if (suffix === '/fliggy-traffic' && ['GET', 'POST'].includes(request.method)) {
+        if (hotelId !== fliggyTrafficPilot.hotelId || selected.tenantId !== fliggyTrafficPilot.tenantId
+          || selected.hotelCode !== '009' || selected.collectionEnabled === false) {
+          json(response, 404, { code: 'FLIGGY_TRAFFIC_NOT_CONFIGURED' })
+          return
+        }
+        if (request.method === 'GET') {
+          try {
+            json(response, 200, { data: readFliggyTrafficSample() })
+          } catch {
+            json(response, 503, { code: 'FLIGGY_TRAFFIC_UNAVAILABLE' })
+          }
+          return
+        }
+        let sample
+        try {
+          sample = validateFliggyTrafficSample(await readBody(request), fliggyTrafficValidation)
+        } catch {
+          json(response, 400, { code: 'FLIGGY_TRAFFIC_SAMPLE_INVALID' })
+          return
+        }
+        try {
+          const { snapshot, changed } = importFliggyTrafficSample(sample)
+          if (changed) {
+            try {
+              auditSecurityEvent({
+                action: 'FLIGGY_TRAFFIC_SAMPLE_IMPORTED', outcome: 'SUCCEEDED', request, principal: requestPrincipal, hotelId,
+              })
+            } catch { process.stderr.write('FLIGGY_TRAFFIC_IMPORT_AUDIT_APPEND_FAILED\n') }
+          }
+          json(response, 200, { data: snapshot })
+        } catch (error) {
+          if (error?.message === 'FLIGGY_TRAFFIC_SAMPLE_STALE') {
+            json(response, 409, { code: 'FLIGGY_TRAFFIC_SAMPLE_STALE' })
+          } else {
+            json(response, 503, { code: 'FLIGGY_TRAFFIC_UNAVAILABLE' })
+          }
+        }
+        return
+      }
       if (suffix === '/ota-hourly-forecast' && ['GET', 'POST'].includes(request.method)) {
         if (hotelId !== HOURLY_FORECAST_HOTEL_ID || selected.tenantId !== HOURLY_FORECAST_TENANT_ID || !forecastHotel()) {
           rejectForbidden(response); return
