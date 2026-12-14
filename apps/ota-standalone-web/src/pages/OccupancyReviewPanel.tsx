@@ -4,7 +4,7 @@ import { approveOccupancyTargets, loadOccupancyReview, occupancyError, type Occu
 import { LoadingState, Status } from '../components/ConsoleUi'
 import './occupancyReview.css'
 
-const pct = (value: number | null | undefined) => value === null || value === undefined ? '—' : `${value.toFixed(1)}%`
+const pct = (value: number | null | undefined, digits = 1) => value === null || value === undefined ? '—' : `${value.toFixed(digits)}%`
 const pp = (value: number | null) => value === null ? '数据不足' : `${value > 0 ? '+' : ''}${value.toFixed(1)} 个百分点`
 const shortDate = (date: string) => `${date.slice(5)} ${['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date(`${date}T00:00:00Z`).getUTCDay()]}`
 const timeLabel = (value: string | null) => value ? new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value)) : '暂无'
@@ -45,7 +45,7 @@ function TargetEditor({ view, context, canConfigure, onSaved, onDirty }: { view:
   return <section id="occupancy-week-targets" className="content-panel occupancy-plan">
     <div className="section-heading small"><div><h2>每天各时点的出租率目标</h2><p>{view.plan.weekStart} 至 {view.plan.weekEnd} · 参考前一周同一星期几</p></div>
       <Status tone={view.plan.version ? 'ok' : 'warning'}>{view.plan.version ? `已生效 · 第 ${view.plan.version} 版` : '尚未确认'}</Status></div>
-    <p className="occupancy-help">只管理“在住＋预订”出租率。先填入建议，再调整百分比并确认；不会修改 PMS 或 OTA 的房价、房态。</p>
+    <p className="occupancy-help">上周参考值和时点达标记录沿用历史归档口径。确认前请核对目标，保存后不会修改 PMS 或 OTA 的房价、房态。</p>
     {canConfigure ? <div className="occupancy-toolbar"><button className="quiet-button" disabled={!editable || !hasSuggestion} onClick={useSuggestions} type="button">填入上周同日建议</button><span>{hasChanges ? '有未确认的目标' : view.plan.note}</span></div> : <p className="occupancy-help">当前账号可查看目标；平台管理员或有本店权限的运营经理可确认和调整。</p>}
     <div className="occupancy-table-wrap" role="region" aria-label="每天各时点出租率目标" tabIndex={0}>
       <table className="occupancy-table"><thead><tr><th scope="col">入住日</th>{view.times.map((time) => <th scope="col" key={time}>{time}</th>)}</tr></thead>
@@ -101,17 +101,19 @@ export function OccupancyReviewPanel({ context, canConfigure }: { context: Hotel
     return () => controller.abort()
   }, [context.tenantId, context.hotelId, type, date, planWeek, revision])
   return <div className="occupancy-review">
-    <div className="section-heading"><div><h2>出租率复盘</h2><p>入住日口径：在住＋已预订待入住房 ÷ PMS 统计房量；不重复相加、不按下单日统计。</p></div><div className="occupancy-heading-actions"><a className="quiet-button" href="#occupancy-week-targets">直达每日目标 ↓</a><button className="quiet-button" disabled={loading} onClick={() => navigate(() => setRevision((value) => value + 1))} type="button">刷新复盘</button></div></div>
+    <div className="section-heading"><div><h2>出租率复盘</h2><p>{view?.basis === 'PMS_NATIVE_OCCUPANCY'
+      ? '今日出租率取自本店 PMS 当日营业报表。'
+      : '别样红、罗盘的今日出租率按当日间夜 ÷ 物理总房量计算。PMS 按可租房量计算时，结果可能不同。'}</p></div><div className="occupancy-heading-actions"><a className="quiet-button" href="#occupancy-week-targets">直达每日目标 ↓</a><button className="quiet-button" disabled={loading} onClick={() => navigate(() => setRevision((value) => value + 1))} type="button">刷新复盘</button></div></div>
     {notice ? <p className="inline-message success" role="status">{notice}</p> : null}
     {error ? <div className="inline-message error" role="alert"><p>{error}</p><button className="quiet-button" type="button" onClick={() => navigate(() => { setDate(''); setPlanWeek(''); setRevision((value) => value + 1) })}>返回最近周期并重试</button></div> : null}
     {loading ? <LoadingState label="正在读取本店复盘与目标…" /> : null}
     {!loading && view ? <>
-      <div className="occupancy-live"><div><span>今日在住＋预订出租率</span><strong>{pct(view.current?.occupancyPercent)}</strong><small>{view.current ? `${timeLabel(view.current.observedAt)}${view.current.stale ? ' · 数据过期，暂不判定达标' : ''}` : '尚无今天的可靠快照'}</small></div>
+      <div className="occupancy-live"><div><span>今日出租率</span><strong>{pct(view.current?.occupancyPercent, 2)}</strong><small>{view.current ? `${timeLabel(view.current.observedAt)}${view.current.stale ? ' · 数据过期，暂不判定达标' : ''}` : '尚无今天的可靠快照'}</small></div>
         <div><span>当前应达到</span><strong>{pct(view.current?.targetPercent)}</strong><small>{view.current?.targetPercent === null || !view.current ? '尚无已确认、已到时点的目标' : view.current.gapPp === null ? '等待新采集' : view.current.gapPp >= 0 ? `当前高于目标 ${view.current.gapPp.toFixed(1)} 个百分点` : `当前差 ${Math.abs(view.current.gapPp).toFixed(1)} 个百分点`}</small></div>
         <div><span>数据积累起点</span><strong className="occupancy-date">{view.history.firstDate ?? '尚未归档'}</strong><small>小时 48 个月 · 日事实 2 年 · 汇总 5 年</small></div></div>
       {view.history.status !== 'READY' ? <p className="inline-message warning" role="status">{view.history.status === 'UNAVAILABLE' ? '历史归档尚未接通，暂不能生成可靠复盘或数值建议。手工确认目标仍可使用。' : `历史同步有延迟（最近 ${timeLabel(view.history.generatedAt)}），请勿把缺失时点当作零出租率。`}</p> : null}
       <section className="content-panel">
-        <div className="section-heading small"><div><h2>每店独立周报／月报</h2><p>每周一归集上周、每月初归集上月；随日末数据入库自动更新，无需手工执行。</p></div></div>
+        <div className="section-heading small"><div><h2>每店独立周报／月报</h2><p>周报、月报和各时点记录保留原归档值。部分别样红记录曾按已售房字段计算，该字段可能对应剩余可售房量，请勿直接与今日出租率比较。</p></div></div>
         <div className="occupancy-toolbar"><div className="occupancy-segment" aria-label="复盘周期">{(['WEEK', 'MONTH'] as const).map((item) => <button type="button" key={item} aria-pressed={type === item} onClick={() => { if (item !== type) navigate(() => { setType(item); setDate('') }) }}>{item === 'WEEK' ? '每周复盘' : '每月复盘'}</button>)}</div>
           <label>{type === 'WEEK' ? '选择周内任一天' : '选择月份'}<input aria-label="复盘日期" type={type === 'WEEK' ? 'date' : 'month'} max={type === 'WEEK' ? view.today : view.today.slice(0, 7)} value={date ? (type === 'WEEK' ? date : date.slice(0, 7)) : type === 'WEEK' ? view.review.start : view.review.start.slice(0, 7)} onChange={(event) => { const value = event.target.value; if (value) navigate(() => setDate(type === 'WEEK' ? value : `${value}-01`)) }} /></label></div>
         <p className="occupancy-help">{view.review.start} 至 {view.review.end} · {view.review.note}</p>

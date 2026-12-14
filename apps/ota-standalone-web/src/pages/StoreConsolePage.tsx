@@ -85,7 +85,9 @@ import { StoreRepairPanel } from './StoreRepairPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 import { StoreDeletionButton } from './StoreDeletionButton'
 import { StoreSettingsButton } from './StoreSettingsButton'
+import { StoreForecastOverview } from './StoreForecastOverview'
 const OccupancyReviewPanel = lazy(() => import('./OccupancyReviewPanel').then((module) => ({ default: module.OccupancyReviewPanel })))
+const StoreForecastPanel = lazy(() => import('./StoreForecastPanel').then((module) => ({ default: module.StoreForecastPanel })))
 const HourlyForecastPanel = lazy(() => import('./HourlyForecastPanel').then((module) => ({ default: module.HourlyForecastPanel })))
 
 export interface HotelSummary {
@@ -102,7 +104,7 @@ export interface HotelSummary {
   unavailable: boolean
 }
 
-type StoreTab = 'overview' | 'repair' | 'collection' | 'operations' | 'broadcast' | 'occupancy' | 'hourly-forecast'
+type StoreTab = 'overview' | 'repair' | 'collection' | 'operations' | 'broadcast' | 'occupancy' | 'store-forecast' | 'hourly-forecast'
 
 export interface StoreOpenOptions {
   collectionSection?: CollectionSection
@@ -421,7 +423,7 @@ export function StoreOverviewPage({
         <div>
           <p className="section-kicker">门店经营总览</p>
           <h1>门店总览</h1>
-          <p>查看授权范围内门店的登录、采集和播报状态。</p>
+          <p>查看授权门店的出租率预测、渠道采集和播报状态。</p>
         </div>
         {canCreate ? <button className="primary-button" type="button" onClick={onCreate}><Icon name="plus" />新增门店</button> : null}
       </div>
@@ -440,6 +442,14 @@ export function StoreOverviewPage({
           <span>需要处理</span><strong>{abnormalCount}</strong><small>进入异常处理中心</small>
         </button>
       </div>
+
+      {!loadingDirectory && !directoryError && hotels.length > 0 && <StoreForecastOverview
+        hotels={hotels}
+        onOpen={hotel => {
+          onOpen(hotel, 'store-forecast')
+          window.scrollTo({ top: 0, behavior: 'instant' })
+        }}
+      />}
 
       <div className="table-toolbar">
         <div className="segmented-control">
@@ -574,6 +584,7 @@ export function StoreDetailPage({
   const [notice, setNotice] = useState('')
   const [shadowProgress, setShadowProgress] = useState('')
   const [shadowPanelVersion, setShadowPanelVersion] = useState(0)
+  const [forecastRevision, setForecastRevision] = useState(0)
   const collectingRef = useRef(false)
   const collectionAbortRef = useRef<AbortController | null>(null)
   const refreshSequenceRef = useRef(0)
@@ -934,6 +945,7 @@ export function StoreDetailPage({
         <div><p className="section-kicker">{hotel.hotelCode} · 门店工作台</p><h1>{hotel.hotelName}</h1><p>{pmsDisplayName(hotel)} · 账号仅可读取授权门店</p></div>
         <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
           if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
+          if (tab === 'store-forecast') setForecastRevision((current) => current + 1)
           void refresh()
         }}><Icon name="refresh" />刷新状态</button>
           {canConfigure ? (
@@ -968,6 +980,7 @@ export function StoreDetailPage({
       <nav className="store-tabs" aria-label="门店功能">
         {([
           ['overview', '门店概览'],
+          ['store-forecast', '出租率预测'],
           ['occupancy', '出租率复盘'],
           ...(hourlyForecastPilot ? [['hourly-forecast', '整点预测'] as [StoreTab, string]] : []),
           ['repair', repairTabLabel],
@@ -985,7 +998,7 @@ export function StoreDetailPage({
       {error ? <div className="inline-message error" role="alert">{error}</div> : null}
       {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
       {shadowProgress ? <div className="inline-message info" role="status">{shadowProgress}</div> : null}
-      {loading ? <LoadingState /> : null}
+      {loading && tab !== 'store-forecast' ? <LoadingState /> : null}
 
       {!loading && tab === 'overview' ? (
         <div className="detail-overview">
@@ -1083,7 +1096,11 @@ export function StoreDetailPage({
         </div>
       ) : null}
       {!loading && tab === 'occupancy' ? <Suspense fallback={<LoadingState label="正在打开出租率复盘…" />}><OccupancyReviewPanel key={hotel.hotelId} context={context} canConfigure={canRevenueConfigure} /></Suspense> : null}
+      {tab === 'store-forecast' ? <Suspense fallback={<LoadingState label="正在打开出租率预测…" />}>
+        <StoreForecastPanel key={contextKey} context={context} refreshRevision={forecastRevision} />
+      </Suspense> : null}
       {!loading && tab === 'hourly-forecast' && hourlyForecastPilot ? <Suspense fallback={<LoadingState label="正在打开整点预测…" />}>
+        <p className="inline-message info">此页为原美团整点预测试点。<button className="text-link" type="button" onClick={() => setTab('store-forecast')}>查看全渠道出租率预测与采集明细</button></p>
         <HourlyForecastPanel key={contextKey} context={context} canConfigure={canConfigure} />
       </Suspense> : null}
 

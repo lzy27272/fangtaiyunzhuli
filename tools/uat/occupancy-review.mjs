@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
+import { normalizedCurrent } from './ota-store-occupancy-model.mjs'
 
 export const OCCUPANCY_TIMES = Object.freeze(['12:00', '15:00', '18:00', '21:00', '23:00'])
 const DAY_MS = 86_400_000
@@ -126,17 +127,19 @@ export function buildOccupancyPlan({ history, start, approved = null, now = new 
 }
 
 export function currentOccupancy(snapshot, now = new Date()) {
-  if (!snapshot || snapshot.completeness === 'UNAVAILABLE' || snapshot.businessDate !== shanghaiDate(now)) return null
-  const total = number(snapshot.overview?.roomCount)
-  const sold = number(snapshot.overview?.soldRooms)
-  const rawRate = number(snapshot.overview?.occupancyRate)
-  // soldRooms is already the PMS's combined in-house + reserved measure.
-  // Never add orderRooms/checkinRooms to it: those are overlapping in some PMSs.
-  const value = total > 0 && sold !== null ? percent(sold / total * 100)
-    : total > 0 && rawRate !== null ? percent(snapshot.sourceSystem === 'LUOPAN_CLOUD' ? rawRate : rawRate <= 1 ? rawRate * 100 : rawRate) : null
+  if (snapshot?.businessDateBasis !== 'PMS_CONFIRMED' || !['COMPLETE', 'PARTIAL'].includes(snapshot.completeness)
+    || snapshot.forecastVerificationOnly || snapshot.businessDate !== shanghaiDate(now)) return null
+  // A missing room-night count is not recoverable from Bieyanghong's ambiguous soldRooms.
+  if (snapshot.sourceSystem !== 'OTHER') return normalizedCurrent(snapshot, now)
+
+  // These two collectors supply a native fraction and no overview.stayDate.
+  if (!['OTHER:金天鹅', 'OTHER:住哲云pms'].includes(snapshot.vendorKey)) return null
+  const rate = snapshot.overview?.occupancyRate
   const observed = Date.parse(snapshot.observedAt)
-  if (value === null || !Number.isFinite(observed) || observed > now.getTime()) return null
-  return { date: snapshot.businessDate, occupancyPercent: value, observedAt: snapshot.observedAt,
+  if (!Number.isFinite(rate) || rate < 0 || rate > 1 || !Number.isFinite(observed) || observed > now.getTime()
+    || shanghaiDate(new Date(observed)) !== snapshot.businessDate
+    || (snapshot.overview.stayDate != null && snapshot.overview.stayDate !== snapshot.businessDate)) return null
+  return { date: snapshot.businessDate, occupancyPercent: Math.round(rate * 10000) / 100, observedAt: snapshot.observedAt,
     stale: now.getTime() - observed > MAX_SAMPLE_AGE_MS }
 }
 
@@ -177,15 +180,16 @@ export function createOccupancyReviewService({ historyPath, targetPath, clock = 
       const decisions = readTargets()
       const approved = latestPlan(decisions, scope, start)
       const plan = buildOccupancyPlan({ history, start, approved, now })
-      const current = currentOccupancy(snapshot, now)
+      const current = snapshot && scopeKey(snapshot) === scopeKey(scope) ? currentOccupancy(snapshot, now) : null
       const currentPlan = start === weekStart(shanghaiDate(now)) ? plan : buildOccupancyPlan({ history,
         start: weekStart(shanghaiDate(now)), approved: latestPlan(decisions, scope, weekStart(shanghaiDate(now))), now })
       const latestDue = currentPlan.days.find((day) => day.date === shanghaiDate(now))?.points
         .filter((point) => !point.editable && point.targetPercent !== null).at(-1)
-      return { basis: 'PMS_STAY_DATE_IN_HOUSE_AND_RESERVED', times: OCCUPANCY_TIMES,
+      return { basis: !current ? 'UNAVAILABLE' : snapshot.sourceSystem === 'OTHER' ? 'PMS_NATIVE_OCCUPANCY' : 'PMS_ROOM_NIGHTS_PHYSICAL_CAPACITY',
+        times: OCCUPANCY_TIMES,
         today: shanghaiDate(now), currentWeek: weekStart(shanghaiDate(now)),
         history: { status: !data ? 'UNAVAILABLE' : now.getTime() - Date.parse(data.generatedAt) > 20 * 60_000 ? 'STALE' : 'READY',
-          generatedAt: data?.generatedAt ?? null, firstDate: history.firstDate ?? null,
+          basis: 'PMS_ARCHIVE_V1', generatedAt: data?.generatedAt ?? null, firstDate: history.firstDate ?? null,
           hourlyMonths: 48, dailyYears: 2, aggregateYears: 5 },
         current: current ? { ...current, targetPercent: latestDue?.targetPercent ?? null,
           gapPp: !current.stale && latestDue ? round(current.occupancyPercent - latestDue.targetPercent) : null } : null,

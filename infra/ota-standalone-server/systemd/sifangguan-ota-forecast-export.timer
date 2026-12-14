@@ -1,0 +1,9 @@
+[Unit]
+Description=Refresh aggregate store forecast inputs
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=3min
+AccuracySec=10s
+Unit=sifangguan-ota-forecast-export.service
+[Install]
+WantedBy=timers.target

@@ -86,14 +86,54 @@ test('deadline assessments distinguish pending/missing/met/behind and preserve d
   assert.equal(plan.days[0].points[1].gapPp, -20)
 })
 
-test('combined PMS sold count is not added again to check-in or reservation counts', () => {
-  const snapshot = { businessDate: '2026-09-21', observedAt: '2026-09-21T08:30:00+08:00', completeness: 'COMPLETE',
-    overview: { roomCount: 100, soldRooms: 80, orderRooms: 30, checkinRooms: 50, occupancyRate: 0.8 } }
-  assert.equal(currentOccupancy(snapshot, now).occupancyPercent, 80)
-  assert.equal(currentOccupancy({ ...snapshot, overview: { ...snapshot.overview, soldRooms: 0 } }, now).occupancyPercent, 0)
-  assert.equal(currentOccupancy({ ...snapshot, overview: { roomCount: 100, occupancyRate: null } }, now), null)
+const snapshot = { ...scope, sourceSystem: 'MEITUAN_BIEYANGHONG', businessDate: '2026-09-21',
+  businessDateBasis: 'PMS_CONFIRMED', observedAt: '2026-09-21T08:30:00+08:00', completeness: 'COMPLETE',
+  overview: { stayDate: '2026-09-21', roomCount: 71, soldRooms: 54, availableRooms: 54, roomNights: 17,
+    orderRooms: null, checkinRooms: 17, occupancyRate: 0.2394 } }
+
+test('current review uses PMS room nights without adding reservations or trusting ambiguous soldRooms', () => {
+  assert.equal(currentOccupancy(snapshot, now).occupancyPercent, 23.94)
+  assert.equal(currentOccupancy({ ...snapshot, overview: { ...snapshot.overview, roomNights: 0 } }, now).occupancyPercent, 0)
+  assert.equal(currentOccupancy({ ...snapshot, sourceSystem: 'LUOPAN_CLOUD', overview: {
+    ...snapshot.overview, roomCount: 76, roomNights: 43, soldRooms: 43, orderRooms: 2, checkinRooms: 41, occupancyRate: 57.33,
+  } }, now).occupancyPercent, 56.58)
+  assert.equal(currentOccupancy({ ...snapshot, overview: {
+    ...snapshot.overview, roomCount: 37, roomNights: 24.5, soldRooms: 10, occupancyRate: 0.7424,
+  } }, now).occupancyPercent, 66.22)
+  for (const roomNights of [null, undefined, '17', -1, 72, Infinity]) {
+    assert.equal(currentOccupancy({ ...snapshot, overview: { ...snapshot.overview, roomNights } }, now), null)
+  }
   assert.equal(currentOccupancy({ ...snapshot, businessDate: '2026-09-20' }, now), null)
+  assert.equal(currentOccupancy({ ...snapshot, businessDateBasis: 'CALENDAR_FALLBACK' }, now), null)
+  assert.equal(currentOccupancy({ ...snapshot, forecastVerificationOnly: true }, now), null)
   assert.equal(currentOccupancy(snapshot, new Date('2026-09-21T11:00:00+08:00')).stale, true)
+})
+
+test('current review retains the confirmed native ratio for Golden Swan and Zhuzhe', () => {
+  for (const vendorKey of ['OTHER:金天鹅', 'OTHER:住哲云pms']) {
+    const native = { ...snapshot, sourceSystem: 'OTHER', vendorKey, overview: { roomCount: 80, soldRooms: 20, occupancyRate: 0.3333 } }
+    assert.equal(currentOccupancy(native, now).occupancyPercent, 33.33)
+    assert.equal(currentOccupancy({ ...native, overview: { occupancyRate: 33.33 } }, now), null)
+    assert.equal(currentOccupancy({ ...native, vendorKey: 'OTHER:unknown' }, now), null)
+  }
+})
+
+test('review separates same-store physical occupancy from original archive measurements', () => {
+  const root = mkdtempSync(join(tmpdir(), 'occupancy-review-basis-'))
+  try {
+    const historyPath = join(root, 'history.json')
+    const file = JSON.stringify({ schemaVersion: 1, generatedAt: now.toISOString(), hotels: [history()] })
+    writeFileSync(historyPath, file)
+    const service = createOccupancyReviewService({ historyPath, clock: () => now })
+    const view = service.view(scope, { snapshot })
+    assert.equal(view.basis, 'PMS_ROOM_NIGHTS_PHYSICAL_CAPACITY')
+    assert.equal(view.current.occupancyPercent, 23.94)
+    assert.equal(view.history.basis, 'PMS_ARCHIVE_V1')
+    assert.equal(view.review.occupancyPercent, 70)
+    assert.equal(readFileSync(historyPath, 'utf8'), file)
+    assert.equal(service.view({ ...scope, hotelId: 'hotel-b' }, { snapshot }).current, null)
+    assert.equal(service.view({ ...scope, tenantId: 'tenant-b' }, { snapshot }).current, null)
+  } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
 test('approval is scoped, durable, versioned, idempotent and cannot rewrite elapsed deadlines', () => {

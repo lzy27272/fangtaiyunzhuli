@@ -152,7 +152,8 @@ import {
   ANALYTICS_RETENTION_POLICY,
   createAnalyticsRetentionStore,
 } from './analytics-retention.mjs'
-import { createOccupancyReviewService } from './occupancy-review.mjs'
+import { createOccupancyReviewService, shanghaiDate as forecastBusinessDate, validDate as validForecastDate } from './occupancy-review.mjs'
+import { createStoreForecastService } from './ota-store-forecast.mjs'
 import {
   normalizeBieyanghongCookieHeader,
   validateBieyanghongCookieAccess,
@@ -710,6 +711,13 @@ const pmsHotelWriteRequestsByHotel = new Map()
 const bieyanghongTargetedRecoveryLocks = new Map()
 const bieyanghongTargetedRecoveryResults = new Map()
 const liveSnapshotStore = loadSnapshotStore(liveSnapshotPath)
+const storeForecasts = createStoreForecastService({
+  directory: process.env.OTA_STORE_FORECAST_ROOT?.trim() || (dataPath && process.platform === 'linux'
+    ? '/var/lib/sifangguan-ota-forecast' : null),
+})
+const storeForecastFor = (hotel, date, now, summary = false) => storeForecasts.view(hotel, {
+  date, now, summary, snapshots: liveSnapshotStore[hotel.hotelId] ?? [], scopes: cloudScopesForSelectedHotel(hotel),
+})
 const businessDayControlsByHotel = new Map()
 const hotSellingRoomTypesByHotel = new Map()
 const otaRoomTypeCatalogsByHotel = new Map()
@@ -15584,6 +15592,15 @@ const server = createServer(async (request, response) => {
         vendors: pmsVendorCatalog({ tenantId: catalogTenantId, hotels, templateFor: pmsVendorTemplateFor }) } })
       return
     }
+    if (request.method === 'GET' && path === '/api/v1/ota/store-forecasts') {
+      if (url.searchParams.size) { json(response, 400, { code: 'STORE_FORECAST_QUERY_INVALID' }); return }
+      const now = new Date(), date = forecastBusinessDate(now)
+      const stores = hotels.filter(hotel => canAccessHotel(requestPrincipal, hotel.hotelId)
+        && !pmsSystemChangeBlockedHotelIds.has(hotel.hotelId))
+        .map(hotel => storeForecastFor(hotel, date, now, true))
+      json(response, 200, { data: { date, stores } })
+      return
+    }
     if (
       request.method === 'GET'
       && path === '/api/v1/ota/simulation/hotels'
@@ -15890,6 +15907,16 @@ const server = createServer(async (request, response) => {
             json(response, 503, { code: 'FLIGGY_TRAFFIC_UNAVAILABLE' })
           }
         }
+        return
+      }
+      if (suffix === '/store-forecast' && request.method === 'GET') {
+        const now = new Date(), today = forecastBusinessDate(now)
+        const date = url.searchParams.get('date') ?? today
+        if (url.searchParams.size > 1 || (url.searchParams.size && !url.searchParams.has('date'))
+          || !validForecastDate(date) || date > today) {
+          json(response, 400, { code: 'STORE_FORECAST_QUERY_INVALID' }); return
+        }
+        json(response, 200, { data: storeForecastFor(selected, date, now) })
         return
       }
       if (suffix === '/ota-hourly-forecast' && ['GET', 'POST'].includes(request.method)) {
