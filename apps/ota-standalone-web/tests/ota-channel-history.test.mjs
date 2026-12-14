@@ -341,6 +341,22 @@ test('numeric zero plus explicit unpublished Meituan cards keeps only verified p
   assert.deepEqual([paid.value,paid.rank,paid.peer,rate.value,rate.rank,rate.peer],[0,null,3.33,null,null,5])
   assert.deepEqual(snapshot.coverage.fields.filter(x=>x.id===rate.id).map(x=>x.status),['NOT_PROVIDED','SUCCESS','NOT_PROVIDED'])
   assert.deepEqual(saved.view(meituan,today,clock).live[0],snapshot)
+  const later = iso(clock + 12345)
+  const offset = fixture(t,meituan,{readForecast:async()=>({
+    live:{...live,sourceUpdatedAt:later,observedAt:later},comparisons:{...parsed(),observedAt:later}
+  })})
+  offset.set(clock + 12345)
+  await offset.bind()
+  await offset.manager.autoTick()
+  const second=(await offset.history()).live[0]
+  assert.equal(item(second.metrics,'PAY_ORDER_CNT_UV').sourceUpdatedAt,observedAt)
+  assert.equal(second.coverage.success,10)
+  cards[2].extAttrs.push({key:'COMPARE',name:'同行均值',values:['99']})
+  const duplicate = fixture(t,meituan,{readForecast:async()=>({live,comparisons:parsed()})})
+  await duplicate.bind()
+  await duplicate.manager.autoTick()
+  assert.equal(item((await duplicate.history()).live[0].metrics,'PAID_ORDER_COUNT').peer,null)
+  cards[2].extAttrs.pop()
   for (const invalid of [null, '', 'invalid', '-1', '0.00']) {
     cards[3].value=invalid
     assert.equal(parsed().unpublishedPayment,undefined)

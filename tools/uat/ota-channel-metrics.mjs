@@ -95,11 +95,14 @@ function meituanMetrics(data, now) {
         ...(aligned ? { peer: average(card, rate),
         rank: card.rank?.position, rankTotal: card.rank?.peers } : {}) }, now)
   }).filter(Boolean)
-  if (data.unpublishedPayment && !data.rates?.some(c => c?.id === 'PAY_ORDER_CNT_UV')
-    && Object.keys(counts).every(id => matched(id).length === 1 && matched(id)[0].peerSourceUpdatedAt === data.sourceUpdatedAt)
+  const peerAt = browse?.peerSourceUpdatedAt
+  if (data.unpublishedPayment && Array.isArray(data.rates) && !data.rates.some(c => c?.id === 'PAY_ORDER_CNT_UV')
+    && Math.floor(timestamp(peerAt) / minute) === Math.floor(timestamp(data.sourceUpdatedAt) / minute)
+    && Object.keys(counts).every(id => matched(id).length === 1 && matched(id)[0].peerSourceUpdatedAt === peerAt)
     && matched('PAID_ORDER_COUNT')[0].value === 0 && positive(browse?.value) && browse.value <= exposure?.value) {
     const benchmark = metric('PAY_ORDER_CNT_UV', 'PERCENT', 'MEITUAN_LIVE',
-      { ...clock, observedAt: data.comparisonObservedAt, unpublished: true, value: null, peer: data.unpublishedPayment.peer }, now)
+      { ...clock, observedAt: data.comparisonObservedAt, sourceUpdatedAt: peerAt,
+        unpublished: true, value: null, peer: data.unpublishedPayment.peer }, now)
     if (benchmark) rows.push(benchmark)
   }
   return rows

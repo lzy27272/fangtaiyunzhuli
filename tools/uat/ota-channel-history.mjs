@@ -38,7 +38,8 @@ function safeSnapshot(row, platformCode, date, period) {
     const [unit, source] = schema[m.id]
     const benchmark = m.id === 'PAY_ORDER_CNT_UV' && m.value === null && m.rank === null && m.rankTotal === null
       && Number.isFinite(m.peer) && m.sourceUpdatedAt !== null && values.some(r => r.id === 'PAID_ORDER_COUNT'
-        && r.value === 0 && r.rank === null && r.sourceUpdatedAt === m.sourceUpdatedAt)
+        && r.value === 0 && r.rank === null && isTime(r.sourceUpdatedAt)
+        && r.sourceUpdatedAt.slice(0,16) === m.sourceUpdatedAt.slice(0,16))
     if (unit !== m.unit || source !== m.source || (m === row.paymentBenchmark && !benchmark)
       || (!benchmark && (!Number.isFinite(m.value) || m.value < 0
         || (unit === 'PERCENT' ? m.value > 100 : !Number.isSafeInteger(m.value))))

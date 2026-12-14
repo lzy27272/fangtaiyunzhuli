@@ -109,7 +109,8 @@ const projectAutomaticToday = (live, ms, comparisons) => {
     comparisons.cards.filter(c => c.id === 'PAY_ORDER_CNT').length === 1 &&
     comparisons.cards.find(c => c.id === 'PAY_ORDER_CNT' && c.label === '支付订单数' && c.value === null && !c.rank)
   if (unpublished) {
-    cards[2].comparisons = unpublished.comparisons.filter(c => c.kind === 'TEXT' && ['同行均值', '同行排名'].includes(c.label))
+    cards[2].comparisons = unpublished.comparisons.filter(c => c.kind === 'TEXT' && ['同行均值', '同行排名'].includes(c.label)
+      && unpublished.comparisons.filter(x => x.label === c.label).length === 1)
     cards[2].peerSourceUpdatedAt = comparisons.sourceUpdatedAt
   }
   if (live.exposure > 0 && live.browse <= live.exposure) {

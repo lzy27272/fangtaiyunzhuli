@@ -275,7 +275,7 @@ const paymentRates = (cards, unpublished = false) => {
     const values = Array.isArray(attr.values) ? attr.values : [attr.values]
     return values.length === 1 && typeof values[0] === 'string' ? values[0] : null
   }
-  const rankText = readText('同行排名')
+  const rankText = readText('同行排名', unpublished ? '-' : undefined)
   const rank = parseRank(rankText)
   const mean = readText('同行均值', '%')?.replace(/%$/u, '')
   if (unpublished) {
