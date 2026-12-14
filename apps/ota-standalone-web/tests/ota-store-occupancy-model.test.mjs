@@ -166,7 +166,10 @@ test('vendor-native rates do not synthesize night counts or bypass the PMS busin
   const sourceSystem = 'OTHER'
   const args = { hotel: { ...hotel, pmsSystemCode: sourceSystem } }
   const native = sample(0, 23, 17, {stayDate:null,roomNights:null,occupancyRate:0.5098}, {sourceSystem,vendorKey:'OTHER:金天鹅'})
+  const morning = { ...native, observedAt: date + 'T06:00:00+08:00', businessDate: day(-1) }
   assert.equal(run([native], args).currentPct, 50.98)
+  assert.equal(run([morning, native], args).currentPct, 50.98)
+  assert.equal(run([native, morning], args).currentPct, 50.98)
   assert.equal(run([native], args).sold, null)
   assert.equal(run([native], args).predictedPct, null)
   assert.equal(run([{...native, vendorKey:'OTHER:unknown'}], args).currentPct, null)

@@ -140,7 +140,7 @@ export function storeOccupancy({ hotel, snapshots, date, now = new Date() }) {
       s.businessDateBasis === 'PMS_CONFIRMED' && ['PARTIAL', 'COMPLETE'].includes(s.completeness) &&
       localDate(timestamp(s.observedAt)) === date && timestamp(s.observedAt) <= ms &&
       (!hotel.pmsChangedAt || timestamp(s.observedAt) >= timestamp(hotel.pmsChangedAt)))
-      .sort((a,b) => timestamp(b.observedAt) - timestamp(a.observedAt)).at(-1)
+      .sort((a,b) => timestamp(a.observedAt) - timestamp(b.observedAt)).at(-1)
     if (!last || !Number.isFinite(midnight(last.businessDate))) return unavailable('缺少可核验的 PMS 当日房量')
     if (last.businessDate !== date) return unavailable(`PMS 返回的营业日为 ${last.businessDate}，请核对营业日`)
     const value = last.overview?.occupancyRate
