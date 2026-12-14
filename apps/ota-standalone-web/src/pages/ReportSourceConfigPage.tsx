@@ -26,6 +26,7 @@ import { TrustedDevicePanel } from './TrustedDevicePanel'
 import { loadTrustedDeviceStatus } from '../api/trustedDevice'
 import { businessErrorMessage } from '../ui/businessDisplay'
 import { BieyanghongCookieRepairPanel } from './BieyanghongCookieRepairPanel'
+import { BieyanghongReportPanel } from './BieyanghongReportPanel'
 import { PMS_VENDOR_LABELS, PmsSystemSelectionPanel } from './PmsSystemSelectionPanel'
 import { ZhuzhePmsLoginConfigPanel } from './ZhuzhePmsLoginConfigPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
@@ -48,6 +49,7 @@ interface Props {
   navigationSequence?: number
   onPmsSystemChanged: (hotel: SimulationHotelView) => void
   onPmsSystemRefreshed: (hotel: SimulationHotelView) => void
+  onStatusChanged: () => Promise<void>
 }
 
 export type CollectionSection = 'overview' | 'pms' | 'ota'
@@ -151,6 +153,7 @@ export function ReportSourceConfigPage({
   navigationSequence = 0,
   onPmsSystemChanged,
   onPmsSystemRefreshed,
+  onStatusChanged,
 }: Props) {
   const [sources, setSources] = useState<ReportSourceView[]>([])
   const [cookieDrafts, setCookieDrafts] = useState<Record<string, string>>({})
@@ -177,6 +180,17 @@ export function ReportSourceConfigPage({
     && pmsSystemCode === 'OTHER'
     && /住哲|旅智云/u.test(pmsSystemName)
   const nativeAdapterReady = pmsSystemCode === 'OTHER' && !isZhuzhePilot && pmsLoginConfig?.adapterReady === true
+  const serverBieyanghong = pmsSystemCode === 'MEITUAN_BIEYANGHONG' && trustedDeviceEligible === false
+
+  async function refreshBieyanghong() {
+    if (!context) return
+    const [rows, config] = await Promise.all([
+      loadReportSources(context), loadPmsLoginConfig(context), onStatusChanged(),
+    ])
+    setSources(rows)
+    setPmsLoginConfig(config)
+    setOverviewVersion(current => current + 1)
+  }
 
   function openCollectionSection(section: CollectionSection) {
     setCollectionSection(section)
@@ -503,7 +517,11 @@ export function ReportSourceConfigPage({
           </> : null}
 
           {collectionSection === 'pms' ? <div className="pms-system-config">
-            <article className="report-source-card pms-endpoint-card">
+            {serverBieyanghong ? <BieyanghongReportPanel
+              canConfigure={canConfigure}
+              context={context} hotelCode={hotelCode} sources={sources}
+              onVerified={refreshBieyanghong} refreshVersion={overviewVersion}
+            /> : <article className="report-source-card pms-endpoint-card">
               <header>
                 <div>
                   <span>{hotelCode} 门店</span>
@@ -574,7 +592,7 @@ export function ReportSourceConfigPage({
                     : '已有链接与报表入口已自动加载，无需重复录入；Cookie、令牌和账号密码不会回显。'}
                 </span>
               </footer>
-            </article>
+            </article>}
             {attentionRows.length > 0 ? (
               <section
                 className="report-source-attention-panel"
@@ -650,7 +668,7 @@ export function ReportSourceConfigPage({
                 }}
               />
             ) : null}
-            {canConfigure ? <PmsVendorTemplatePanel
+            {canConfigure && !serverBieyanghong ? <PmsVendorTemplatePanel
               key={`${context.tenantId}:${context.hotelId}`}
               context={context}
               canConfigure={canConfigure}
@@ -719,20 +737,26 @@ export function ReportSourceConfigPage({
             )}
             {pmsSystemCode === 'MEITUAN_BIEYANGHONG'
             && trustedDeviceEligible === false ? (
+              <>
               <BieyanghongCookieRepairPanel
                 canSubmit={canConfigure}
                 context={context}
                 hotelCode={hotelCode}
-                onStatusChanged={async () => {
-                  const [refreshedSources, refreshedLogin] = await Promise.all([
-                    loadReportSources(context),
-                    loadPmsLoginConfig(context),
-                  ])
-                  setSources(refreshedSources)
-                  setPmsLoginConfig(refreshedLogin)
-                  setOverviewVersion((current) => current + 1)
-                }}
+                onStatusChanged={refreshBieyanghong}
               />
+              <details className="pms-advanced">
+                <summary>高级配置 · 查看报表接口</summary>
+                <div className="pms-endpoint-list">
+                  {sources.map(source => <div className="pms-endpoint-row" key={source.sourceId}>
+                    <strong>{source.displayName}</strong><code>{source.endpointUrl}</code>
+                    <span>{source.enabled ? '已启用' : '未启用'}</span>
+                  </div>)}
+                </div>
+                {canConfigure && sources.length < 4 ? <PmsVendorTemplatePanel
+                  context={context} canConfigure onPortalLoaded={setTemplatePortalUrl} onApplied={refreshBieyanghong}
+                /> : null}
+              </details>
+              </>
             ) : null}
           </div> : null}
 
@@ -742,8 +766,10 @@ export function ReportSourceConfigPage({
             attentionRequestSequence={navigationSequence}
             canConfigure={canConfigure}
             context={context}
-            onStatusChanged={() =>
-              setOverviewVersion((current) => current + 1)}
+            onStatusChanged={() => {
+              setOverviewVersion((current) => current + 1)
+              void onStatusChanged()
+            }}
           /> : null}
 
           {collectionSection === 'pms' && pmsSystemCode === 'OTHER' ? <>

@@ -1,7 +1,7 @@
 import type { OtaCloudBrowserView, OtaPlatformCode } from '../api/business'
 import { ctripCloudState } from './ctripCloud'
 
-export type CloudOperatingState = { tone: 'ok' | 'warning' | 'error' | 'muted' | 'info'; label: string }
+export type CloudOperatingState = { tone: 'ok' | 'warning' | 'error' | 'muted' | 'info'; label: string; state?: string }
 export type PlatformOperatingStatus = { platformCode: OtaPlatformCode; sourceId: string | null;
   state: CloudOperatingState; lastRefreshAt: string | null }
 
@@ -23,18 +23,34 @@ export const retainCloudViewsOnReadError = (previous: OtaCloudBrowserView[], inc
 
 export const preferBoundCloudStatuses = (legacy: PlatformOperatingStatus[], views: OtaCloudBrowserView[], readError = false, now = Date.now()) => {
   const statuses = new Map(legacy.map(source => [source.platformCode, source]))
-  for (const view of boundCloudViews(views)) {
+  for (const view of views) {
+    const previous = statuses.get(view.platformCode)
+    if (!view.binding?.propertyName?.trim()) {
+      // An enabled, unbound channel only supersedes a disabled placeholder.
+      if (view.platformCode !== 'MEITUAN' || (previous && previous.state.state !== 'DISABLED')) continue
+      const state = readError || view.status === 'UNAVAILABLE'
+        ? { tone: 'warning' as const, label: '登录采集 · 状态读取失败' }
+        : meituanPendingState(view)
+      statuses.set(view.platformCode, { platformCode: view.platformCode, state, sourceId: null, lastRefreshAt: null })
+      continue
+    }
     const state = readError
       ? { tone: 'warning' as const, label: '登录采集 · 状态读取失败' }
       : cloudOperatingState(view, now)
     if (!state) continue
-    const previous = statuses.get(view.platformCode)
     statuses.set(view.platformCode, { platformCode: view.platformCode,
       sourceId: previous?.sourceId ?? null, state,
       lastRefreshAt: view.latest?.completedAt ?? null })
   }
   const order = ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN', 'QUNAR', 'TONGCHENG', 'OTHER']
   return [...statuses.values()].sort((left, right) => order.indexOf(left.platformCode) - order.indexOf(right.platformCode))
+}
+
+const meituanPendingState = (view: OtaCloudBrowserView): CloudOperatingState => {
+  if (view.status === 'STORE_MISMATCH') return { tone: 'error', label: '登录采集 · 门店不匹配' }
+  if (view.status === 'STORE_CONFIRMATION_REQUIRED') return { tone: 'warning', label: '登录采集 · 待确认门店' }
+  if (view.status === 'LOGIN_REQUIRED') return { tone: 'warning', label: '登录采集 · 待登录或验证' }
+  return { tone: 'warning', label: '登录采集 · 待核对本店' }
 }
 
 export const verifiedMeituanToday = (view: OtaCloudBrowserView, now = Date.now()) => {
@@ -99,6 +115,8 @@ export const cloudOperatingState = (view: OtaCloudBrowserView, now = Date.now())
   if (view.status === 'LOGIN_REQUIRED' || view.status === 'STORE_UNVERIFIED')
     return { tone: 'warning', label: '登录采集 · 等待登录核对' }
   if (view.busy || view.status === 'COLLECTING') return { tone: 'info', label: '登录采集 · 正在读取' }
+  if (view.status === 'COLLECTION_FAILED' || view.latest?.status === 'COLLECTION_FAILED')
+    return { tone: 'error', label: '登录采集 · 本次采集失败' }
   const completed = time(view.latest?.completedAt)
   const failed = time(view.lastAutomaticAttempt?.finishedAt ?? view.lastAutomaticAttempt?.attemptedAt)
   if (view.lastAutomaticAttempt?.status === 'FAILED'

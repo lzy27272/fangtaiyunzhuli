@@ -45,7 +45,7 @@ export function BrowseTrialReport({ trial, selectedDate }: { trial: HourlyBrowse
   return <section className="hourly-card hourly-trial" aria-labelledby="browse-trial-title">
     <div className="hourly-row"><h3 id="browse-trial-title">浏览预测试跑</h3>
       <strong className="hourly-trial-status">{statusLabels[trial.status]}</strong></div>
-    <p>{trial.startDate} 至 {trial.endDate} · {trial.businessDays} 个营业日 · 美团 009 归来。试跑结果用于后台对账。</p>
+    <p>{trial.startDate} 至 {trial.endDate} · {trial.businessDays} 个营业日 · 美团 009 门店。试跑结果用于后台对账。</p>
     <dl className="hourly-trial-progress">
       <div><dt>已过去营业日</dt><dd>{number(trial.elapsedDays, 0)}/{trial.businessDays}</dd></div>
       <div><dt>终值已核验营业日</dt><dd>{number(trial.verifiedDays, 0)}/{trial.businessDays}</dd></div>

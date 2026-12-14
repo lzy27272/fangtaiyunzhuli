@@ -174,6 +174,7 @@ test('PMS navigation locates the selector and saving or refreshing replaces stal
     assert.match(handler, /setLoading\(true\)/u)
     assert.match(handler, /onHotelChanged\(updated\)/u)
   }
-  assert.match(app, /setHotels\(\(current\) => current\.map\(\(hotel\) => hotel\.hotelId === updated\.hotelId \? updated : hotel\)\)/u)
-  assert.match(app, /setSelectedHotel\(\(current\) => current\?\.hotelId === updated\.hotelId \? updated : current\)/u)
+  assert.match(app, /hotel\.tenantId === updated\.tenantId && hotel\.hotelId === updated\.hotelId && hotel\.rowVersion <= updated\.rowVersion/u)
+  assert.match(app, /setHotels\(\(current\) => current\.map\(applyUpdate\)\)/u)
+  assert.match(app, /setSelectedHotel\(\(current\) => current && applyUpdate\(current\)\)/u)
 })

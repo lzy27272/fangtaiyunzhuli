@@ -10,8 +10,10 @@ export const forecastFixtureSources = () => [
   ['27f5ead0-11a3-4131-87ce-7ba9d7ff0ce0', '/hotelpms/api/v1/report/home/workbench/businessOverview', 'CUSTOM_REPORT'],
   ['94c0b6ee-2ee4-421f-a9e8-d1fa38a352a9', '/hotelpms/api/v2/report/roomState/batchSearchBaseRoomForcasting', 'PHYSICAL_INVENTORY'],
 ].map(([sourceId, path, reportType], index) => ({ sourceId, endpointUrl: `https://pms.meituan.com${path}`,
-  reportType, displayName: `Synthetic source ${index}`, calculationRole: 'PRIMARY_CALCULATION',
-  credentialAlias: '', requestPayloadJson: '', enabled: index !== 3, rowVersion: 1, pollIntervalMinutes: 60, validationStatus: 'FORMAT_VALID' }))
+  reportType, displayName: ['订单明细报表 jd01', '实体房型库存报表', '经营概览（房费/ADR/RevPAR）', '房态预测表（分房型可售）'][index],
+  calculationRole: index === 2 ? 'AUXILIARY_CALCULATION' : 'PRIMARY_CALCULATION',
+  credentialAlias: ['REPORT_READER_ORDERS', 'REPORT_READER_INVENTORY', '', ''][index],
+  requestPayloadJson: '', enabled: index !== 3, rowVersion: 1, pollIntervalMinutes: 60, validationStatus: 'FORMAT_VALID' }))
 export const forecastFixtureCookie = (id = '9009') => `hotelpms_login_hotel_id=${id}; hotelpms_login_org_id=900; hotelpms_tenant_id=90; hotelpms_token=example-forecast-test-token; _lxsdk_cuid=example-client-id`
 export const createForecastProvider = ({ state = () => ({}), requests = [] } = {}) => async (input, options) => {
   const url = new URL(String(input))
@@ -31,6 +33,7 @@ export const createForecastProvider = ({ state = () => ({}), requests = [] } = {
     if (current.variant === 'DUPLICATE_NAME') data.list[1].roomTypeName = data.list[0].roomTypeName
     if (current.variant === 'INACTIVE') data.list[0].isActive = false
   } else if (url.pathname === '/hotelpms/api/v1/night/audit/businessDate/detail') {
+    if (current.variant === 'EXPIRED') return Response.json({ code: 10008 })
     data = { businessDate: forecastFixtureDate }
   } else if (url.pathname.endsWith('/report/jd01')) {
     data = { dataList: [] }

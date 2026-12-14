@@ -66,6 +66,7 @@ const rowState = (row: ChannelRow, nowMs = Date.now()) => {
     const state = cloudOperatingState(row.view, nowMs)
     if (state) return { text: state.label.replace(/^登录采集 · /, ''), tone: state.tone }
   }
+  if (row.platformCode === 'MEITUAN' && (row.account?.enabled || row.view)) return { text: '待核对本店', tone: 'warning' }
   if (row.account?.enabled && row.account.credentialsConfigured === false) return { text: '等待账号资料', tone: 'warning' }
   if (row.account || row.view) return { text: '待登录', tone: 'muted' }
   return { text: '待接入', tone: 'muted' }
@@ -194,6 +195,7 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
     setEditing({ hotelId: row.hotel.hotelId, platformCode: row.platformCode }); onTabChange('settings')
   }
   const backToList = () => {
+    if (active?.platformCode === 'MEITUAN') setRevision(value => value + 1)
     setSelected(null); setEditing(null)
     const previous = returnScrollY.current
     if (previous !== null) window.requestAnimationFrame(() => window.scrollTo({ top: previous, behavior: 'instant' }))
@@ -222,8 +224,8 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
     {active && tab === 'config' ? <section ref={detailRef} tabIndex={-1} className="cloud-collection-detail"><div className="cloud-collection-detail-head"><div><p className="section-kicker">采集配置 / 平台验证</p><h2>{active.hotel.hotelCode} {active.hotel.hotelName} · {NAMES[active.platformCode]}</h2><p>官方页面登录、门店核对与采集结果按该门店独立保存。</p></div>
       <button className="quiet-button" type="button" onClick={backToList}>返回列表</button></div>
       {!active.hotel.collectionEnabled ? <p className="inline-message warning">本店采集已停用。请先在门店配置中核对启用状态。</p>
-        : <OtaCloudBrowserPanel key={`${active.hotel.hotelId}:${active.platformCode}`} context={context(active.hotel)} canConfigure={canConfigure}
-            platformFilter={active.platformCode} autoOpen={canConfigure} credentialsConfigured={active.account?.credentialsConfigured}
+        : <OtaCloudBrowserPanel key={`${active.hotel.tenantId}:${active.hotel.hotelId}:${active.platformCode}`} context={context(active.hotel)} canConfigure={canConfigure}
+            platformFilter={active.platformCode} autoOpen={canConfigure && active.platformCode !== 'MEITUAN'} credentialsConfigured={active.account?.credentialsConfigured}
             onOpenAccountSettings={() => edit(active)} />}</section> : null}
     {!loading && tab === 'records' ? <section className="cloud-collection-card"><h2>最近一轮采集</h2><p>仅显示各渠道最近一次自动任务，不代表完整历史记录。</p>
       <div className="cloud-collection-table-wrap"><table><thead><tr><th>门店 / 平台</th><th>最近任务</th><th>结果</th><th>来源状态</th><th>操作</th></tr></thead><tbody>{shown.map(row => { const attempt = row.view?.lastAutomaticAttempt

@@ -293,7 +293,7 @@ test('Golden Swan readiness requires real current-store provenance and preserves
     '../domain/cloudOperatingData': {}, './CloudOperatingDataPanel': {}, './FliggyTrafficPanel': {},
     './GoldenSwanOrdersPanel': {}, './GoldenSwanForecastPanel': {},
     './OtaOperatingDataPanel': {}, './ReportSourceConfigPage': {},
-    './OtaSourceConfigPanel': {}, './StoreRepairPanel': {}, './ZhuzheShadowStatusPanel': {}, './StoreDeletionButton': {},
+    './OtaSourceConfigPanel': {}, './StoreRepairPanel': {}, './ZhuzheShadowStatusPanel': {}, './StoreDeletionButton': {}, './StoreSettingsButton': {},
   }, ['pmsState'])
   const hotel = { ...context, pmsSystemCode: 'OTHER', pmsSystemName: '金天鹅' }
   const monitor = { ...context, sourceSystem: 'OTHER', vendorKey: 'OTHER:金天鹅',

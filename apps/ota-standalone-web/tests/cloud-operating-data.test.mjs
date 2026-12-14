@@ -68,6 +68,25 @@ test('a temporary cloud read failure keeps the last bound snapshot but marks the
   assert.equal(retainCloudViewsOnReadError(previous, [], false).length, 0)
 })
 
+test('Meituan without a confirmed binding can replace only a disabled legacy placeholder', () => {
+  const disabled = { platformCode: 'MEITUAN', sourceId: 'placeholder',
+    state: { state: 'DISABLED', tone: 'muted', label: '已停用' }, lastRefreshAt: null }
+  const unbound = { ...meituan(), status: 'STORE_CONFIRMATION_REQUIRED', binding: null }
+  assert.equal(preferBoundCloudStatuses([disabled], [])[0], disabled)
+  for (const legacy of [[disabled], []]) {
+    const [status] = preferBoundCloudStatuses(legacy, [unbound])
+    assert.equal(status.state.label, '登录采集 · 待确认门店')
+    assert.equal(status.lastRefreshAt, null)
+    assert.equal(status.sourceId, null)
+  }
+  const active = { ...disabled, state: { state: 'READY', tone: 'ok', label: '已采集' } }
+  assert.equal(preferBoundCloudStatuses([active], [unbound])[0], active)
+  assert.equal(preferBoundCloudStatuses([active], [unbound], true)[0], active)
+  assert.equal(preferBoundCloudStatuses([], [{ ...unbound, platformCode: 'CTRIP' }]).length, 0)
+  assert.equal(preferBoundCloudStatuses([], [unbound], true)[0].state.label, '登录采集 · 状态读取失败')
+  assert.equal(cloudOperatingState({ ...meituan(), status: 'COLLECTION_FAILED' }, now).tone, 'error')
+})
+
 test('same-day verified Meituan cards remain partial; stale, invalid and failed data do not become healthy', () => {
   const current = meituan()
   assert.equal(verifiedMeituanToday(current, now), true)

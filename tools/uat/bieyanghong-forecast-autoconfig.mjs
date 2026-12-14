@@ -1,10 +1,75 @@
+import { createHash } from 'node:crypto'
 import { collectLiveReports } from './live-report-collector.mjs'
 
 export const BIEYANGHONG_FORECAST_ENDPOINT = 'https://pms.meituan.com/hotelpms/api/v2/report/roomState/batchSearchBaseRoomForcasting'
 export const BIEYANGHONG_ROOM_CATALOG_ENDPOINT = 'https://pms.meituan.com/hotelpms/api/v1/property/roomType/search'
 const FORECAST_SOURCE_ID = '94c0b6ee-2ee4-421f-a9e8-d1fa38a352a9'
-const CORE_PATHS = ['/hotelpms/api/v1/report/jd01', '/hotelpms/api/v1/report/lion/manager/workbench/room',
-  '/hotelpms/api/v1/report/home/workbench/businessOverview']
+// Creation, switching PMS and checking a previously-created store must use the same definitions.
+export const defaultBieyanghongReportSources = ({ forecastEnabled = true } = {}) => [
+  {
+    sourceId: '34000000-0000-4000-8000-000000000001',
+    displayName: '订单明细报表 jd01',
+    endpointUrl: 'https://pms.meituan.com/hotelpms/api/v1/report/jd01',
+    reportType: 'ORDER_DETAIL',
+    calculationRole: 'PRIMARY_CALCULATION',
+    pollIntervalMinutes: 60,
+    credentialAlias: 'REPORT_READER_ORDERS',
+    requestPayloadJson: '',
+    cookieConfigured: false,
+    cookieUpdatedAt: null,
+    enabled: true,
+    validationStatus: 'FORMAT_VALID',
+    rowVersion: 1,
+  },
+  {
+    sourceId: '34000000-0000-4000-8000-000000000002',
+    displayName: '实体房型库存报表',
+    endpointUrl:
+      'https://pms.meituan.com/hotelpms/api/v1/report/lion/manager/workbench/room',
+    reportType: 'PHYSICAL_INVENTORY',
+    calculationRole: 'PRIMARY_CALCULATION',
+    pollIntervalMinutes: 60,
+    credentialAlias: 'REPORT_READER_INVENTORY',
+    requestPayloadJson: '',
+    cookieConfigured: false,
+    cookieUpdatedAt: null,
+    enabled: true,
+    validationStatus: 'FORMAT_VALID',
+    rowVersion: 1,
+  },
+  {
+    sourceId: '27f5ead0-11a3-4131-87ce-7ba9d7ff0ce0',
+    displayName: '经营概览（房费/ADR/RevPAR）',
+    endpointUrl:
+      'https://pms.meituan.com/hotelpms/api/v1/report/home/workbench/businessOverview',
+    reportType: 'CUSTOM_REPORT',
+    calculationRole: 'AUXILIARY_CALCULATION',
+    pollIntervalMinutes: 60,
+    credentialAlias: '',
+    requestPayloadJson: '',
+    cookieConfigured: false,
+    cookieUpdatedAt: null,
+    enabled: true,
+    validationStatus: 'FORMAT_VALID',
+    rowVersion: 1,
+  },
+  {
+    sourceId: FORECAST_SOURCE_ID,
+    displayName: '房态预测表（分房型可售）',
+    endpointUrl: BIEYANGHONG_FORECAST_ENDPOINT,
+    reportType: 'PHYSICAL_INVENTORY',
+    calculationRole: 'PRIMARY_CALCULATION',
+    pollIntervalMinutes: 60,
+    credentialAlias: '',
+    requestPayloadJson: '',
+    cookieConfigured: false,
+    cookieUpdatedAt: null,
+    enabled: forecastEnabled,
+    validationStatus: 'FORMAT_VALID',
+    rowVersion: 1,
+  },
+]
+
 const fail = code => { throw new Error(`PMS_FORECAST_SETUP_${code}`) }
 const safeName = value => typeof value === 'string' && value === value.trim() && value.length > 0 && value.length <= 80
   && !/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/u.test(value)
@@ -18,16 +83,65 @@ const day = value => {
 }
 const addDays = (value, count) => new Date(new Date(`${value}T00:00:00Z`).getTime() + count * 86_400_000).toISOString().slice(0, 10)
 
-export const bieyanghongForecastSetupCandidate = (hotel, sources) => {
-  if (hotel?.pmsSystemCode !== 'MEITUAN_BIEYANGHONG' || !hotel.pmsChangedAt || !hotel.collectionEnabled
-    || !Array.isArray(sources) || sources.length !== 4) return null
-  const candidate = sources.find(source => source.sourceId === FORECAST_SOURCE_ID)
-  if (!candidate || candidate.endpointUrl !== BIEYANGHONG_FORECAST_ENDPOINT || candidate.enabled !== false
-    || candidate.reportType !== 'PHYSICAL_INVENTORY' || candidate.calculationRole !== 'PRIMARY_CALCULATION'
-    || typeof candidate.requestPayloadJson !== 'string' || candidate.requestPayloadJson.trim() !== '') return null
+const preset = defaultBieyanghongReportSources({ forecastEnabled: false })
+const definitionFields = ['sourceId', 'displayName', 'endpointUrl', 'reportType', 'calculationRole',
+  'pollIntervalMinutes', 'credentialAlias']
+const standardSources = (hotel, sources) => hotel?.pmsSystemCode === 'MEITUAN_BIEYANGHONG'
+  && Array.isArray(sources) && sources.length === preset.length && preset.every(expected =>
+    sources.some(source => definitionFields.every(field => source?.[field] === expected[field])
+      && Number.isSafeInteger(source.rowVersion) && source.rowVersion > 0
+      && (source.sourceId === FORECAST_SOURCE_ID || source.requestPayloadJson === '')))
+
+// A change of manufacturer isn't proof of an untouched preset. Only v1 of the exact blank
+// preset may be completed unattended. An edited blank preset requires an administrator.
+export const bieyanghongForecastSetupCandidate = (hotel, sources, { confirmed = false } = {}) => {
+  if (!hotel?.collectionEnabled || !standardSources(hotel, sources)
+    || sources.some(source => source.enabled !== (source.sourceId !== FORECAST_SOURCE_ID)
+      || source.requestPayloadJson !== '' || (!confirmed && source.rowVersion !== 1))) return null
+  return sources.find(source => source.sourceId === FORECAST_SOURCE_ID)
+}
+
+// Ignore transient UI fields (cookieConfigured, cookieUpdatedAt) that disappear after restoring sources.
+export const bieyanghongForecastSignature = (hotel, sources) => createHash('sha256')
+  .update(JSON.stringify([hotel.tenantId, hotel.hotelId, hotel.pmsChangedAt,
+    sources.map(source => [...definitionFields.map(field => source[field]), source.enabled,
+      source.requestPayloadJson, source.rowVersion])])).digest('hex')
+
+export const bieyanghongReportProgress = (hotel, sources, snapshot) => {
+  if (!standardSources(hotel, sources) || snapshot?.tenantId !== hotel.tenantId || snapshot?.hotelId !== hotel.hotelId
+    || snapshot?.sourceSystem !== hotel.pmsSystemCode || snapshot.businessDateBasis !== 'PMS_CONFIRMED'
+    || !Array.isArray(snapshot.sources) || !snapshot.sources.length || !Number.isFinite(Date.parse(snapshot.observedAt))
+    || (hotel.pmsChangedAt && !(Date.parse(snapshot.observedAt) >= Date.parse(hotel.pmsChangedAt)))
+    || (snapshot.forecastSourcesSignature && snapshot.forecastSourcesSignature !== bieyanghongForecastSignature(hotel, sources))) return null
   const enabled = sources.filter(source => source.enabled)
-  if (enabled.length !== 3 || CORE_PATHS.some(path => enabled.filter(source => source.endpointUrl === `https://pms.meituan.com${path}`).length !== 1)) return null
-  return candidate
+  if (enabled.length !== snapshot.sources.length || enabled.some(source => !snapshot.sources.some(row =>
+    row.sourceId === source.sourceId && row.reportType === source.reportType))) return null
+  const successfulSourceIds = snapshot.sources.filter(row => row.completeness === 'COMPLETE' && !row.errorCode)
+    .map(row => row.sourceId)
+  return { sourceCount: preset.length, successfulSourceCount: successfulSourceIds.length, successfulSourceIds }
+}
+
+export const bieyanghongForecastSetupView = ({ hotel, sources, snapshot, authorized, roomForecastConfigured }) => {
+  const progress = bieyanghongReportProgress(hotel, sources, snapshot)
+  const view = (status, canVerify = false, reasonCode = null) => ({
+    status, canVerify, reasonCode, sourcesSignature: bieyanghongForecastSignature(hotel, sources),
+    sourceCount: sources.length, successfulSourceCount: progress?.successfulSourceCount ?? null,
+    successfulSourceIds: progress?.successfulSourceIds ?? [],
+  })
+  if (!hotel.collectionEnabled) return view('PAUSED')
+  if (!standardSources(hotel, sources)) return view('CUSTOM')
+  if (sources.some(source => !source.enabled && (source.sourceId !== FORECAST_SOURCE_ID || source.requestPayloadJson))) {
+    return view('PAUSED')
+  }
+  if (!authorized) return view('AUTH_REQUIRED', false, 'PMS_FORECAST_SETUP_BINDING_NOT_READY')
+  if (roomForecastConfigured) return view('CONFIGURED')
+  if (!bieyanghongForecastSetupCandidate(hotel, sources, { confirmed: true })) {
+    return view('CUSTOM')
+  }
+  if (progress && snapshot.forecastSetup?.status === 'NOT_READY') {
+    return view('NOT_READY', true, safeBieyanghongForecastSetupError({ message: snapshot.forecastSetup.reasonCode }))
+  }
+  return view(bieyanghongForecastSetupCandidate(hotel, sources) ? 'PENDING' : 'CONFIRMATION_REQUIRED', true)
 }
 
 const cookieValue = (cookie, key) => {
@@ -136,12 +250,14 @@ export const validateBieyanghongForecastShadow = ({ catalog, result, forecastRoo
   return { roomTypeCount: catalog.length, physicalRoomCount: catalog.reduce((sum, row) => sum + row.roomCount, 0), verifiedFutureDays: 14 }
 }
 
-export const prepareBieyanghongForecastSources = async ({ hotel, sources, cookiesBySourceId, expectedHotelId,
+export const prepareBieyanghongForecastSources = async ({ hotel, sources, cookiesBySourceId, expectedHotelId, confirmed = false,
   reportDate, secretKey, legacySecretKey = null, fetchImpl = fetch, collectImpl = collectLiveReports }) => {
-  const candidate = bieyanghongForecastSetupCandidate(hotel, sources)
+  const candidate = bieyanghongForecastSetupCandidate(hotel, sources, { confirmed })
   if (!candidate || !/^[1-9][0-9]{0,63}$/u.test(expectedHotelId ?? '')) fail('NOT_ELIGIBLE')
+  for (const source of sources) {
+    if (cookieValue(cookiesBySourceId[source.sourceId], 'hotelpms_login_hotel_id') !== expectedHotelId) fail('COOKIE_SCOPE_INVALID')
+  }
   const cookie = cookiesBySourceId[candidate.sourceId]
-  if (cookieValue(cookie, 'hotelpms_login_hotel_id') !== expectedHotelId) fail('COOKIE_SCOPE_INVALID')
   const clientId = cookieValue(cookie, '_lxsdk_cuid')
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 10_000)

@@ -263,7 +263,7 @@ test('automatic collection is claimed only after complete collection and a confi
       await flush()
       assert.match(markup(view), /本店授权已验证并加密保存/u)
       assert.ok(find(view.render(), element => element.props.role === 'alert'))
-      assert.doesNotMatch(markup(view), /每小时自动采集已开启|本店采集已通过/u)
+      assert.doesNotMatch(markup(view), /每小时自动采集已开启|采集通过|本店已采集/u)
     })
   }
   await t.test('existing binding does not claim hourly collection when the global scheduler is disabled', async () => {
@@ -285,11 +285,12 @@ test('automatic collection is claimed only after complete collection and a confi
       await flush()
       assert.deepEqual(view.calls.map(call => call.method), ['GET', 'POST', 'POST', 'GET'])
       assert.match(view.calls[2].url, /\/live-collection-runs$/u)
-      assert.doesNotMatch(markup(view), /每小时自动采集已开启|本店采集已通过/u)
+      assert.doesNotMatch(markup(view), /每小时自动采集已开启|采集通过|本店已采集/u)
       status.resolve({ ...bound, collectionEnabled: enabled, automaticHourlyCollectionEnabled })
       await flush()
       const html = markup(view)
-      assert.match(html, /本店采集已通过：3\/3/u)
+      assert.match(html, /本店已启用的 3 项报表采集通过/u)
+      assert.doesNotMatch(html, /3\/3/u)
       if (enabled && automaticHourlyCollectionEnabled) assert.match(html, /每小时自动采集已开启/u)
       else if (enabled) {
         assert.match(html, /系统定时任务未启用/u)
@@ -302,6 +303,19 @@ test('automatic collection is claimed only after complete collection and a confi
       assert.equal(view.refreshed.length, 1)
     })
   }
+})
+
+test('a missing forecast stays visible even if every enabled source succeeded', async () => {
+  const view = panel({ respond: call => {
+    if (call.method === 'GET') return view.calls.length === 1 ? notBound
+      : { ...bound, forecastSetup: { status: 'NOT_READY', sourceCount: 4, successfulSourceCount: 3 } }
+    return call.url.endsWith('/pms-cookie-validation') ? validation : collection
+  } })
+  await view.mount()
+  submit(fill(view)).props.onClick()
+  await flush()
+  assert.match(markup(view), /本店已采集 3\/4 项报表/u)
+  assert.doesNotMatch(markup(view), /3\/3|4\/4/u)
 })
 
 test('context changes and unmount invalidate pending results before they can update another hotel', async t => {
@@ -331,7 +345,7 @@ test('context changes and unmount invalidate pending results before they can upd
           const tree = view.render()
           assert.equal(cookie(tree).props.value, '')
           assert.equal(identity(tree).props.value, '')
-          assert.doesNotMatch(renderToStaticMarkup(tree), /Cookie 验证通过|本店采集已通过|每小时自动采集已开启/u)
+          assert.doesNotMatch(renderToStaticMarkup(tree), /Cookie 验证通过|采集通过|本店已采集|每小时自动采集已开启/u)
         }
       })
     }

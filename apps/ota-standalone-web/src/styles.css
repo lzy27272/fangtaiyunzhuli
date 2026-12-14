@@ -1233,6 +1233,9 @@ details.history-card { display: block; }
 }
 .endpoint-state.enabled { color: #176344; background: #e6f4ee; }
 .endpoint-state.disabled { color: #7b6753; background: #f0ece6; }
+.pms-endpoint-row.byh-source-row { grid-template-columns: minmax(0, 1fr) auto; overflow-wrap: anywhere; }
+.pms-advanced > summary { padding: .9rem 1rem; cursor: pointer; color: #38594f; font-weight: 700; }
+.pms-advanced[open] > summary { margin-bottom: .6rem; }
 .bieyanghong-workspace-card {
   margin: 1.2rem 0;
   border-color: #a8c7bc;
@@ -1660,6 +1663,9 @@ details.history-card { display: block; }
   }
 }
 .ota-cloud-panel { margin: 24px 0; padding: 20px; border: 1px solid #b7d4cb; border-radius: 16px; background: #f5fbf8; }
+.ota-cloud-store + .ota-cloud-store { margin-top: 20px; padding-top: 20px; border-top: 1px solid #b7d4cb; }
+.ota-custom-sources > summary { color: #19694f; font-weight: 650; cursor: pointer; padding-block: 12px; }
+.ota-custom-sources[open] > * + * { margin-top: 16px; }
 .ota-cloud-heading { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; }
 .ota-cloud-heading h4 { margin: 0; }
 .ota-cloud-heading span { color: #19694f; font-weight: 650; }

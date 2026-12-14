@@ -133,7 +133,10 @@ export function BieyanghongCookieRepairPanel({
       if (scopeSequence.current !== sequence) return
       setBinding(current)
       statusRefreshed = true
-      setNotice(`本店采集已通过：${collection.successfulSourceCount}/${collection.sourceCount} 个来源可用。`
+      const reports = current.forecastSetup
+      setNotice((reports?.successfulSourceCount != null
+        ? `本店已采集 ${reports.successfulSourceCount}/${reports.sourceCount} 项报表。`
+        : `本店已启用的 ${collection.successfulSourceCount} 项报表采集通过。`)
         + (current.collectionEnabled && current.automaticHourlyCollectionEnabled ? '每小时自动采集已开启。'
           : current.collectionEnabled ? '本店允许采集，但系统定时任务未启用，请联系平台管理员核对。'
             : '当前采集仍暂停，请核对门店采集状态。'))
@@ -249,8 +252,7 @@ export function BieyanghongCookieRepairPanel({
       </footer>
       {validation ? (
         <p className="success-note" role="status">
-          Cookie 验证通过：{validation.successfulSourceCount}/
-          {validation.sourceCount} 个只读来源可用，PMS 营业日
+          Cookie 验证通过，已核对 {validation.successfulSourceCount} 个启用中的只读来源，PMS 营业日
           {' '}{validation.businessDate}。
         </p>
       ) : null}

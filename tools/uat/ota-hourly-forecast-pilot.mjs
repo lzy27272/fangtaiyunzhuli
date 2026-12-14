@@ -190,12 +190,12 @@ const persist = (path, state) => {
   } finally { rmSync(scratch, { force: true }) }
 }
 
-export function formatHourlyForecastMessage(date, slot) {
+export function formatHourlyForecastMessage(date, slot, hotelName = '门店') {
   if (slot?.forecast?.expectedOccupancy == null || slot?.forecast?.remainingRooms == null) return null
   const { hour, interval, pms, forecast, weather, nextCheck } = slot
   const lastPrice = slot.priceChangesInInterval?.at(-1)
   return [
-    `【009 归来｜美团整点经营预测】${date} ${clockLabel(hour)}`,
+    `【009 ${hotelName}｜美团整点经营预测】${date} ${clockLabel(hour)}`,
     `预计收盘出租率 ${forecast.expectedOccupancy}%｜美团预计再净售 ${forecast.remainingRooms} 间`,
     `PMS 当前 ${pms.sold}/${pms.capacity} 间｜剩余可售 ${pms.available} 间`,
     `${clockLabel(hour - 1)}–${clockLabel(hour)} 曝光 ${interval.exposure}｜新增浏览 ${interval.browse}｜支付 ${interval.paid}`,
@@ -211,6 +211,7 @@ export function formatHourlyForecastMessage(date, slot) {
 }
 
 export function createHourlyForecastPilot({ path, automaticCapture = false, captureRoomNights = false, weatherConfigured = false, wecomEnabled = false,
+  readHotelName = () => '门店',
   roomCalibrationConfigured = false, now = () => new Date(), readMeituan, readPms, readFinal, readWeather,
   readRoomCalibration, readRoomActivity = () => null, readRoomNightEvidence = () => null,
   readMeituanDayClose = () => null, readPmsEvidence = () => null, browseTrial, send, onError = () => {} }) {
@@ -487,7 +488,7 @@ export function createHourlyForecastPilot({ path, automaticCapture = false, capt
       }
       cachePmsEvidence(date)
       if (wecomEnabled && result?.pmsSource && result.slot.inputStatus === 'READY') {
-        const message = formatHourlyForecastMessage(date, result.slot)
+        const message = formatHourlyForecastMessage(date, result.slot, readHotelName())
         if (message) await send({ date, hour, message, pmsSource: result.pmsSource, slot: result.slot })
       }
     } catch (e) { onError(reason(e, 'OTA_HOURLY_TICK_FAILED')) }

@@ -4,15 +4,18 @@ import {
   loadLuopanBrowserConfig,
   loadMonitor,
   loadOtaSources,
+  loadOtaCloudBrowsers,
   type BriefView,
   type HotelContext,
   type LuopanBrowserConfigView,
   type MonitorView,
   type OtaSourceView,
+  type OtaCloudBrowserView,
   type PmsSystemCode,
   type ReportSourceView,
 } from '../api/business'
 import { businessCodeLabel, businessErrorMessage } from '../ui/businessDisplay'
+import { preferBoundCloudStatuses } from '../domain/cloudOperatingData'
 import { hasGoldenSwanSnapshot, isGoldenSwanVendor } from '../domain/goldenSwan'
 import { hasZhuzheCloudSnapshot, isZhuzheCloudVendor } from '../domain/zhuzheCloud'
 
@@ -33,6 +36,7 @@ interface OverviewState {
   luopan: LuopanBrowserConfigView | null
   monitor: MonitorView
   otaSources: OtaSourceView[]
+  cloud: OtaCloudBrowserView[] | null
 }
 
 const localTime = (value: string | null | undefined) => {
@@ -84,15 +88,16 @@ export function DataAccessOverviewPanel({
     setLoading(true)
     setError('')
     try {
-      const [otaSources, luopan, monitor, briefs] = await Promise.all([
+      const [otaSources, luopan, monitor, briefs, cloud] = await Promise.all([
         loadOtaSources(context),
         pmsSystemCode === 'LUOPAN_CLOUD'
           ? loadLuopanBrowserConfig(context)
           : Promise.resolve(null),
         loadMonitor(context),
         loadBriefs(context),
+        loadOtaCloudBrowsers(context).catch(() => null),
       ])
-      setState({ otaSources, luopan, monitor, briefs })
+      setState({ otaSources, luopan, monitor, briefs, cloud })
     } catch (cause) {
       setError(businessErrorMessage(cause, '读取门店数据接入状态失败'))
     } finally {
@@ -148,6 +153,11 @@ export function DataAccessOverviewPanel({
   const goldenSwan = isGoldenSwanVendor({ pmsSystemCode, pmsSystemName })
   const nativeSnapshot = cloudSnapshot || hasGoldenSwanSnapshot({ ...context, pmsSystemCode, pmsSystemName }, monitor ?? null)
   const isBieyanghong = pmsSystemCode === 'MEITUAN_BIEYANGHONG'
+  const reports = isBieyanghong ? monitor?.bieyanghongReports : null
+  const meituan = state?.cloud?.find(view => view.platformCode === 'MEITUAN')
+  const hasLegacyMeituan = state?.otaSources.some(source => source.platformCode === 'MEITUAN' && source.enabled)
+  const cloudStatus = meituan && (meituan.binding?.propertyName || !hasLegacyMeituan)
+    ? preferBoundCloudStatuses([], [meituan])[0]?.state : null
   const serverCookieReady =
     reportStatus.enabledCount > 0
     && reportStatus.cookieCount === reportStatus.enabledCount
@@ -178,7 +188,7 @@ export function DataAccessOverviewPanel({
         <article>
           <span>PMS数据入口</span>
           <strong>
-            {reportStatus.enabledCount > 0
+            {reports ? `已采集 ${reports.successfulSourceCount}/${reports.sourceCount}` : reportStatus.enabledCount > 0
               ? `${reportStatus.enabledCount} 个已启用`
               : '尚未启用'}
           </strong>
@@ -195,6 +205,7 @@ export function DataAccessOverviewPanel({
               ? '厂家验证码按本店验证'
               : isYilian
               ? `自动重登账号密码${pmsLoginConfigured ? '已配置' : '未配置'}`
+              : isBieyanghong ? '本店房型自动匹配'
               : `PMS登录${pmsLoginConfigured ? '已配置' : '未配置'}`}
           </small>
         </article>
@@ -245,19 +256,19 @@ export function DataAccessOverviewPanel({
 
         <article
           className={
-            dataFormed && monitor?.completeness === 'COMPLETE'
+            dataFormed && monitor?.completeness === 'COMPLETE' && (!reports || reports.successfulSourceCount === reports.sourceCount)
               ? 'status-ok'
               : 'status-warning'
           }
         >
           <span>经营数据形成</span>
           <strong>
-            {dataFormed
+            {reports && reports.successfulSourceCount < reports.sourceCount ? '部分形成' : dataFormed
               ? completenessText(monitor?.completeness)
               : '尚未形成'}
           </strong>
           <small>
-            数据来源 {completeSources}/{sourceCount}
+            数据来源 {reports?.successfulSourceCount ?? completeSources}/{reports?.sourceCount ?? sourceCount}
             {' · '}
             营业日 {monitor?.businessDate ?? '—'}
             {' · '}
@@ -282,16 +293,15 @@ export function DataAccessOverviewPanel({
         >
           <span>OTA平台数据</span>
           <strong>
-            {otaStatus.enabledCount > 0
+            {cloudStatus ? `美团 OTA · ${cloudStatus.label}` : otaStatus.enabledCount > 0
               ? `${otaStatus.completeCount}/${otaStatus.enabledCount} 已形成`
-              : '尚未配置'}
+              : state?.cloud === null ? '云端状态读取失败'
+              : state?.otaSources.some(source => source.platformCode === 'MEITUAN') ? '美团 OTA · 已停用' : '尚未配置'}
           </strong>
           <small>
-            最近结构化记录 {otaStatus.recordCount}
-            {' · '}
-            失败 {otaStatus.failedCount}
-            {' · '}
-            仅显示数据结构与数量，不显示敏感凭据
+            {cloudStatus ? `美团云端最近采集 ${localTime(meituan?.latest?.completedAt)}`
+              : `最近结构化记录 ${otaStatus.recordCount} · 失败 ${otaStatus.failedCount}`}
+            {cloudStatus && otaStatus.enabledCount > 0 ? ` · 自定义来源 ${otaStatus.completeCount}/${otaStatus.enabledCount} 已形成` : ''}
           </small>
         </article>
       </div>

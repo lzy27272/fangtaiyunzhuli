@@ -84,6 +84,7 @@ import { OtaSourceConfigPanel } from './OtaSourceConfigPanel'
 import { StoreRepairPanel } from './StoreRepairPanel'
 import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 import { StoreDeletionButton } from './StoreDeletionButton'
+import { StoreSettingsButton } from './StoreSettingsButton'
 const OccupancyReviewPanel = lazy(() => import('./OccupancyReviewPanel').then((module) => ({ default: module.OccupancyReviewPanel })))
 const HourlyForecastPanel = lazy(() => import('./HourlyForecastPanel').then((module) => ({ default: module.HourlyForecastPanel })))
 
@@ -132,7 +133,7 @@ const formatTime = (value?: string | null) => {
 }
 
 const sourceDisplayName = (platform: string) => ({
-  CTRIP: '携程', MEITUAN: '美团', FLIGGY: '飞猪', DOUYIN: '抖音',
+  CTRIP: '携程', MEITUAN: '美团 OTA', FLIGGY: '飞猪', DOUYIN: '抖音',
   QUNAR: '去哪儿', TONGCHENG: '同程', OTHER: '其他渠道',
 }[platform] ?? platform)
 
@@ -211,6 +212,15 @@ function pmsState(summary: HotelSummary): { tone: Tone; label: string } {
   }
   if (pmsRepairState(summary).required) {
     return { tone: 'error', label: '需要修复处理' }
+  }
+  if (summary.hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG') {
+    if (!summary.hotel.collectionEnabled) return { tone: 'muted', label: '采集已暂停' }
+    if (!summary.monitor?.collectionRunId) return { tone: 'warning', label: '待首次采集' }
+    const reports = summary.monitor.bieyanghongReports
+    if (reports && reports.successfulSourceCount < reports.sourceCount) {
+      return { tone: 'warning', label: '已采集 ' + reports.successfulSourceCount + '/' + reports.sourceCount }
+    }
+    if (summary.monitor.completeness !== 'COMPLETE') return { tone: 'warning', label: '数据未齐' }
   }
   return { tone: 'ok', label: '正常' }
 }
@@ -777,7 +787,10 @@ export function StoreDetailPage({
       await refresh()
       if (!isCurrentOperation()) return
       const collectionResult = `采集结果：${run.successfulSourceCount}/${run.sourceCount} 个来源可用（${businessCodeLabel(run.status)}）；仅更新数据，不自动群发。`
-      if (run.status === 'SUCCEEDED') setNotice(collectionResult)
+      const reports = run.monitor?.bieyanghongReports
+      if (reports && reports.successfulSourceCount < reports.sourceCount) {
+        setError(`别样红报表已采集 ${reports.successfulSourceCount}/${reports.sourceCount} 项。请到「采集配置 → PMS系统配置」查看未通过的项目。本次未群发。`)
+      } else if (run.status === 'SUCCEEDED') setNotice(collectionResult)
       else setError(collectionResult)
     } catch (cause) {
       if (
@@ -922,7 +935,16 @@ export function StoreDetailPage({
         <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
           if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
           void refresh()
-        }}><Icon name="refresh" />刷新状态</button><button className="quiet-button" type="button" onClick={() => canConfigure ? setTab('collection') : openRepair()}><Icon name={canConfigure ? 'settings' : 'shield'} />{canConfigure ? '门店设置' : repairTabLabel}</button>{canDelete && onHotelDeleted ? <StoreDeletionButton key={contextKey} hotel={hotel} canDelete={canDelete} onDeleted={onHotelDeleted} /> : null}</div>
+        }}><Icon name="refresh" />刷新状态</button>
+          {canConfigure ? (
+            <StoreSettingsButton key={contextKey} hotel={hotel} onConfigureCollection={() => openCollection('overview')}
+              onSaved={updated => {
+                onHotelChanged(updated)
+                setNotice(`门店名称已更新为「${updated.hotelName}」，编号 ${updated.hotelCode} 保持不变。`)
+              }} />
+          ) : <button className="quiet-button" type="button" onClick={openRepair}><Icon name="shield" />{repairTabLabel}</button>}
+          {canDelete && onHotelDeleted ? <StoreDeletionButton key={contextKey} hotel={hotel} canDelete={canDelete} onDeleted={onHotelDeleted} /> : null}
+        </div>
       </div>
 
       <div className="store-health-bar">
@@ -1065,7 +1087,7 @@ export function StoreDetailPage({
         <HourlyForecastPanel key={contextKey} context={context} canConfigure={canConfigure} />
       </Suspense> : null}
 
-      {!loading && tab === 'collection' && canConfigure ? <div className="embedded-legacy-page"><ReportSourceConfigPage key={`${hotel.hotelId}:${hotel.pmsSystemCode}:${hotel.rowVersion}`} context={context} canConfigure hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} pmsSystemName={hotel.pmsSystemName} attentionItems={pmsAttentionItems} initialSection={collectionSection} navigationSequence={collectionNavigationSequence} onSectionChange={setCollectionSection} otaAttentionPlatformCode={otaAttentionPlatformCode} otaAttentionSourceId={otaAttentionSourceId} onPmsSystemChanged={(updated) => {
+      {!loading && tab === 'collection' && canConfigure ? <div className="embedded-legacy-page"><ReportSourceConfigPage key={`${hotel.hotelId}:${hotel.pmsSystemCode}:${hotel.rowVersion}`} context={context} canConfigure hotelCode={hotel.hotelCode} pmsSystemCode={hotel.pmsSystemCode} pmsSystemName={hotel.pmsSystemName} attentionItems={pmsAttentionItems} initialSection={collectionSection} navigationSequence={collectionNavigationSequence} onSectionChange={setCollectionSection} otaAttentionPlatformCode={otaAttentionPlatformCode} otaAttentionSourceId={otaAttentionSourceId} onStatusChanged={refresh} onPmsSystemChanged={(updated) => {
         setData(emptyDetail)
         setLoading(true)
         setNotice(`PMS 厂家已保存为${updated.pmsSystemName}，请完成新系统登录和采集验证。`)

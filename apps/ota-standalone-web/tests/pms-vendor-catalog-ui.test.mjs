@@ -169,6 +169,47 @@ test('new-store wizard selects both known OTHER vendors, clears previous secrets
   assert.equal(catalogCalls.every(args => args[0] === true && args[1] === undefined), true)
 })
 
+test('new Meituan stores enroll without manual report fields, repeated creation or skipped manager grants', async () => {
+  const created = { ...hotel, collectionEnabled: true, pmsSystemCode: 'MEITUAN_BIEYANGHONG' }
+  for (const fail of [false, true]) {
+    const react = hooks(), enrolled = [], grants = [], opened = [], manual = []
+    let creations = 0
+    const { NewStoreWizard } = compile('pages/NewStoreWizard.tsx', { react: react.react,
+      '../api/auth': { updateManagedAccount: async (_, id, input) => grants.push([id, ...input.hotelIds]) },
+      '../api/business': {
+        initializeSimulationHotel: async () => { creations++; return { resourceId: created.hotelId } },
+        listSimulationHotels: async () => ({ hotels: [created], failedTenantIds: [] }),
+        loadOtaSources: async () => [], saveOtaSources: async (...args) => manual.push(args),
+        saveOtaCloudAccount: async (...args) => { enrolled.push(args); if (fail) throw new Error('timeout') },
+      }, '../components/ConsoleUi': ui, '../components/PmsAuthFields': auth,
+      '../components/usePmsVendorCatalog': catalogMock([]),
+      '../ui/businessDisplay': { businessErrorMessage: (_, fallback) => fallback },
+    })
+    const render = () => { react.reset(); return NewStoreWizard({ session, onCancel() {}, onCreated: row => opened.push(row) }) }
+    render()
+    react.state[0] = 4
+    react.state[1] = [{ id: 'manager', roles: ['HOTEL_ADMIN'], hotelIds: ['previous'] }]
+    react.state[2] = ['manager']
+    react.state[3] = ['MEITUAN']
+    react.state[7] = { ...react.state[7], hotelDisplayName: '合成新店' }
+    control(render(), 'button', props => props.children === '创建门店').props.onClick()
+    await flush()
+    assert.deepEqual(JSON.parse(JSON.stringify(enrolled)), [[context, {
+      action: 'upsert', platformCode: 'MEITUAN', enabled: true, expectedRowVersion: 0,
+    }]])
+    assert.deepEqual(manual, [])
+    assert.deepEqual(grants, [['manager', 'previous', created.hotelId]])
+    if (fail) {
+      assert.equal(opened.length, 0)
+      assert.match(renderToStaticMarkup(render()), /美团云端启用结果未确认/)
+      control(render(), 'button', props => props.children === '进入已创建门店').props.onClick()
+      await flush()
+    }
+    assert.deepEqual(opened, [created])
+    assert.equal(creations, 1)
+  }
+})
+
 test('custom manufacturer validation explains the blocked step and keeps login details when its name is completed', () => {
   const react = hooks()
   const { NewStoreWizard } = compile('pages/NewStoreWizard.tsx', { react: react.react,
@@ -178,7 +219,7 @@ test('custom manufacturer validation explains the blocked step and keeps login d
   })
   const render = () => { react.reset(); return NewStoreWizard({ session, onCancel() {}, onCreated() {} }) }
   const next = () => control(render(), 'button', props => props.className === 'primary-button')
-  control(render(), 'input', props => props.placeholder === '请输入门店全称').props.onChange({ target: { value: '合成新店' } })
+  control(render(), 'input', props => props.placeholder === '请输入门店名称').props.onChange({ target: { value: '合成新店' } })
   next().props.onClick()
   control(render(), 'button', props => Boolean(find(props.children?.[1], el => el.type === 'strong' && el.props.children === '其他 PMS 厂家'))).props.onClick()
   const change = (label, value) => control(render(), label === 'PMS 登录方式' ? 'select' : 'input', props => props['aria-label'] === label).props.onChange({ target: { value } })

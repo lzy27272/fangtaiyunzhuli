@@ -84,7 +84,7 @@ export function MeituanCloudPilotSummaryView({ view, nowMs = Date.now() }: {
   }
 
   return <section className="content-panel meituan-cloud-pilot" aria-label="美团云端试点数据">
-    <div className="section-heading small"><div><h2>美团云端试点</h2><p>009 归来 · 与 PMS 总指标、正式 OTA 经营数据分开显示；不参与 KPI 或企业微信预警。</p></div></div>
+    <div className="section-heading small"><div><h2>美团云端试点</h2><p>009 门店 · 与 PMS 总指标、正式 OTA 经营数据分开显示；不参与 KPI 或企业微信预警。</p></div></div>
     {view.status === 'UNAVAILABLE' ? <p role="status">云端采集服务暂不可用，当前无法核对试点数据。</p> : <>
       <div className="meituan-cloud-pilot-section">
         <h3>今日实时 · 已核验来源日期</h3>

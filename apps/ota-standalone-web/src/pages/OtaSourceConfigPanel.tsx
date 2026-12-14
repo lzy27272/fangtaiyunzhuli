@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   loadOtaControlledLogins,
   loadOtaSources,
@@ -340,6 +340,7 @@ export function OtaSourceConfigPanel({
     useState<Record<string, boolean>>({})
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const customSources = useRef<HTMLDetailsElement>(null)
 
   const reload = async () => {
     const [rows, loginProfiles] = await Promise.all([
@@ -433,12 +434,15 @@ export function OtaSourceConfigPanel({
       || loading
     ) return
     let targetPlatformCode = attentionPlatformCode
+    let useMeituanCloud = !attentionSourceId && targetPlatformCode === 'MEITUAN'
     if (attentionSourceId) {
       const attentionSource = sources.find(
         (source) => source.sourceId === attentionSourceId,
       )
       if (attentionSource) {
         targetPlatformCode = attentionSource.platformCode
+        useMeituanCloud = targetPlatformCode === 'MEITUAN'
+          && (!attentionSource.enabled || !attentionSource.dataEndpointUrl?.trim())
         setExpandedPlatformCodes((current) => ({
           ...current,
           [attentionSource.platformCode]: true,
@@ -455,10 +459,11 @@ export function OtaSourceConfigPanel({
         [targetPlatformCode]: true,
       }))
     }
+    if (customSources.current) customSources.current.open = !useMeituanCloud
     let innerFrame = 0
     const frame = window.requestAnimationFrame(() => {
       innerFrame = window.requestAnimationFrame(() => {
-        const target = attentionSourceId
+        const target = useMeituanCloud ? document.getElementById('ota-source-config-panel') : attentionSourceId
           ? document.getElementById(otaCardId(attentionSourceId))
           : targetPlatformCode
             ? document.getElementById(otaPlatformId(targetPlatformCode))
@@ -1082,8 +1087,8 @@ export function OtaSourceConfigPanel({
           <p className="eyebrow">渠道数据来源</p>
           <h3>OTA后台与数据接口</h3>
           <p>
-            美团使用下方云端浏览器的预设接口，直接登录并核对门店。
-            其他渠道或已有自定义来源可在下方调整。渠道数据用于只读采集。
+            美团 OTA 使用标准接口。核对官方门店后自动试采，无需填写报表地址。
+            已有自定义来源可在高级配置中调整。
           </p>
         </div>
         <span className="mode-chip">
@@ -1091,8 +1096,11 @@ export function OtaSourceConfigPanel({
         </span>
       </div>
 
-      <OtaCloudBrowserPanel key={context.hotelId} context={context} canConfigure={canConfigure} />
+      <OtaCloudBrowserPanel key={`${context.tenantId}:${context.hotelId}`} context={context} canConfigure={canConfigure}
+        onStatusChanged={onStatusChanged} />
 
+      <details ref={customSources} className="ota-custom-sources">
+      <summary>高级配置 · 自定义渠道接口与登录修复</summary>
       <div className="security-note report-source-note">
         飞猪账号密码仅在管理员主动点击“账号登录并刷新”后提交给飞猪官方登录页，
         登录会话按数据接口域名隔离后加密保存且不回显；首次成功后才允许会话失效时
@@ -1820,6 +1828,7 @@ export function OtaSourceConfigPanel({
           </button>
         </div>
       ) : null}
+      </details>
     </section>
   )
 }

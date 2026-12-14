@@ -144,7 +144,7 @@ function ForecastPriceDialog({ context, businessDate, onSaved }: {
       onCancel={(event) => { if (saving.current) event.preventDefault() }}>
       <form ref={form} onSubmit={(event) => void record(event)}>
         <h3 id="hourly-price-title">记录调价</h3>
-        <p>009 归来 · 美团 · {businessDate}。填写平台实际生效时间。</p>
+        <p>009 门店 · 美团 · {businessDate}。填写平台实际生效时间。</p>
         <label>房型<input name="roomType" maxLength={40} disabled={busy} required /></label>
         <div className="hourly-price-pair">
           <label>原价（元）<input name="oldPrice" type="number" step="0.01" min="0.01" max="99999" disabled={busy} required /></label>
@@ -585,7 +585,7 @@ export function HourlyForecastPanel({ context, canConfigure }: { context: HotelC
 
   return <section className="hourly-forecast" aria-labelledby="hourly-title">
     <header className="hourly-header">
-      <div><h2 id="hourly-title">{mode === 'trial' ? '浏览预测试跑' : mode === 'review' ? '24:00 收盘复盘' : '整点预测'}</h2><p>009 归来 · 美团 + PMS · 北京时间</p></div>
+      <div><h2 id="hourly-title">{mode === 'trial' ? '浏览预测试跑' : mode === 'review' ? '24:00 收盘复盘' : '整点预测'}</h2><p>009 门店 · 美团 + PMS · 北京时间</p></div>
       <div className="hourly-controls" role="group" aria-label="选择营业日">
         <button className="quiet-button" type="button" aria-pressed={selectedDate === today} onClick={() => selectDate(today)}>今日</button>
         <button className="quiet-button" type="button" aria-pressed={selectedDate === yesterday} onClick={() => selectDate(yesterday)}>昨日</button>
@@ -602,7 +602,7 @@ export function HourlyForecastPanel({ context, canConfigure }: { context: HotelC
     {error ? <div className="inline-message error" role="alert">{error}</div> : null}
     {!datedView && loading ? <LoadingState label="正在读取整点预测…" /> : null}
     {datedView && mode === 'trial' ? <BrowseTrialReport trial={datedView.browseTrial ?? null} selectedDate={selectedDate} /> : null}
-    {datedView && mode !== 'trial' && !available ? <EmptyState title="整点预测暂未启用" detail="开启 009 归来试点后，页面将展示实时采集与预测结果。" /> : null}
+    {datedView && mode !== 'trial' && !available ? <EmptyState title="整点预测暂未启用" detail="开启 009 门店试点后，页面将展示实时采集与预测结果。" /> : null}
     {datedView && mode !== 'trial' && available ? <>
       <p className="hourly-disclaimer" role="status">
         {datedView.capabilities.automaticCapture ? '整点采集已开启' : '整点采集暂未开启'} ·

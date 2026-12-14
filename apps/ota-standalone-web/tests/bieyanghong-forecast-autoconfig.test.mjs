@@ -47,6 +47,12 @@ test('catalog scope, complete single-page metadata, active identities and unique
       fetchImpl: createForecastProvider({ requests }) })), /PMS_FORECAST_SETUP_COOKIE_SCOPE_INVALID/)
     assert.equal(requests.length, 0)
   }
+  const mixed = command({})
+  mixed.cookiesBySourceId[sources[0].sourceId] = forecastFixtureCookie('9010')
+  const requests = []
+  await assert.rejects(prepareBieyanghongForecastSources({ ...mixed, fetchImpl: createForecastProvider({ requests }) }),
+    /PMS_FORECAST_SETUP_COOKIE_SCOPE_INVALID/)
+  assert.equal(requests.length, 0)
 })
 
 test('false four-of-four zero data and every partial per-room/date/aggregate field must not enable forecasting', async () => {
@@ -58,12 +64,20 @@ test('false four-of-four zero data and every partial per-room/date/aggregate fie
   }
 })
 
-test('eligibility never overrides old stores, another manufacturer, paused stores or custom disabled payloads', () => {
-  for (const changed of [{ pmsChangedAt: undefined }, { pmsSystemCode: 'LUOPAN_CLOUD' }, { collectionEnabled: false }]) {
+test('new and switched stores accept only untouched presets automatically and require confirmation after an edit', () => {
+  assert.equal(bieyanghongForecastSetupCandidate({ ...hotel, pmsChangedAt: undefined }, sources), sources[3])
+  for (const changed of [{ pmsSystemCode: 'LUOPAN_CLOUD' }, { collectionEnabled: false }]) {
     assert.equal(bieyanghongForecastSetupCandidate({ ...hotel, ...changed }, sources), null)
   }
-  for (const changed of [{ enabled: true }, { requestPayloadJson: '{}' }, { sourceId: 'example-custom-source' }]) {
-    assert.equal(bieyanghongForecastSetupCandidate(hotel, sources.map((source, index) => index === 3 ? { ...source, ...changed } : source)), null)
+  const edited = sources.map(source => ({ ...source, rowVersion: 2 }))
+  assert.equal(bieyanghongForecastSetupCandidate(hotel, edited), null)
+  assert.equal(bieyanghongForecastSetupCandidate(hotel, edited, { confirmed: true }), edited[3])
+  for (const [index, changed] of [[3, { enabled: true }], [3, { requestPayloadJson: '{}' }],
+    [3, { sourceId: 'example-custom-source' }], [3, { displayName: 'Custom projection' }],
+    [0, { enabled: false }], [1, { endpointUrl: sources[1].endpointUrl + '?other=1' }], [2, { requestPayloadJson: '{}' }]]) {
+    const custom = sources.map((source, position) => position === index ? { ...source, ...changed } : source)
+    assert.equal(bieyanghongForecastSetupCandidate(hotel, custom), null)
+    assert.equal(bieyanghongForecastSetupCandidate(hotel, custom, { confirmed: true }), null)
   }
 })
 

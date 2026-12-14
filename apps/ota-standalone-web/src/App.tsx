@@ -68,7 +68,7 @@ function LoginPanel({ expired, repairHotelCode, forecastPilot, onAuthenticated }
       <section className="new-login-panel"><form onSubmit={submit}>
         <div className="login-form-title"><span className="brand-mark"><Icon name="hotel" /></span><div><h2>登录经营中心</h2><p>使用平台管理账号登录</p></div></div>
         {repairHotelCode ? <div className="inline-message success" role="status">登录成功后将直接进入 {repairHotelCode} 门店的修复指引。</div>
-          : forecastPilot ? <div className="inline-message success" role="status">使用 009 归来的已授权账号登录后查看整点预测。</div> : null}
+          : forecastPilot ? <div className="inline-message success" role="status">使用 009 门店的已授权账号登录后查看整点预测。</div> : null}
         {expired ? <div className="session-expired"><Icon name="alert" /><span><strong>登录会话已过期</strong><small>请重新登录，未保存的账号密码不会被保留。</small></span></div> : null}
         <label>登录账号<input autoComplete="username" autoFocus required value={username} onChange={(event) => setUsername(event.target.value)} placeholder="请输入账号" /></label>
         <label>登录密码<input autoComplete="current-password" required type="password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="请输入密码" /></label>
@@ -152,7 +152,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     window.history.replaceState({}, '', `${current.pathname}${current.search}${current.hash}`)
     const target = hotels.find(isHourlyForecastPilot)
     if (!target) {
-      setDirectoryError('当前账号没有 009 归来的门店权限，请使用已授权账号登录。')
+      setDirectoryError('当前账号没有 009 门店的访问权限，请使用已授权账号登录。')
       return
     }
     setSelectedHotel(target)
@@ -221,8 +221,11 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
         navigate('stores')
         void refreshHotels()
       }} onBack={() => navigate('stores')} onOpenExceptions={() => navigate('exceptions')} onOpenPeoplePermissions={() => openPeople('wecom')} onHotelChanged={(updated) => {
-        setHotels((current) => current.map((hotel) => hotel.hotelId === updated.hotelId ? updated : hotel))
-        setSelectedHotel((current) => current?.hotelId === updated.hotelId ? updated : current)
+        const applyUpdate = (hotel: SimulationHotelView) =>
+          hotel.tenantId === updated.tenantId && hotel.hotelId === updated.hotelId && hotel.rowVersion <= updated.rowVersion
+            ? updated : hotel
+        setHotels((current) => current.map(applyUpdate))
+        setSelectedHotel((current) => current && applyUpdate(current))
       }} /> : null}
       {page === 'new-store' && platformAdmin ? <NewStoreWizard session={session} onCancel={() => navigate('stores')} onCreated={(hotel) => { void refreshHotels(); openHotel(hotel, 'collection') }} /> : null}
       {page === 'exceptions' ? <ExceptionCenterPage hotels={hotels} onOpenStore={openHotel} /> : null}

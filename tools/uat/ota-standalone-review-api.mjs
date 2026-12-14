@@ -158,7 +158,8 @@ import {
   validateBieyanghongCookieAccess,
 } from './bieyanghong-cookie-validation.mjs'
 import {
-  bieyanghongForecastSetupCandidate, prepareBieyanghongForecastSources,
+  BIEYANGHONG_FORECAST_ENDPOINT, defaultBieyanghongReportSources as defaultReportSources, bieyanghongForecastSetupCandidate,
+  bieyanghongForecastSetupView, bieyanghongForecastSignature, bieyanghongReportProgress, prepareBieyanghongForecastSources,
   safeBieyanghongForecastSetupError, createBieyanghongForecastSetupScheduler, bieyanghongForecastRepairTickAllowed,
 } from './bieyanghong-forecast-autoconfig.mjs'
 import {
@@ -823,6 +824,14 @@ const inferredPmsSystemCode = ({ tenantCode, hotelCode }) =>
     ? 'LUOPAN_CLOUD'
     : 'MEITUAN_BIEYANGHONG'
 
+const validHotelDisplayName = value => typeof value === 'string'
+  && value.trim().length >= 1 && value.trim().length <= 80
+  && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)
+
+// Yilian uses a name to select a company at login. Keep that selector private
+// and independent of later changes to the display name of an active store.
+const publicSimulationHotel = ({ yilianSelectionName, ...view }) => view
+
 const normalizeSimulationHotel = (candidate) => {
   if (!candidate || typeof candidate !== 'object') return null
   const tenantCode = typeof candidate.tenantCode === 'string'
@@ -885,6 +894,8 @@ const normalizeSimulationHotel = (candidate) => {
     tenantName,
     hotelCode,
     hotelName,
+    ...(pmsSystemCode === 'YILIAN_CLOUD' && validHotelDisplayName(candidate.yilianSelectionName)
+      ? { yilianSelectionName: candidate.yilianSelectionName.trim() } : {}),
     ownershipType,
     pmsSystemCode,
     pmsSystemName,
@@ -949,8 +960,7 @@ const normalizeSimulationHotelInput = (body) => {
     || (tenantName !== null && (tenantName.length < 1 || tenantName.length > 80))
     || ((tenantCode === null) !== (tenantName === null))
     || (hotelCode !== null && !SIMULATION_HOTEL_CODE.test(hotelCode))
-    || hotelName.length < 1
-    || hotelName.length > 80
+    || !validHotelDisplayName(body.hotelDisplayName)
     || typeof body.reasonCode !== 'string'
     || !/^[A-Z0-9][A-Z0-9_-]{1,63}$/.test(body.reasonCode)
     || !pmsSystemCode
@@ -1039,6 +1049,11 @@ const cloudAvailablePlatformsForHotel = hotel => {
     if (source.enabled && accountByPlatform.get(source.platformCode)?.enabled !== false) platforms.add(source.platformCode)
   }
   return [...platforms]
+}
+// The local display name may change. The platform identity and cloud profile stay bound to their IDs.
+const cloudDisplayLabel = (hotel, platformCode) => {
+  const name = { MEITUAN: '美团', CTRIP: '携程', FLIGGY: '飞猪', DOUYIN: '抖音' }[platformCode]
+  return `${hotel.hotelCode} ${hotel.hotelName} · ${name ?? platformCode}`
 }
 const cloudScopesForSelectedHotel = hotel => {
   const disabled = new Set(otaCloudAccounts.listForHotel(hotel)
@@ -1157,72 +1172,6 @@ const trustedDeviceNotApplicableStatus = (hotel) => ({
 for (const hotel of hotels.filter(trustedDeviceEligible)) {
   trustedDeviceStoreFor(hotel)
 }
-
-const defaultReportSources = () => [
-  {
-    sourceId: '34000000-0000-4000-8000-000000000001',
-    displayName: '订单明细报表 jd01',
-    endpointUrl: 'https://pms.meituan.com/hotelpms/api/v1/report/jd01',
-    reportType: 'ORDER_DETAIL',
-    calculationRole: 'PRIMARY_CALCULATION',
-    pollIntervalMinutes: REPORT_POLL_INTERVAL_MINUTES,
-    credentialAlias: 'REPORT_READER_ORDERS',
-    requestPayloadJson: '',
-    cookieConfigured: false,
-    cookieUpdatedAt: null,
-    enabled: true,
-    validationStatus: 'FORMAT_VALID',
-    rowVersion: 1,
-  },
-  {
-    sourceId: '34000000-0000-4000-8000-000000000002',
-    displayName: '实体房型库存报表',
-    endpointUrl:
-      'https://pms.meituan.com/hotelpms/api/v1/report/lion/manager/workbench/room',
-    reportType: 'PHYSICAL_INVENTORY',
-    calculationRole: 'PRIMARY_CALCULATION',
-    pollIntervalMinutes: REPORT_POLL_INTERVAL_MINUTES,
-    credentialAlias: 'REPORT_READER_INVENTORY',
-    requestPayloadJson: '',
-    cookieConfigured: false,
-    cookieUpdatedAt: null,
-    enabled: true,
-    validationStatus: 'FORMAT_VALID',
-    rowVersion: 1,
-  },
-  {
-    sourceId: '27f5ead0-11a3-4131-87ce-7ba9d7ff0ce0',
-    displayName: '经营概览（房费/ADR/RevPAR）',
-    endpointUrl:
-      'https://pms.meituan.com/hotelpms/api/v1/report/home/workbench/businessOverview',
-    reportType: 'CUSTOM_REPORT',
-    calculationRole: 'AUXILIARY_CALCULATION',
-    pollIntervalMinutes: REPORT_POLL_INTERVAL_MINUTES,
-    credentialAlias: '',
-    requestPayloadJson: '',
-    cookieConfigured: false,
-    cookieUpdatedAt: null,
-    enabled: true,
-    validationStatus: 'FORMAT_VALID',
-    rowVersion: 1,
-  },
-  {
-    sourceId: '94c0b6ee-2ee4-421f-a9e8-d1fa38a352a9',
-    displayName: '房态预测表（分房型可售）',
-    endpointUrl:
-      'https://pms.meituan.com/hotelpms/api/v2/report/roomState/batchSearchBaseRoomForcasting',
-    reportType: 'PHYSICAL_INVENTORY',
-    calculationRole: 'PRIMARY_CALCULATION',
-    pollIntervalMinutes: REPORT_POLL_INTERVAL_MINUTES,
-    credentialAlias: '',
-    requestPayloadJson: '',
-    cookieConfigured: false,
-    cookieUpdatedAt: null,
-    enabled: true,
-    validationStatus: 'FORMAT_VALID',
-    rowVersion: 1,
-  },
-]
 
 const defaultYilianReportSources = () => [
   {
@@ -3222,7 +3171,10 @@ if (dataPath && existsSync(dataPath)) {
         const normalized = normalizeReportSources(
           sources.map((source) => ({
             ...source,
-            rowVersion: Math.max(0, Number(source.rowVersion ?? 1) - 1),
+            // Legacy rows without version evidence must not become an untouched v1 preset.
+            rowVersion: source.endpointUrl === BIEYANGHONG_FORECAST_ENDPOINT
+              && !(Number.isSafeInteger(source.rowVersion) && source.rowVersion > 0)
+              ? 1 : Math.max(0, Number(source.rowVersion ?? 1) - 1),
           })),
         )
         restored.set(hotelId, normalized)
@@ -6102,16 +6054,24 @@ const monitorFor = (hotelId) => {
   }
 }
 
+const withBieyanghongReportCounts = (monitor, hotel, sources, snapshot) => {
+  const progress = bieyanghongReportProgress(hotel, sources, snapshot)
+  if (!progress) return monitor
+  const { sourceCount, successfulSourceCount } = progress
+  return { ...monitor, bieyanghongReports: { sourceCount, successfulSourceCount } }
+}
+
 const liveMonitorFor = (hotelId) => {
   const hotel = selectedHotel(hotelId)
   const snapshots = liveSnapshotStore[hotelId] ?? []
   const snapshot = snapshots.at(-1) ?? null
-  return monitorFromSnapshot(
+  const monitor = monitorFromSnapshot(
     snapshot,
     hotel,
     null,
     hotSellingRoomTypesFor(hotelId).roomTypeCodes,
   )
+  return withBieyanghongReportCounts(monitor, hotel, reportSourcesByHotel.get(hotelId), snapshot)
 }
 
 const otaControlledLoginKey = (hotelId, platformCode) =>
@@ -7249,9 +7209,20 @@ const collectZhuzheCloudLiveFor = async (hotelId, { publishSnapshot, otaRefreshD
 
 const collectLiveFor = async (
   hotelId,
-  { otaRefreshDueOnly = false, publishSnapshot = true, forecastRepairOnly = false, goldenSwanRepairOnly = false,
+  { otaRefreshDueOnly = false, publishSnapshot = true, forecastRepairOnly = false, forecastConfirmation = null, goldenSwanRepairOnly = false,
     goldenSwanRepairScope = null } = {},
 ) => {
+  if (forecastConfirmation) {
+    if (liveCollectionLocks.has(hotelId) || liveCollectionLocks.has(`${hotelId}:ISOLATED_NON_PUBLISHING`)
+      || pmsCookieValidationLocks.has(hotelId) || activeBieyanghongRepairsByHotel.has(hotelId)
+      || pmsSystemChangeBlockedHotelIds.has(hotelId)) throw new Error('PMS_FORECAST_SETUP_BUSY')
+    const binding = bieyanghongStoreBindingFor(hotelId)
+    if (binding.hotelRowVersion !== forecastConfirmation.expectedRowVersion
+      || binding.forecastSetup?.sourcesSignature !== forecastConfirmation.expectedSourcesSignature) {
+      throw new Error('PMS_FORECAST_SETUP_VERSION_CONFLICT')
+    }
+    if (!binding.forecastSetup?.canVerify) throw new Error('PMS_FORECAST_SETUP_NOT_ELIGIBLE')
+  }
   if (activeLuopanRepairsByHotel.has(hotelId)) {
     throw new Error('LUOPAN_REAUTH_IN_PROGRESS')
   }
@@ -7272,7 +7243,12 @@ const collectLiveFor = async (
     goldenSwanMobileHotel(goldenSwanRepairScope)
   }
   const running = liveCollectionLocks.get(collectionLockKey)
-  if (running) return running
+  if (running) {
+    const result = await running
+    // A regular collection must never reuse a verification run for delivery or OTA refresh.
+    if (!result?.snapshot?.forecastVerificationOnly || forecastRepairOnly) return result
+    return collectLiveFor(hotelId, { otaRefreshDueOnly, publishSnapshot })
+  }
 
   const operation = (async () => {
     const hotel = selectedHotel(hotelId)
@@ -7385,8 +7361,10 @@ const collectLiveFor = async (
       throw new Error('REPORT_SOURCE_COOKIE_REQUIRED')
     }
     let forecastSetup = null
-    if (publishSnapshot && bieyanghongForecastSetupCandidate(hotel, sources)) {
-      const assertUnchanged = () => {
+    const confirmed = Boolean(forecastConfirmation)
+    let assertUnchanged
+    if (publishSnapshot && bieyanghongForecastSetupCandidate(hotel, sources, { confirmed })) {
+      assertUnchanged = () => {
         if (reportSourcesByHotel.get(hotelId) !== sources || selectedHotel(hotelId) !== hotel
           || hotel.rowVersion !== hotelVersionBeforeForecast || pmsSystemChangeBlockedHotelIds.has(hotelId)) {
           throw new Error('REPORT_SOURCE_CHANGED_DURING_VALIDATION')
@@ -7394,13 +7372,15 @@ const collectLiveFor = async (
         if (cookieSecretsByHotel.get(hotelId) !== rawSecretsBeforeForecast || pmsCookieValidationLocks.has(hotelId)
           || activeBieyanghongRepairsByHotel.has(hotelId)) throw new Error('PMS_COOKIE_CHANGED_DURING_VALIDATION')
       }
+      assertUnchanged()
+      const binding = bieyanghongStoreBindingFor(hotelId)
+      // Never fall through to the three-source read with mixed store authorizations.
+      if (binding.status === 'CONFLICT') throw new Error('BIEYANGHONG_STORE_SCOPE_INVALID')
       try {
-        assertUnchanged()
-        const binding = bieyanghongStoreBindingFor(hotelId)
         if (binding.status !== 'BOUND' || sources.some(source => typeof cookiesBySourceId[source.sourceId] !== 'string')) {
           throw new Error('PMS_FORECAST_SETUP_BINDING_NOT_READY')
         }
-        const prepared = await prepareBieyanghongForecastSources({ hotel, sources, cookiesBySourceId,
+        const prepared = await prepareBieyanghongForecastSources({ hotel, sources, cookiesBySourceId, confirmed,
           expectedHotelId: binding.expectedPmsHotelId, reportDate: businessDayControl.businessDate,
           secretKey: trustedDevicePseudonymKeyFor(hotel), legacySecretKey: cookieSecretKey })
         assertUnchanged()
@@ -7441,20 +7421,26 @@ const collectLiveFor = async (
       reportDate: businessDayControl.businessDate,
       onSourceResponse: analyticsRawArchiverFor(hotel),
     })
+    assertUnchanged?.()
     result.snapshot.pmsReportSourceProof = pmsReportSourceProof(sources, result.snapshot)
-    if (forecastSetup) result.run.forecastSetup = forecastSetup
+    if (forecastSetup) {
+      result.run.forecastSetup = forecastSetup
+      result.snapshot.forecastSetup = forecastSetup
+    }
     if (hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG') {
+      if (confirmed || forecastRepairOnly) result.snapshot.forecastVerificationOnly = true
+      result.snapshot.forecastSourcesSignature = bieyanghongForecastSignature(hotel, sources)
       if (publishSnapshot) {
         migrateTrustedPseudonymAliases(hotel, result.snapshot)
       } else {
         stripTrustedPseudonymAliases(result.snapshot)
       }
-      result.monitor = monitorFromSnapshot(
+      result.monitor = withBieyanghongReportCounts(monitorFromSnapshot(
         result.snapshot,
         hotel,
         null,
         hotSellingRoomTypesFor(hotelId).roomTypeCodes,
-      )
+      ), hotel, sources, result.snapshot)
     }
     if (trustedDeviceLegacyCollectionBlocked(hotel)) {
       throw new Error('TRUSTED_DEVICE_COLLECTION_REQUIRED')
@@ -7494,7 +7480,7 @@ const collectLiveFor = async (
         result.snapshot,
       )
     }
-    const otaRefreshes = publishSnapshot
+    const otaRefreshes = publishSnapshot && !confirmed && !forecastRepairOnly
       ? await refreshEnabledOtaSourcesFor(
           hotelId,
           { dueOnly: otaRefreshDueOnly },
@@ -7509,7 +7495,8 @@ const collectLiveFor = async (
     if (
       publishSnapshot
       && (
-        error?.message === 'PMS_SESSION_REAUTH_REQUIRED'
+        !forecastConfirmation && !forecastRepairOnly
+        && error?.message === 'PMS_SESSION_REAUTH_REQUIRED'
         && hotel.hotelCode === BIEYANGHONG_REPAIR_PILOT_HOTEL_CODE
         && hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG'
         && !bieyanghongServerCookieModeEnabled
@@ -7584,7 +7571,7 @@ const scheduledCollectionTick = async () => {
       ) {
         continue
       }
-      const latest = (liveSnapshotStore[hotel.hotelId] ?? []).at(-1)
+      const latest = (liveSnapshotStore[hotel.hotelId] ?? []).findLast(snapshot => !snapshot.forecastVerificationOnly)
       if (latest?.observedAt?.startsWith(slot.slotKey)) {
         lastScheduledCollectionSlotByHotel.set(hotel.hotelId, slot.slotKey)
         continue
@@ -7595,6 +7582,10 @@ const scheduledCollectionTick = async () => {
           hotel.hotelId,
           { otaRefreshDueOnly: true },
         )
+        if (result.snapshot.forecastVerificationOnly) {
+          lastScheduledCollectionSlotByHotel.delete(hotel.hotelId)
+          continue
+        }
         try {
           await deliverFutureDemandRisks(hotel.hotelId, result.snapshot)
         } catch (error) {
@@ -7675,6 +7666,21 @@ const scheduledAnalyticsRetentionTick = () => {
   }
 }
 
+const hasFutureInventory = snapshot => {
+  const businessDateMs = Date.parse(`${snapshot?.businessDate}T00:00:00Z`)
+  return Array.isArray(snapshot?.futureDaily) && snapshot.futureDaily.some(row => {
+    const stayDate = row?.stayDate
+    if (typeof stayDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(stayDate)) return false
+    const stayDateMs = Date.parse(`${stayDate}T00:00:00Z`)
+    const dayOffset = (stayDateMs - businessDateMs) / 86_400_000
+    return Number.isInteger(dayOffset) && dayOffset >= 1 && dayOffset <= 14
+      && new Date(stayDateMs).toISOString().slice(0, 10) === stayDate
+      && Number.isFinite(row.roomCount) && row.roomCount > 0
+      && Number.isFinite(row.soldRooms) && row.soldRooms >= 0
+      && Number.isFinite(row.availableRooms)
+  })
+}
+
 const deliverWeComSnapshot = async ({
   hotelId,
   snapshot,
@@ -7687,6 +7693,7 @@ const deliverWeComSnapshot = async ({
   retryOperationKey = null,
   beforeNetwork = null,
 }) => {
+  if (snapshot?.forecastVerificationOnly) throw new Error('PMS_SYSTEM_SNAPSHOT_OBSOLETE')
   assertCurrentPmsSnapshot(hotelId, snapshot)
   if (isZhuzheCloudHotel(selectedHotel(hotelId)) && (snapshot?.completeness !== 'COMPLETE'
     || snapshot.businessDateBasis !== 'PMS_CONFIRMED' || snapshot.nativeContractVersion !== 1)) throw new Error('ZHUZHE_CLOUD_BRIEF_NOT_READY')
@@ -7695,23 +7702,11 @@ const deliverWeComSnapshot = async ({
       || snapshot.businessDateBasis !== 'PMS_CONFIRMED')) {
     throw new Error('GOLDEN_SWAN_BRIEF_NOT_READY')
   }
-  if (selectedHotel(hotelId).pmsChangedAt
+  if ((selectedHotel(hotelId).pmsChangedAt || selectedHotel(hotelId).pmsSystemCode === 'MEITUAN_BIEYANGHONG')
     && ['FUTURE_14D', 'FUTURE_14D_TEST'].includes(deliveryType)
     && !(isZhuzhe016ShadowScope(selectedHotel(hotelId))
       && payloadFactory === createZhuzhe016FutureWeComPayloads)) {
-    const businessDateMs = Date.parse(`${snapshot?.businessDate}T00:00:00Z`)
-    const hasFutureInventory = Array.isArray(snapshot?.futureDaily) && snapshot.futureDaily.some(row => {
-      const stayDate = row?.stayDate
-      if (typeof stayDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(stayDate)) return false
-      const stayDateMs = Date.parse(`${stayDate}T00:00:00Z`)
-      const dayOffset = (stayDateMs - businessDateMs) / 86_400_000
-      return Number.isInteger(dayOffset) && dayOffset >= 1 && dayOffset <= 14
-        && new Date(stayDateMs).toISOString().slice(0, 10) === stayDate
-        && Number.isFinite(row.roomCount) && row.roomCount > 0
-        && Number.isFinite(row.soldRooms) && row.soldRooms >= 0
-        && Number.isFinite(row.availableRooms)
-    })
-    if (!hasFutureInventory) throw new Error('PMS_FUTURE_DATA_NOT_READY')
+    if (!hasFutureInventory(snapshot)) throw new Error('PMS_FUTURE_DATA_NOT_READY')
   }
   assertWeComDeliveryLedgerReady()
   const existing = weComDeliveriesByKey.get(messageKey)
@@ -8874,7 +8869,7 @@ const startYilianCloudRecovery = async (
       }
       login = await startYilianPasswordLogin({
         credentials,
-        expectedHotelName: hotel.hotelName,
+        expectedHotelName: hotel.yilianSelectionName ?? hotel.hotelName,
       })
       accessTokensBySourceId = Object.fromEntries(
         enabledSources.map((source) => [source.sourceId, login.accessToken]),
@@ -9410,6 +9405,10 @@ const bieyanghongStoreBindingFor = (hotelId) => {
     automaticHourlyCollectionEnabled,
     enabledSourceCount: sources.filter(source => source.enabled).length,
     roomForecastConfigured,
+    ...(status === 'BOUND' ? { forecastSetup: bieyanghongForecastSetupView({
+      hotel, sources, snapshot: (liveSnapshotStore[hotelId] ?? []).at(-1), roomForecastConfigured,
+      authorized: !trustedDeviceLegacyCollectionBlocked(hotel) && sources.every(source => Boolean(encryptedSecrets[source.sourceId])),
+    }) } : {}),
     ...(status === 'BOUND' ? { expectedPmsHotelId: [...expectedHotelIds][0] } : {}),
   }
 }
@@ -13195,7 +13194,7 @@ const runP1ManualReplay001 = async (body) => {
 }
 
 const postStartupBriefingSnapshots = (snapshots) =>
-  briefingSnapshotsObservedAfter(snapshots, schedulerStartedAt)
+  briefingSnapshotsObservedAfter(snapshots.filter(snapshot => !snapshot.forecastVerificationOnly), schedulerStartedAt)
 
 const scheduledWeComDeliveryTick = async () => {
   const now = new Date()
@@ -13282,7 +13281,8 @@ const scheduledFutureBookingDeliveryTick = async () => {
             now,
             config,
           ).filter((snapshot) => Array.isArray(snapshot?.futureBookingChanges?.daily)
-            && snapshot.futureBookingChanges.daily.length > 0)),
+            && snapshot.futureBookingChanges.daily.length > 0
+            && (hotel.pmsSystemCode !== 'MEITUAN_BIEYANGHONG' || hasFutureInventory(snapshot)))),
           deliveredMessageKeys,
           businessDayControl: businessDayControlFor(hotel.hotelId),
           messageKeySuffix: 'FUTURE_14D_V1',
@@ -13423,7 +13423,7 @@ const canonicalHotSellingSourceDelivery = (hotelId, delivery) => {
 }
 
 const currentAutomaticRetryBriefCandidate = ({ hotelId, now }) => {
-  const snapshot = (liveSnapshotStore[hotelId] ?? []).at(-1)
+  const snapshot = (liveSnapshotStore[hotelId] ?? []).findLast(item => !item.forecastVerificationOnly)
   if (!snapshot) return null
   try {
     const observedAt = new Date(snapshot.observedAt)
@@ -13863,6 +13863,7 @@ const auditSecurityEvent = ({
   reasonCode = null,
   username = null,
   storeScopeConfirmation = null,
+  hotelNameChange = null,
 }) => {
   mkdirSync(dirname(securityAuditPath), { recursive: true })
   const sourceFingerprint = createHash('sha256')
@@ -13887,6 +13888,7 @@ const auditSecurityEvent = ({
       reasonCode,
       usernameFingerprint,
       sourceFingerprint,
+      ...(hotelNameChange ? { hotelNameChange } : {}),
       ...(storeScopeConfirmation
         && ['ADMIN_OFFICIAL_NAME_CONFIRMATION', 'ADMIN_INDEPENDENT_ID_CONFIRMATION'].includes(storeScopeConfirmation.basis)
         && /^[a-f0-9]{64}$/u.test(storeScopeConfirmation.pmsHotelIdFingerprint ?? '')
@@ -14063,13 +14065,7 @@ const rejectForbidden = (response) => {
 }
 
 const pmsSystemSourceTemplate = (code) => code === 'MEITUAN_BIEYANGHONG'
-  ? defaultReportSources().map((source) => ({
-      ...source,
-      // First-time manufacturer setup has no verified local room-type IDs.
-      // Keep the fixed forecast entry visible but inactive until configured.
-      enabled: source.endpointUrl.includes('/batchSearchBaseRoomForcasting')
-        ? false : source.enabled,
-    }))
+  ? defaultReportSources({ forecastEnabled: false })
   : code === 'YILIAN_CLOUD' ? defaultYilianReportSources() : []
 
 const pmsVendorTemplateFor = hotel => pmsVendorReportTemplate({
@@ -14109,6 +14105,45 @@ const pmsSystemChangeBusy = (hotelId) => {
     || weComManualReplayLocks.size > 0 || weComHotSellingRetryLocks.size > 0
     || bieyanghongTargetedRecoveryLocks.size > 0
     || scheduledHotSellingDeliveryWorkflowRunning
+}
+
+const renameHotelFromConsole = (hotel, body, request, principal) => {
+  if (!body || typeof body !== 'object' || Array.isArray(body)
+    || Object.keys(body).sort().join(',') !== 'expectedRowVersion,hotelName'
+    || !validHotelDisplayName(body.hotelName)
+    || !Number.isSafeInteger(body.expectedRowVersion) || body.expectedRowVersion < 1) {
+    throw new Error('HOTEL_NAME_INVALID')
+  }
+  const { hotelId, hotelName: previousName, rowVersion } = hotel
+  if (selectedHotel(hotelId) !== hotel || rowVersion !== body.expectedRowVersion) {
+    throw new Error('HOTEL_NAME_VERSION_CONFLICT')
+  }
+  const hotelName = body.hotelName.trim()
+  if (previousName === hotelName) return hotel
+  // Avoid invalidating in-flight row-version checks for this hotel's login or collection.
+  if (liveCollectionLocks.has(hotelId) || liveCollectionLocks.has(hotelId + ':ISOLATED_NON_PUBLISHING')
+    || pmsCookieValidationLocks.has(hotelId) || activeYilianRepairsByHotel.has(hotelId)) {
+    throw new Error('HOTEL_NAME_BUSY')
+  }
+  if (!simulationHotelPath) throw new Error('HOTEL_NAME_PERSIST_FAILED')
+  const updated = { ...hotel, hotelName, rowVersion: rowVersion + 1 }
+  if (hotel.pmsSystemCode === 'YILIAN_CLOUD' && !hotel.yilianSelectionName
+    && (hotel.collectionEnabled || yilianRepairStatusRecordFor(hotelId).lastSucceededAt)) {
+    updated.yilianSelectionName = previousName
+  }
+  try {
+    persistSimulationHotels(registeredHotels().map(row => row === hotel ? updated : row))
+  } catch {
+    throw new Error('HOTEL_NAME_PERSIST_FAILED')
+  }
+  Object.assign(hotel, updated)
+  try {
+    auditSecurityEvent({ request, principal, hotelId, action: 'HOTEL_NAME_CHANGED', outcome: 'SUCCEEDED',
+      hotelNameChange: { previousName, hotelName, resultingRowVersion: updated.rowVersion } })
+  } catch {
+    process.stderr.write('REVIEW_HOTEL_NAME_AUDIT_APPEND_FAILED\n')
+  }
+  return hotel
 }
 
 const deleteHotelFromConsole = ({ hotelId, tenantId, body, principal }) => {
@@ -14261,7 +14296,7 @@ const changeHotelPmsSystem = (hotelId, body) => {
     version: 1, transactionId, hotelId, changedAt,
     roomTypeRowVersion: hotSellingRoomTypesFor(hotelId).rowVersion + 1,
     nextHotel: {
-      ...hotel, pmsSystemCode: code, pmsSystemName: name, pmsChangedAt: changedAt,
+      ...publicSimulationHotel(hotel), pmsSystemCode: code, pmsSystemName: name, pmsChangedAt: changedAt,
       collectionEnabled: false, configuredMockConnectors: 0,
       rowVersion: hotel.rowVersion + 1,
     },
@@ -14341,7 +14376,7 @@ const forecastWeather = createHourlyWeatherReader({
 const forecastHotel = () => hotels.find(hotel => hotel.hotelId === HOURLY_FORECAST_HOTEL_ID
   && hotel.tenantId === HOURLY_FORECAST_TENANT_ID && hotel.hotelCode === '009')
 const forecastPms = (snapshot, hotel, date = snapshot?.businessDate) => {
-  if (!snapshot || snapshot.hotelId !== hotel?.hotelId || snapshot.tenantId !== hotel.tenantId
+  if (!snapshot || snapshot.forecastVerificationOnly || snapshot.hotelId !== hotel?.hotelId || snapshot.tenantId !== hotel.tenantId
     || snapshot.sourceSystem !== hotel.pmsSystemCode || snapshot.businessDateBasis !== 'PMS_CONFIRMED'
     || snapshot.completeness === 'UNAVAILABLE') return null
   try { assertCurrentPmsSnapshot(hotel.hotelId, snapshot) } catch { return null }
@@ -14412,6 +14447,7 @@ const forecastBrowseTrial = createBrowseShadowTrial({
   },
 })
 const hourlyForecastPilot = createHourlyForecastPilot({
+  readHotelName: () => forecastHotel()?.hotelName,
   browseTrial: forecastBrowseTrial,
   path: dataPath ? join(dirname(dataPath), 'ota-009-hourly-forecast.json') : null,
   automaticCapture: forecastAutomatic,
@@ -15559,7 +15595,7 @@ const server = createServer(async (request, response) => {
           coverage: isPlatformAdmin(requestPrincipal)
             ? 'LOCAL_REVIEW'
             : 'ACCOUNT_HOTEL_SCOPE',
-          hotels: visibleHotels,
+          hotels: visibleHotels.map(publicSimulationHotel),
           failedTenantIds: [],
         },
       })
@@ -15755,12 +15791,12 @@ const server = createServer(async (request, response) => {
           rejectForbidden(response)
           return
         }
-        if (request.method === 'GET') json(response, 200, { data: selected })
+        if (request.method === 'GET') json(response, 200, { data: publicSimulationHotel(selected) })
         else {
           const updated = changeHotelPmsSystem(hotelId, await readBody(request))
           auditSecurityEvent({ action: 'HOTEL_PMS_SYSTEM_CHANGED', outcome: 'SUCCEEDED',
             request, principal: requestPrincipal, hotelId, reasonCode: 'CHANGE_HOTEL_PMS_SYSTEM' })
-          json(response, 200, { data: updated })
+          json(response, 200, { data: publicSimulationHotel(updated) })
         }
         return
       }
@@ -15806,6 +15842,12 @@ const server = createServer(async (request, response) => {
           principal: requestPrincipal,
           hotelId,
         })
+      }
+
+      if (suffix === '/display-name' && request.method === 'POST') {
+        const updated = renameHotelFromConsole(selected, await readBody(request), request, requestPrincipal)
+        json(response, 200, { data: publicSimulationHotel(updated) })
+        return
       }
 
       if (suffix === '/fliggy-traffic' && ['GET', 'POST'].includes(request.method)) {
@@ -15923,12 +15965,10 @@ const server = createServer(async (request, response) => {
             if (!canConfigureHotels(requestPrincipal)) {
               result.sessionId = null; result.nextSequence = null; result.blockedOrigins = []
             }
-            return result
+            return { ...result, label: cloudDisplayLabel(selected, scope.platformCode) }
           } catch {
             return { platformCode: scope.platformCode,
-              label: `${selected.hotelCode} ${selected.hotelName} · ${{
-                MEITUAN: '美团', CTRIP: '携程', FLIGGY: '飞猪', DOUYIN: '抖音',
-              }[scope.platformCode] ?? scope.platformCode}`, status: 'UNAVAILABLE',
+              label: cloudDisplayLabel(selected, scope.platformCode), status: 'UNAVAILABLE',
               sessionId: null, latest: null, lastErrorCode: 'OTA_CLOUD_UNAVAILABLE',
               automationEnabled: false, alertsEnabled: false }
           }
@@ -15963,7 +16003,8 @@ const server = createServer(async (request, response) => {
             ...(credentials ? { credentials } : {}) })
           json(response, 200, { data: body.action === 'fill-login'
             ? { status: data.status, nextSequence: data.nextSequence,
-              loginFillStatus: data.loginFillStatus ?? null } : data })
+              loginFillStatus: data.loginFillStatus ?? null }
+            : { ...data, label: cloudDisplayLabel(selected, scope.platformCode) } })
         } catch (error) {
           const code = cloudError(error)
           json(response, ['OTA_CLOUD_BUSY', 'OTA_CLOUD_IN_USE'].includes(code) ? 409
@@ -16254,8 +16295,15 @@ const server = createServer(async (request, response) => {
         ) {
           throw new Error('REASON_CODE_INVALID')
         }
-        const normalizedSources = normalizeReportSources(body.sources)
-        const savedSources = normalizedSources
+        const savedSources = normalizeReportSources(body.sources)
+        // A manual save is never proof of a factory default, even if the client sends v0.
+        if (selected.pmsSystemCode === 'MEITUAN_BIEYANGHONG') {
+          for (const source of savedSources) {
+            if (source.endpointUrl !== BIEYANGHONG_FORECAST_ENDPOINT) continue
+            const previous = reportSourcesByHotel.get(hotelId)?.find(row => row.sourceId === source.sourceId)
+            source.rowVersion = Math.max(source.rowVersion, (previous?.rowVersion ?? 1) + 1)
+          }
+        }
         reportSourcesByHotel.set(hotelId, savedSources)
         applyCookieUpdates(hotelId, body.sources)
         persistCookieSecrets()
@@ -17292,8 +17340,9 @@ const server = createServer(async (request, response) => {
         request.method === 'POST'
         && suffix === '/live-collection-runs'
       ) {
-        await readBody(request)
-        const result = await collectLiveFor(hotelId)
+        const body = await readBody(request)
+        const forecastConfirmation = body?.reasonCode === 'VERIFY_BIEYANGHONG_FORECAST' ? body : null
+        const result = await collectLiveFor(hotelId, { forecastConfirmation })
         json(response, 200, {
           data: {
             ...result.run,
@@ -17459,9 +17508,12 @@ const server = createServer(async (request, response) => {
                   && (
                     error.message.startsWith('SIMULATION_')
                     || error.message.startsWith('HOTEL_DELETE_')
+                    || error.message.startsWith('HOTEL_NAME_')
                     || error.message === 'REVIEW_HOTEL_NOT_FOUND'
                     || error.message === 'PMS_ADAPTER_NOT_READY'
                     || error.message.startsWith('PMS_SYSTEM_')
+                    || error.message.startsWith('PMS_FORECAST_SETUP_')
+                    || error.message === 'PMS_SESSION_REAUTH_REQUIRED'
                     || error.message === 'PMS_FUTURE_DATA_NOT_READY'
                     || error.message.startsWith('PMS_LOGIN_')
                     || error.message.startsWith('PMS_VENDOR_')
@@ -17490,8 +17542,12 @@ const server = createServer(async (request, response) => {
         'OCCUPANCY_TARGET_VERSION_CONFLICT',
         'HOTEL_DELETE_VERSION_CONFLICT',
         'HOTEL_DELETE_BUSY',
+        'HOTEL_NAME_VERSION_CONFLICT',
+        'HOTEL_NAME_BUSY',
         'PMS_SYSTEM_VERSION_CONFLICT',
         'PMS_SYSTEM_CHANGE_BUSY',
+        'PMS_FORECAST_SETUP_BUSY',
+        'PMS_FORECAST_SETUP_VERSION_CONFLICT',
         'PMS_SYSTEM_SNAPSHOT_OBSOLETE',
         'PMS_FUTURE_DATA_NOT_READY',
         'BIEYANGHONG_INITIAL_BINDING_NOT_ALLOWED',
@@ -17508,7 +17564,7 @@ const server = createServer(async (request, response) => {
         'WECOM_ZHUZHE_LIVE_REPORT_NOT_READY',
       ].includes(code)
         ? 409
-        : ['WECOM_DELIVERY_LEDGER_UNAVAILABLE', 'PMS_SYSTEM_CHANGE_RECOVERY_REQUIRED'].includes(code)
+        : ['WECOM_DELIVERY_LEDGER_UNAVAILABLE', 'PMS_SYSTEM_CHANGE_RECOVERY_REQUIRED', 'HOTEL_NAME_PERSIST_FAILED'].includes(code)
           ? 503
         : [
           'HOTEL_DELETE_PERSIST_FAILED',

@@ -124,6 +124,22 @@ test('cloud account API enforces tenant, hotel and admin scope without disclosin
     assert.deepEqual((await (await fetch(api + base + '/ota-cloud-browser', { headers: auth })).json()).data, [])
     assert.equal((await post(internal, { tenantId, hotelId, platformCode: 'MEITUAN' },
       { 'Content-Type': 'application/json' })).status, 404)
+    // The explicit one-click flow only enables this hotel's cloud account.
+    const enableMeituan = { action: 'upsert', platformCode: 'MEITUAN', enabled: true, expectedRowVersion: 1 }
+    assert.equal((await post(base + '/ota-cloud-accounts', enableMeituan, viewer)).status, 403)
+    const customSourcesBefore = (await (await fetch(api + base + '/ota-sources', { headers: auth })).json()).data
+    const enabledMeituan = await post(base + '/ota-cloud-accounts', enableMeituan)
+    assert.equal(enabledMeituan.status, 200)
+    const enabledRow = (await enabledMeituan.json()).data
+    assert.equal(enabledRow.credentialsConfigured, false)
+    assert.equal(enabledRow.enabled, true)
+    assert.equal(enabledRow.rowVersion, 2)
+    assert.equal((await post(base + '/ota-cloud-accounts', enableMeituan)).status, 409)
+    assert.deepEqual((await (await fetch(api + base + '/ota-sources', { headers: auth })).json()).data, customSourcesBefore)
+    assert.deepEqual((await (await fetch(api + base + '/ota-cloud-browser', { headers: auth })).json()).data
+      .map(scope => scope.platformCode), ['MEITUAN'])
+    assert.equal((await post(internal, { tenantId, hotelId, platformCode: 'MEITUAN' },
+      { 'Content-Type': 'application/json' })).status, 204)
     const fixedBase = base.replace(hotelId, '20000000-0000-4000-8000-000000000002')
     assert.deepEqual((await (await fetch(api + fixedBase + '/ota-cloud-browser', { headers: auth })).json()).data
       .map(scope => scope.platformCode), ['CTRIP'])

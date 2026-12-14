@@ -26,7 +26,10 @@ const { verifiedDatasets, rowState, accountUpsertFields } = load('pages/CloudCol
   ['const rowState =', 'export const rowState ='],
   ['const accountUpsertFields =', 'export const accountUpsertFields ='],
 ], { '../domain/cloudOperatingData': cloudOperatingData, './otaReviewDashboard': reviewDashboard })
-const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, createCloudResponseGuard } = load('pages/OtaCloudBrowserPanel.tsx', [
+const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, createCloudResponseGuard,
+  MeituanProgress, nextMeituanAction } = load('pages/OtaCloudBrowserPanel.tsx', [
+  ['function MeituanProgress(', 'export function MeituanProgress('],
+  ['function nextMeituanAction(', 'export function nextMeituanAction('],
   ['function DataSummary(', 'export function DataSummary('],
   ['function CloudFrame(', 'export function CloudFrame('],
   ['function createCloudResponseGuard(', 'export function createCloudResponseGuard('],
@@ -34,6 +37,32 @@ const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, crea
   ['const cloudInteractionReady =', 'export const cloudInteractionReady ='],
 ])
 const hotel = { hotelCode: '003', hotelName: '测试店', collectionEnabled: true, lifecycleStatus: 'ACTIVE' }
+
+test('Meituan onboarding inspects first and only reads after server-verified ownership', () => {
+  const ready = { platformCode: 'MEITUAN', sessionId: 'browser', status: 'READY', binding: { propertyName: '本店' } }
+  assert.equal(nextMeituanAction('open', { ...ready, status: 'LOGIN_REQUIRED' }), 'inspect')
+  assert.equal(nextMeituanAction('inspect', ready), 'collect')
+  assert.equal(nextMeituanAction('bind', ready), 'collect')
+  for (const action of ['input', 'close', 'frame', 'collect']) assert.equal(nextMeituanAction(action, ready), null)
+  for (const override of [{ platformCode: 'CTRIP' }, { busy: true }, { controlledByOther: true }, { sessionId: null },
+    { expiresAt: '2000-01-01T00:00:00Z' }, { lastErrorCode: 'OTA_CLOUD_STORE_CHANGED' }, { binding: null },
+    { binding: { propertyName: ' ' } }, { status: 'STORE_UNVERIFIED' }, { status: 'STORE_MISMATCH' },
+    { status: 'LOGIN_REQUIRED' }, { status: 'STORE_CONFIRMATION_REQUIRED', candidate: ready.binding, binding: null }]) {
+    for (const action of ['inspect', 'bind']) assert.equal(nextMeituanAction(action, { ...ready, ...override }), null)
+  }
+  assert.equal(rowState({ hotel, platformCode: 'MEITUAN', account: { enabled: true, credentialsConfigured: false } }).text, '待核对本店')
+})
+
+test('Meituan shows separate login, binding and actual collection results', () => {
+  const progress = view => renderToStaticMarkup(createElement(MeituanProgress, { view }))
+  const candidate = { status: 'STORE_CONFIRMATION_REQUIRED', candidate: { propertyName: '本店' } }
+  assert.match(progress(candidate), /已启用.*已登录.*待确认.*尚无结果/u)
+  assert.match(progress({ status: 'READY', binding: candidate.candidate }), /已登录.*已绑定.*尚无结果/u)
+  assert.match(progress({ status: 'STORE_MISMATCH', binding: candidate.candidate }), /门店不匹配.*已停止读取/u)
+  const saved = { binding: candidate.candidate, latest: { status: 'COMPLETE', completedAt: '2026-12-14T00:00:00Z' } }
+  assert.match(progress({ ...saved, status: 'COLLECTION_FAILED' }), /采集失败/u)
+  assert.match(progress({ ...saved, status: 'SESSION_SAVED' }), /待核对.*已绑定.*已完整读取/u)
+})
 const reviewClock = Date.parse('2026-12-10T07:01:00Z')
 const view = { platformCode: 'MEITUAN', status: 'READY', binding: { propertyName: '测试店' },
   latest: { status: 'PARTIAL', completedAt: '2026-12-10T07:00:00Z', datasets: {

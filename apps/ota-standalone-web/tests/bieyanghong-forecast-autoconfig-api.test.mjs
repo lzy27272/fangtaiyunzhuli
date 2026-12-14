@@ -76,6 +76,174 @@ async function call(app, suffix, body, token = app.token) {
   return { status: response.status, body: await response.json() }
 }
 
+const bindingFor = async app => (await call(app, '/pms-cookie-validation')).body.data
+const confirmation = binding => ({ reasonCode: 'VERIFY_BIEYANGHONG_FORECAST',
+  expectedRowVersion: binding.hotelRowVersion, expectedSourcesSignature: binding.forecastSetup.sourcesSignature })
+
+test('directly-created 020 validates its own authorization then enables its forecast on the first normal read', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forecast-new-store-'))
+  let app
+  try {
+    await seed(root)
+    app = await start(root)
+    // An existing working donor must not donate its room IDs, credentials or enabled flag.
+    assert.equal((await call(app, '/live-collection-runs', {})).body.data.sourceCount, 4)
+    const donor = (await read(root, 'report-sources.json'))[hotelId]
+    const create = await call({ ...app, scoped: app.origin }, '/api/v1/ota/simulation/hotels', {
+      hotelCode: '020', hotelDisplayName: 'New store', pmsSystemCode: 'MEITUAN_BIEYANGHONG',
+      timezone: 'Asia/Shanghai', reasonCode: 'CREATE_SPRINT1_SIMULATION_HOTEL',
+    })
+    assert.equal(create.status, 201, JSON.stringify(create.body))
+    const id = create.body.data.resourceId
+    const store = { ...app, scoped: app.scoped.replace(hotelId, id) }
+    const initial = await bindingFor(store)
+    assert.equal(initial.status, 'NOT_BOUND')
+    const entries = (await call(store, '/report-sources')).body.data
+    assert.equal(entries.length, 4)
+    assert.ok(entries.every(entry => !entry.cookieConfigured && !entry.requestPayloadJson))
+    assert.equal(entries[3].enabled, false)
+    const auth = await call(store, '/pms-cookie-validation', { reasonCode: 'VALIDATE_AND_UPDATE_PMS_COOKIE',
+      cookieHeader: forecastFixtureCookie('9020'), initialStoreBinding: { expectedRowVersion: initial.hotelRowVersion,
+        confirmStoreIdentity: true, independentExpectedPmsHotelId: '9020' } })
+    assert.equal(auth.status, 200, JSON.stringify(auth.body))
+    assert.equal(auth.body.data.successfulSourceCount, 3)
+    const pending = await bindingFor(store)
+    assert.equal(pending.forecastSetup.status, 'PENDING')
+    assert.equal(pending.forecastSetup.successfulSourceCount, null)
+    assert.equal((await call(store, '/monitor')).body.data.bieyanghongReports, undefined)
+    const result = await call(store, '/live-collection-runs', { reasonCode: 'MANUAL_LIVE_COLLECTION' })
+    assert.equal(result.status, 200, JSON.stringify(result.body))
+    assert.equal(result.body.data.forecastSetup.status, 'CONFIGURED')
+    assert.deepEqual(result.body.data.monitor.bieyanghongReports, { sourceCount: 4, successfulSourceCount: 4 })
+    assert.equal(result.body.data.outboundDeliveryAttempted, false)
+    const verified = await bindingFor(store)
+    assert.equal(verified.expectedPmsHotelId, '9020')
+    assert.equal(verified.forecastSetup.status, 'CONFIGURED')
+    assert.equal(verified.forecastSetup.canVerify, false)
+    assert.deepEqual(verified.forecastSetup.successfulSourceIds, entries.map(source => source.sourceId))
+    assert.deepEqual((await read(root, 'report-sources.json'))[hotelId], donor)
+    assert.equal((await read(root, 'report-sources.json'))[id].length, 4)
+    await stop(app)
+    app = await start(root)
+    const restored = await bindingFor({ ...app, scoped: app.scoped.replace(hotelId, id) })
+    assert.deepEqual(restored.forecastSetup, verified.forecastSetup)
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
+test('existing direct preset reports 3/4 after failed matching and retries with a versioned PMS-only action', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forecast-existing-store-'))
+  let app
+  try {
+    await seed(root)
+    await json(root, 'fixture-state.json', { variant: 'PAGED' })
+    app = await start(root)
+    app.scoped = app.scoped.replace(hotelId, otherId)
+    const partial = await call(app, '/live-collection-runs', {})
+    assert.equal(partial.status, 200)
+    assert.equal(partial.body.data.sourceCount, 3, 'three enabled reports remain available')
+    const counts = { sourceCount: 4, successfulSourceCount: 3 }
+    assert.deepEqual(partial.body.data.monitor.bieyanghongReports, counts)
+    assert.deepEqual((await call(app, '/monitor')).body.data.bieyanghongReports, counts)
+    const failed = await bindingFor(app)
+    assert.equal(failed.forecastSetup.status, 'NOT_READY')
+    assert.equal(failed.forecastSetup.canVerify, true)
+    assert.equal(failed.forecastSetup.reasonCode, 'PMS_FORECAST_SETUP_CATALOG_INCOMPLETE')
+    assert.deepEqual(failed.forecastSetup.successfulSourceIds, forecastFixtureSources().slice(0, 3).map(item => item.sourceId))
+    assert.equal(failed.forecastSetup.successfulSourceCount, 3)
+    assert.equal(failed.forecastSetup.sourceCount, 4)
+    await stop(app)
+    app = await start(root)
+    app.scoped = app.scoped.replace(hotelId, otherId)
+    assert.deepEqual((await bindingFor(app)).forecastSetup, failed.forecastSetup)
+    const command = confirmation(failed)
+    const before = (await requests(root)).length
+    for (const wrong of [{ expectedRowVersion: 42 }, { expectedSourcesSignature: 'stale' }]) {
+      const stale = await call(app, '/live-collection-runs', { ...command, ...wrong })
+      assert.equal(stale.status, 409)
+      assert.equal(stale.body.code, 'PMS_FORECAST_SETUP_VERSION_CONFLICT')
+    }
+    assert.equal((await requests(root)).length, before)
+    await json(root, 'fixture-state.json', { delayMs: 350 })
+    const retry = call(app, '/live-collection-runs', command)
+    for (let index = 0; index < 100 && (await requests(root)).length === before; index += 1) await new Promise(resolve => setTimeout(resolve, 10))
+    assert.equal((await call(app, '/live-collection-runs', command)).body.code, 'PMS_FORECAST_SETUP_BUSY')
+    const result = await retry
+    assert.equal(result.status, 200)
+    assert.equal(result.body.data.forecastSetup.status, 'CONFIGURED')
+    assert.deepEqual(result.body.data.otaRefreshes, [])
+    assert.equal(result.body.data.outboundDeliveryAttempted, false)
+    assert.equal((await bindingFor(app)).forecastSetup.successfulSourceCount, 4)
+    assert.deepEqual((await call(app, '/monitor')).body.data.bieyanghongReports, { sourceCount: 4, successfulSourceCount: 4 })
+    const latest = (await read(root, 'live-report-snapshots.json'))[otherId].at(-1)
+    assert.equal(latest.forecastVerificationOnly, true)
+    assert.equal((await call(app, '/live-collection-runs', command)).status, 409)
+    assert.equal((await requests(root)).filter(row => row.path.endsWith('/roomType/search')).length, 2)
+    assert.ok((await requests(root)).every(row => row.path.startsWith('/hotelpms/')))
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
+test('a disabled blank edited preset needs confirmation, a custom preset cannot be overwritten even explicitly', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forecast-manual-presets-'))
+  let app
+  try {
+    await seed(root)
+    const sources = await read(root, 'report-sources.json')
+    sources[hotelId][3].rowVersion = 3
+    sources[otherId][3].requestPayloadJson = '{"roomTypes":[]}'
+    await json(root, 'report-sources.json', sources)
+    app = await start(root)
+    const custom = { ...app, scoped: app.scoped.replace(hotelId, otherId) }
+    const blocked = await bindingFor(custom)
+    assert.equal(blocked.forecastSetup.canVerify, false)
+    assert.equal(blocked.forecastSetup.status, 'PAUSED')
+    const rejected = await call(custom, '/live-collection-runs', confirmation(blocked))
+    assert.equal(rejected.body.code, 'PMS_FORECAST_SETUP_NOT_ELIGIBLE')
+    assert.equal((await requests(root)).length, 0)
+    const regular = await call(app, '/live-collection-runs', {})
+    assert.equal(regular.body.data.forecastSetup, undefined)
+    assert.equal((await requests(root)).some(row => row.path.endsWith('/roomType/search')), false)
+    const waiting = await bindingFor(app)
+    assert.equal(waiting.forecastSetup.status, 'CONFIRMATION_REQUIRED')
+    assert.equal(waiting.forecastSetup.canVerify, true)
+    assert.equal((await call(app, '/live-collection-runs', confirmation(waiting))).body.data.forecastSetup.status, 'CONFIGURED')
+    const saved = await read(root, 'report-sources.json')
+    assert.deepEqual(saved[otherId], sources[otherId])
+    assert.deepEqual(saved[hotelId].slice(0, 3), sources[hotelId].slice(0, 3))
+    assert.equal(saved[hotelId][3].rowVersion, 4)
+    const reset = forecastFixtureSources().map(item => ({ ...item, rowVersion: 0, cookieUpdate: { action: 'KEEP' } }))
+    assert.equal((await call(app, '/report-sources', { sources: reset, reasonCode: 'ADMIN_RESET_PRESET' })).status, 200)
+    assert.equal((await bindingFor(app)).forecastSetup.status, 'CONFIRMATION_REQUIRED')
+    assert.equal((await bindingFor(app)).forecastSetup.successfulSourceCount, null)
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
+test('mixed authorizations never reach the provider, expired sessions and unversioned presets cannot enable reports', { timeout: 20_000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'forecast-identity-'))
+  let app
+  try {
+    await seed(root)
+    const sources = await read(root, 'report-sources.json')
+    delete sources[otherId][3].rowVersion
+    await json(root, 'report-sources.json', sources)
+    const encrypted = await read(root, 'report-source-cookie-secrets.json')
+    const id = sources[hotelId][0].sourceId
+    encrypted[hotelId][id] = encryptCookie(forecastFixtureCookie('9010'), key, `${hotelId}:${id}`)
+    await json(root, 'report-source-cookie-secrets.json', encrypted)
+    app = await start(root)
+    assert.equal((await bindingFor(app)).status, 'CONFLICT')
+    assert.equal((await call(app, '/live-collection-runs', {})).body.code, 'BIEYANGHONG_STORE_SCOPE_INVALID')
+    assert.equal((await requests(root)).length, 0)
+    const legacy = { ...app, scoped: app.scoped.replace(hotelId, otherId) }
+    const binding = await bindingFor(legacy)
+    assert.equal(binding.forecastSetup.status, 'CONFIRMATION_REQUIRED')
+    await json(root, 'fixture-state.json', { variant: 'EXPIRED' })
+    const expired = await call(legacy, '/live-collection-runs', confirmation(binding))
+    assert.equal(expired.body.code, 'PMS_SESSION_REAUTH_REQUIRED')
+    assert.deepEqual(await read(root, 'report-sources.json'), sources)
+    await assert.rejects(readFile(join(root, 'live-report-snapshots.json')), { code: 'ENOENT' })
+  } finally { await stop(app); await rm(root, { recursive: true, force: true }) }
+})
+
 test('authenticated normal collection atomically fills only the current switched-store preset, preserving Cookie and other stores', { timeout: 20_000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'forecast-setup-api-'))
   let app
@@ -94,6 +262,7 @@ test('authenticated normal collection atomically fills only the current switched
       body: JSON.stringify({ username: 'forecast-operator', password: 'example-Forecast-Operator-Password-42' }) })
     const operator = (await operatorLogin.json()).accessToken
     assert.equal((await call(app, '/live-collection-runs', {}, operator)).status, 403)
+    assert.equal((await call(app, '/live-collection-runs', confirmation(await bindingFor(app)), operator)).status, 403)
     assert.equal((await requests(root)).length, 0, 'authorization failures cannot access provider data')
     const result = await call(app, '/live-collection-runs', {})
     assert.equal(result.status, 200, JSON.stringify(result.body))

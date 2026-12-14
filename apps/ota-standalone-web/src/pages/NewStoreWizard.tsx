@@ -8,6 +8,7 @@ import {
   initializeSimulationHotel,
   listSimulationHotels,
   loadOtaSources,
+  saveOtaCloudAccount,
   saveOtaSources,
   type OtaPlatformCode,
   type OtaSourceInput,
@@ -63,6 +64,7 @@ export function NewStoreWizard({
   const [progress, setProgress] = useState<string[]>([])
   const [pmsAuth, setPmsAuth] = useState(emptyPmsAuthDraft)
   const [knownManufacturers, setKnownManufacturers] = useState<string[]>([])
+  const [createdStore, setCreatedStore] = useState<SimulationHotelView | null>(null)
   const catalog = usePmsVendorCatalog(session.account.roles.includes('PLATFORM_ADMIN'))
 
   useEffect(() => {
@@ -81,6 +83,7 @@ export function NewStoreWizard({
 
   const manufacturerMissing = draft.pmsSystemCode === 'OTHER' && !draft.pmsSystemName.trim()
   const stepError = step === 0 && !draft.hotelDisplayName.trim() ? '请填写门店名称。'
+    : step === 0 && /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(draft.hotelDisplayName) ? '门店名称不能包含不可见字符。'
     : step === 1 ? manufacturerMissing ? '请填写 PMS 厂家名称，或直接选择上方已有厂家。'
       : pmsAuthDraftError(pmsAuth) ?? '' : ''
   const canNext = !stepError
@@ -108,6 +111,7 @@ export function NewStoreWizard({
   }
 
   async function finish() {
+    if (createdStore) { onCreated(createdStore); return }
     setSubmitting(true); setError(''); setProgress(['正在创建门店基础档案…'])
     try {
       const receipt = await initializeSimulationHotel({
@@ -125,11 +129,25 @@ export function NewStoreWizard({
       const directory = await listSimulationHotels()
       const created = directory.hotels.find((hotel) => hotel.hotelId === receipt.resourceId)
       if (!created) throw new Error('门店已创建，但目录回读未找到新门店。')
+      setCreatedStore(created)
       const context = { tenantId: created.tenantId, hotelId: created.hotelId }
 
       setProgress((current) => [...current, '门店基础档案已创建', '正在保存 OTA 渠道启用状态…'])
-      const existingSources = await loadOtaSources(context).catch(() => [])
+      const existingSources = await loadOtaSources(context)
       const selected = new Set(selectedOta)
+      let meituanEnrollmentFailed = false
+      // Enroll a selected Meituan channel directly. A blank custom report has no data to poll.
+      if (created.collectionEnabled && selected.has('MEITUAN') && !existingSources.some(source => source.platformCode === 'MEITUAN')) {
+        selected.delete('MEITUAN')
+        try {
+          await saveOtaCloudAccount(context, {
+            action: 'upsert', platformCode: 'MEITUAN', enabled: true, expectedRowVersion: 0,
+          })
+        } catch {
+          // Keep the remaining channel and manager assignments independent of cloud enrollment.
+          meituanEnrollmentFailed = true
+        }
+      }
       const inputs: OtaSourceInput[] = existingSources.map((source) => ({
         sourceId: source.sourceId,
         displayName: source.displayName,
@@ -175,7 +193,7 @@ export function NewStoreWizard({
       if (inputs.length) await saveOtaSources(context, inputs)
 
       if (selectedAccounts.length) {
-        setProgress((current) => [...current, 'OTA 渠道草稿已保存', '正在分配管理人员门店权限…'])
+        setProgress((current) => [...current, '正在分配管理人员门店权限…'])
         const selectedRows = accounts.filter((account) => selectedAccounts.includes(account.id) && !account.roles.includes('PLATFORM_ADMIN'))
         await Promise.all(selectedRows.map((account) => updateManagedAccount(session, account.id, {
           displayName: account.displayName,
@@ -183,6 +201,10 @@ export function NewStoreWizard({
           hotelIds: [...new Set([...(account.hotelIds ?? []), created.hotelId])],
           enabled: account.enabled,
         })))
+      }
+      if (meituanEnrollmentFailed) {
+        setError('美团云端启用结果未确认，请在「采集配置 → OTA平台配置」核对美团状态。')
+        return
       }
       setProgress((current) => [...current, '权限已分配', '门店已进入待校验状态'])
       onCreated(created)
@@ -205,7 +227,7 @@ export function NewStoreWizard({
           <>
             <div className="section-heading"><div><h2>门店基本信息</h2><p>门店编号由系统按现有三位编号顺序自动生成，无需填写。</p></div></div>
             <div className="form-grid two">
-              <label>门店名称<input placeholder="请输入门店全称" value={draft.hotelDisplayName} onChange={(event) => setDraft({ ...draft, hotelDisplayName: event.target.value })} /></label>
+              <label>门店名称<input placeholder="请输入门店名称" maxLength={80} value={draft.hotelDisplayName} onChange={(event) => setDraft({ ...draft, hotelDisplayName: event.target.value })} /></label>
               <label>所属组织<select value={draft.ownershipType} onChange={(event) => setDraft({ ...draft, ownershipType: event.target.value as HotelOwnershipType })}><option value="DIRECT">直营</option><option value="NON_DIRECT">非直营</option></select></label>
               <label>时区<select value={draft.timezone} onChange={(event) => setDraft({ ...draft, timezone: event.target.value })}><option value="Asia/Shanghai">中国标准时间（上海）</option></select></label>
             </div>
@@ -239,9 +261,9 @@ export function NewStoreWizard({
 
         {step === 2 ? (
           <>
-            <div className="section-heading"><div><h2>配置 OTA 渠道</h2><p>先登记使用渠道，登录资料和接口校验在门店采集配置中完成。</p></div><button className="quiet-button" type="button" onClick={() => setShowCustom(true)}><Icon name="plus" />新增其他渠道</button></div>
+            <div className="section-heading"><div><h2>配置 OTA 渠道</h2><p>选择本店已开通的渠道。美团酒店商家登录后核对门店即可试采，无需填写报表地址。</p></div><button className="quiet-button" type="button" onClick={() => setShowCustom(true)}><Icon name="plus" />新增其他渠道</button></div>
             <div className="channel-table">
-              {OTA_OPTIONS.map((option) => <label key={option.code}><input checked={selectedOta.includes(option.code)} type="checkbox" onChange={() => toggleOta(option.code)} /><strong>{option.name}</strong><span>登录与数据接口待校验</span><Status tone={selectedOta.includes(option.code) ? 'warning' : 'muted'}>{selectedOta.includes(option.code) ? '待配置' : '未启用'}</Status></label>)}
+              {OTA_OPTIONS.map((option) => <label key={option.code}><input checked={selectedOta.includes(option.code)} type="checkbox" onChange={() => toggleOta(option.code)} /><strong>{option.name}</strong><span>{option.code === 'MEITUAN' ? '云端登录 · 自动沿用标准接口' : '登录与数据接口待校验'}</span><Status tone={selectedOta.includes(option.code) ? 'warning' : 'muted'}>{selectedOta.includes(option.code) ? '待核对' : '未启用'}</Status></label>)}
               {customChannels.map((channel) => <label key={channel.id}><input checked readOnly type="checkbox" /><strong>{channel.name}</strong><span>{channel.portalUrl}</span><Status tone="warning">待配置</Status></label>)}
             </div>
             {showCustom ? <div className="drawer-backdrop" onMouseDown={() => setShowCustom(false)}><aside className="side-drawer" onMouseDown={(event) => event.stopPropagation()}><header><div><p className="section-kicker">其他渠道设置</p><h2>新增其他 OTA 渠道</h2></div><button className="icon-button" onClick={() => setShowCustom(false)} type="button">×</button></header><div className="drawer-body form-stack"><label>渠道名称<input value={customDraft.name} onChange={(event) => setCustomDraft({ ...customDraft, name: event.target.value })} /></label><label>官方入口<input type="url" placeholder="https://" value={customDraft.portalUrl} onChange={(event) => setCustomDraft({ ...customDraft, portalUrl: event.target.value })} /></label><label>数据接口地址（可稍后配置）<input type="url" placeholder="https://" value={customDraft.dataEndpointUrl} onChange={(event) => setCustomDraft({ ...customDraft, dataEndpointUrl: event.target.value })} /></label></div><footer><button className="quiet-button" type="button" onClick={() => setShowCustom(false)}>取消</button><button className="primary-button" type="button" onClick={addCustomChannel}>加入渠道</button></footer></aside></div> : null}
@@ -275,10 +297,10 @@ export function NewStoreWizard({
         ) : null}
 
         {stepError ? <p id="wizard-step-error" className="inline-message error" role="alert">{stepError}</p> : null}
-        {error ? <div className="inline-message error" role="alert">{error}</div> : null}
+        {error ? <div className="inline-message error" role="alert">{createdStore ? '门店已创建，渠道或人员配置尚未完成。请进入门店核对，避免重复建店。' : ''}{error}</div> : null}
         <footer className="wizard-actions">
-          <button className="quiet-button" disabled={step === 0 || submitting} type="button" onClick={() => setStep((current) => Math.max(0, current - 1))}>上一步</button>
-          {step < STEPS.length - 1 ? <button className="primary-button" disabled={!canNext} aria-describedby={stepError ? 'wizard-step-error' : undefined} type="button" onClick={() => { if (!canNext) return; setError(''); setStep((current) => current + 1) }}>下一步：{STEPS[step + 1]}<Icon name="arrow" /></button> : <button className="primary-button" disabled={submitting} type="button" onClick={() => void finish()}>{submitting ? '正在创建并校验…' : '创建门店'}</button>}
+          <button className="quiet-button" disabled={step === 0 || submitting || Boolean(createdStore)} type="button" onClick={() => setStep((current) => Math.max(0, current - 1))}>上一步</button>
+          {step < STEPS.length - 1 ? <button className="primary-button" disabled={!canNext} aria-describedby={stepError ? 'wizard-step-error' : undefined} type="button" onClick={() => { if (!canNext) return; setError(''); setStep((current) => current + 1) }}>下一步：{STEPS[step + 1]}<Icon name="arrow" /></button> : <button className="primary-button" disabled={submitting} type="button" onClick={() => void finish()}>{submitting ? '正在创建并校验…' : createdStore ? '进入已创建门店' : '创建门店'}</button>}
         </footer>
       </div>
     </section>

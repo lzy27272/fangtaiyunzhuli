@@ -347,6 +347,15 @@ export interface PmsCookieBindingStatusView {
   automaticHourlyCollectionEnabled: boolean
   enabledSourceCount: number
   roomForecastConfigured: boolean
+  forecastSetup?: {
+    status: 'PENDING' | 'CONFIRMATION_REQUIRED' | 'NOT_READY' | 'CONFIGURED' | 'CUSTOM' | 'PAUSED' | 'AUTH_REQUIRED'
+    reasonCode: string | null
+    canVerify: boolean
+    sourceCount: number
+    successfulSourceCount: number | null
+    successfulSourceIds: string[]
+    sourcesSignature: string
+  }
   expectedPmsHotelId?: string
 }
 
@@ -787,6 +796,7 @@ export interface GoldenSwanOrdersView {
 }
 
 export interface MonitorView {
+  bieyanghongReports?: { sourceCount: number; successfulSourceCount: number }
   tenantId: string
   hotelId: string
   hotelName: string
@@ -2216,6 +2226,10 @@ export function loadPmsSystem(context: HotelContext): Promise<SimulationHotelVie
   return authenticatedRequest(scopedPath(context, '/pms-system'))
 }
 
+export function renameHotel(context: HotelContext, hotelName: string, expectedRowVersion: number): Promise<SimulationHotelView> {
+  return postCommand(scopedPath(context, '/display-name'), { hotelName, expectedRowVersion })
+}
+
 export function deleteHotel(context: HotelContext, input: {
   expectedRowVersion: number
   confirmHotelCode: string
@@ -2336,6 +2350,14 @@ export function triggerLiveCollection(
     scopedPath(context, '/live-collection-runs'),
     { reasonCode: 'MANUAL_LIVE_COLLECTION' },
   )
+}
+
+export function verifyBieyanghongForecast(
+  context: HotelContext, expectedRowVersion: number, expectedSourcesSignature: string,
+): Promise<LiveCollectionRunView> {
+  return postCommand(scopedPath(context, '/live-collection-runs'), {
+    reasonCode: 'VERIFY_BIEYANGHONG_FORECAST', expectedRowVersion, expectedSourcesSignature,
+  })
 }
 
 export function loadBriefs(context: HotelContext): Promise<BriefView[]> {

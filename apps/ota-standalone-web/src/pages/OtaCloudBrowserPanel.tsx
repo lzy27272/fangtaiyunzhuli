@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
-import { commandOtaCloudBrowser, fillOtaCloudLogin, loadOtaCloudBrowsers, type HotelContext, type OtaCloudBrowserView,
+import { commandOtaCloudBrowser, fillOtaCloudLogin, listOtaCloudAccounts, loadOtaCloudBrowsers, saveOtaCloudAccount,
+  type HotelContext, type OtaCloudAccountView, type OtaCloudBrowserView,
   type OtaCloudPlatformCode, type OtaReviewMetricsSummary } from '../api/business'
 import { previousDayGoodCount } from './otaReviewDashboard'
 
 const LABELS: Record<string, string> = {
-  NOT_CONNECTED: '待首次云端登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
+  NOT_CONNECTED: '待核对云端登录', CHECKING_LOGIN: '正在核对已有登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
   SESSION_SAVED: '已保存云端会话', STORE_UNVERIFIED: '门店身份待核对', STORE_MISMATCH: '请切换到当前后台门店',
   STORE_CONFIRMATION_REQUIRED: '待确认门店归属',
   COLLECTING: '正在云端采集', PARTIAL: '部分数据已采集', COLLECTION_FAILED: '采集未完成', UNAVAILABLE: '云端采集服务暂不可用',
@@ -18,6 +19,9 @@ const ERRORS: Record<string, string> = {
   OTA_CLOUD_LOGIN_FORM_UNVERIFIED: '未识别到已核验的官方账号密码表单，请切换到官方账号密码登录页后手动再试。',
   OTA_CLOUD_LOGIN_OR_STORE_REQUIRED: '请完成官方登录，选择当前后台对应的门店，再核对。', OTA_CLOUD_STORE_CHANGED: '页面门店与已核对门店不同，已停止采集。',
   OTA_CLOUD_STORE_ALREADY_BOUND: '该官方门店已绑定到其他后台门店，请切换店铺后重新核对。',
+  OTA_CLOUD_STORE_CONFIRMATION_REQUIRED: '官方页面的门店已变化，请重新核对门店。',
+  OTA_CLOUD_ACCOUNT_HOTEL_INACTIVE: '本店采集已停用，请先在门店设置中启用采集。',
+  OTA_CLOUD_ACCOUNT_VERSION_CONFLICT: '渠道设置已变更，请刷新状态后再核对。',
   OTA_CLOUD_CAPACITY_REACHED: '云端交互窗口暂满，请在空闲窗口关闭后重试。',
   MEITUAN_DATA_HTTP_403: '美团拒绝读取，不能按零订单处理。请在官方页面核对登录。',
   OTA_CLOUD_COLLECTION_TIMEOUT: '云端读取超时，请核对官方登录状态，下一轮会继续尝试。',
@@ -166,9 +170,9 @@ export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
 export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode === 'CTRIP') return <CtripCloudDataSummary view={view} />
   if (view.platformCode !== 'MEITUAN') return <OtherCloudDataSummary />
-  if (!view.latest) return <p>尚无云端采集结果。完成登录并核对门店后，可执行首次采集。</p>
+  if (!view.latest) return <p>{view.status === 'COLLECTING' ? '正在试采美团数据，完成后将显示结果。' : '尚无云端采集结果。'}</p>
   return <div className="ota-cloud-results">
-    <p>最近一次成功读取：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN') : '尚无成功结果'} · {view.latest.status === 'COMPLETE' ? '本次采集完成' : '部分数据待确认'}。</p>
+    <p>最近保存的结果：{view.latest.completedAt ? new Date(view.latest.completedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '时间待核对'} · {view.latest.status === 'COMPLETE' ? '已完整读取' : view.latest.status === 'COLLECTION_FAILED' ? '最近试采失败，保留此前数据' : '部分数据待确认'}。</p>
     {view.latest.sourceIssues ? <ul>{Object.entries(view.latest.sourceIssues).map(([key, issue]) => (
       <li key={key}>{MEITUAN_SOURCE_LABELS[key as keyof typeof MEITUAN_SOURCE_LABELS] ?? key} · {ERRORS[issue] ?? issue}</li>
     ))}</ul> : null}
@@ -211,6 +215,41 @@ const cloudSessionActive = (view: OtaCloudBrowserView, now: number) => {
 }
 const cloudInteractionReady = (view: OtaCloudBrowserView, opened: boolean, canConfigure: boolean, now: number) =>
   canConfigure && opened && cloudSessionActive(view, now)
+
+// The server independently rechecks the official identity on inspect, bind and collect.
+// Never approve a candidate here, even if its name happens to match the local label.
+function nextMeituanAction(action: string, result: OtaCloudBrowserView) {
+  if (result.platformCode !== 'MEITUAN' || result.busy || !cloudSessionActive(result, Date.now())) return null
+  if (action === 'open') return 'inspect'
+  if ((action === 'inspect' || action === 'bind') && result.status === 'READY'
+    && result.binding?.propertyName?.trim() && !result.lastErrorCode) return 'collect'
+  return null
+}
+
+function MeituanProgress({ view }: { view: OtaCloudBrowserView }) {
+  const login = ['READY', 'STORE_CONFIRMATION_REQUIRED', 'COLLECTING', 'PARTIAL'].includes(view.status)
+    ? '已登录' : view.status === 'LOGIN_REQUIRED' ? '待登录或验证' : '待核对'
+  const binding = view.status === 'STORE_MISMATCH' ? '门店不匹配，请切换店铺'
+    : view.binding?.propertyName ? '已绑定' : view.candidate?.propertyName ? '待确认' : '未绑定'
+  const completed = Date.parse(view.latest?.completedAt ?? '')
+  const attempt = view.lastAutomaticAttempt
+  const latestFailed = attempt?.status === 'FAILED'
+    && (!Number.isFinite(completed) || Date.parse(attempt.finishedAt ?? attempt.attemptedAt) >= completed)
+  const data = view.status === 'COLLECTING' ? '正在读取'
+    : view.status === 'STORE_MISMATCH' ? '已停止读取'
+    : view.status === 'COLLECTION_FAILED' || view.latest?.status === 'COLLECTION_FAILED' || latestFailed ? '采集失败'
+    : !view.latest || !Number.isFinite(completed) ? '尚无结果'
+    : view.latest.status === 'COMPLETE' ? '已完整读取' : '部分数据待核验'
+  return <div className="ota-cloud-results">
+    <dl>
+      <div><dt>美团 OTA</dt><dd>已启用</dd></div>
+      <div><dt>官方登录</dt><dd>{login}</dd></div>
+      <div><dt>门店绑定</dt><dd>{binding}</dd></div>
+      <div><dt>最近采集</dt><dd>{data}</dd></div>
+    </dl>
+    <p>使用美团标准接口，无需逐项填写。优先核对本店已有登录，门店确认后自动试采。</p>
+  </div>
+}
 
 type CloudFrameTicket = { epoch: number; sessionId: string; controller: AbortController }
 function createCloudResponseGuard(initial: OtaCloudBrowserView) {
@@ -289,6 +328,7 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
   const sending = useRef(false)
   const automaticallyOpened = useRef(false)
   const attemptedLoginFill = useRef(new Set<string>())
+  const lastReported = useRef(initial.status)
   const hadInteractiveSession = useRef(false)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false; responseGuard.stop() } }, [responseGuard])
@@ -305,6 +345,12 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
   const sessionId = view.sessionId
   const sessionActive = cloudSessionActive(view, now)
   const interactionReady = cloudInteractionReady(view, opened, canConfigure, now)
+  const meituan = view.platformCode === 'MEITUAN'
+  useEffect(() => {
+    if (!meituan || !opened || busy || lastReported.current === view.status) return
+    lastReported.current = view.status
+    onChange()
+  }, [meituan, opened, busy, view.status, onChange])
   const needsReconnect = connectionLost || (hadInteractiveSession.current && !sessionActive)
     || ['SESSION_EXPIRED', 'OWN_SESSION_REQUIRED'].includes(view.status)
   useEffect(() => {
@@ -364,33 +410,56 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     const ticket = responseGuard.beginCommand()
     sending.current = true; setBusy(true); setError('')
     try {
-      const result = await commandOtaCloudBrowser(context, {
+      let result = await commandOtaCloudBrowser(context, {
         platformCode: view.platformCode, action, ...(action !== 'open' && sessionId ? { sessionId } : {}),
         ...(input ? { input, sequence: responseGuard.nextSequence } : {}),
       })
-      if (!alive.current || !responseGuard.acceptCommand(ticket, result)) return
-      setView(result)
+      if (!alive.current || result.platformCode !== view.platformCode || !responseGuard.acceptCommand(ticket, result)) return
       if (action === 'open') {
         hadInteractiveSession.current = cloudSessionActive(result, Date.now())
         setConnectionLost(!hadInteractiveSession.current)
         setNow(Date.now()); setOpened(hadInteractiveSession.current)
       }
+      let next = meituan ? nextMeituanAction(action, result) : null
+      setView(next === 'inspect' ? { ...result, status: 'CHECKING_LOGIN' } : result)
+      let waitingForRedirect = next === 'inspect'
+      while (next && result.sessionId) {
+        const currentSessionId = result.sessionId
+        result = await commandOtaCloudBrowser(context, {
+          platformCode: 'MEITUAN', action: next, sessionId: currentSessionId,
+        })
+        if (!alive.current || result.platformCode !== 'MEITUAN' || result.sessionId !== currentSessionId
+          || !responseGuard.acceptCommand(ticket, result)) return
+        // The official workbench iframe may still be loading after a saved login redirects.
+        if (waitingForRedirect && result.status === 'LOGIN_REQUIRED' && !result.busy && cloudSessionActive(result, Date.now())) {
+          waitingForRedirect = false
+          await new Promise(resolve => window.setTimeout(resolve, 1800))
+          if (!alive.current || !responseGuard.acceptPartial(ticket, currentSessionId)) return
+          continue
+        }
+        setView(result)
+        next = nextMeituanAction(next, result)
+      }
       if (action === 'close') { setOpened(false); setFrame(''); setText(''); setConnectionLost(false) }
       if (action !== 'close' && action !== 'open' && !cloudSessionActive(result, Date.now())) {
         setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
       }
-      if (action !== 'input') onChange()
+      if (action !== 'input' && (!meituan || action === 'close')) onChange()
     } catch (cause) {
       if (alive.current) {
         const code = cause instanceof Error ? cause.message : ''
         setError(ERRORS[code] ?? `操作未完成（${code || '连接失败'}）`)
+        if (meituan && action !== 'input') {
+          setView(current => current.status === 'CHECKING_LOGIN' ? { ...current, status: 'STORE_UNVERIFIED' } : current)
+          onChange()
+        }
         if (['OTA_CLOUD_SESSION_EXPIRED', 'OTA_CLOUD_OWN_SESSION_REQUIRED', 'OTA_CLOUD_UNAVAILABLE'].includes(code)) {
           setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
         }
       }
     } finally { sending.current = false; if (alive.current) setBusy(false) }
   }
-  async function fillSavedLogin() {
+  async function fillSavedLogin(automatic = false) {
     if (sending.current || !interactionReady || !sessionId || view.status !== 'LOGIN_REQUIRED') return
     const ticket = responseGuard.beginCommand()
     sending.current = true; setBusy(true); setError(''); setFillNotice('')
@@ -415,6 +484,10 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     } catch (cause) {
       if (alive.current) {
         const code = cause instanceof Error ? cause.message : ''
+        if (meituan && automatic && code === 'OTA_CLOUD_LOGIN_FORM_UNVERIFIED') {
+          setFillNotice('暂未识别账号登录表单，将继续核对本店登录。也可在官方页面手动登录。')
+          return
+        }
         setError(ERRORS[code] ?? `填写未完成（${code || '连接失败'}），请检查官方登录页面。`)
         if (['OTA_CLOUD_SESSION_EXPIRED', 'OTA_CLOUD_OWN_SESSION_REQUIRED', 'OTA_CLOUD_UNAVAILABLE'].includes(code)) {
           setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
@@ -423,17 +496,27 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     } finally { sending.current = false; if (alive.current) setBusy(false) }
   }
   useEffect(() => {
-    if (!interactionReady || view.status !== 'LOGIN_REQUIRED' || credentialsConfigured !== true
+    if (!interactionReady || busy || view.status !== 'LOGIN_REQUIRED' || credentialsConfigured !== true
       || !sessionId || attemptedLoginFill.current.has(sessionId)) return
     attemptedLoginFill.current.add(sessionId)
-    void fillSavedLogin()
-  }, [interactionReady, view.status, credentialsConfigured, sessionId])
+    void fillSavedLogin(true)
+  }, [interactionReady, busy, view.status, credentialsConfigured, sessionId])
   useEffect(() => {
-    if (!autoOpen || !canConfigure || automaticallyOpened.current || initial.controlledByOther
+    if (!meituan || !interactionReady || busy || view.busy || error || view.status !== 'LOGIN_REQUIRED') return
+    const timer = window.setInterval(() => {
+      if (!document.hidden && !sending.current && !points.current.length) void command('inspect')
+    }, 5000)
+    return () => window.clearInterval(timer)
+  }, [meituan, interactionReady, busy, view.busy, error, view.status, sessionId])
+  useEffect(() => {
+    if (!autoOpen || !canConfigure || automaticallyOpened.current || initial.controlledByOther || initial.busy
       || initial.status === 'UNAVAILABLE') return
-    automaticallyOpened.current = true
-    void command('open')
-  }, [autoOpen, canConfigure, initial.controlledByOther, initial.status])
+    const timer = window.setTimeout(() => {
+      automaticallyOpened.current = true
+      void command('open')
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [autoOpen, canConfigure, initial.controlledByOther, initial.status, initial.busy])
   const point = (event: React.PointerEvent<HTMLImageElement>): Point => {
     const rect = event.currentTarget.getBoundingClientRect()
     return { x: Math.max(0, Math.min(1279, Math.round((event.clientX - rect.left) * 1280 / rect.width))),
@@ -445,34 +528,37 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     : `${Math.floor(remainingSeconds / 60)}分${String(remainingSeconds % 60).padStart(2, '0')}秒`
   return <section className="ota-cloud-store">
     <div className="ota-cloud-heading"><h4>{view.label}</h4><span role="status">{LABELS[view.status] ?? '等待核对'}</span></div>
-    {view.platformCode === 'MEITUAN' ? <p>本门店使用预设的美团官方登录和采集接口。首次在云端登录，选择本店并核对即可。</p> : null}
+    {meituan ? <MeituanProgress view={view} /> : null}
     {view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN' ? <p>登录接入测试中，经营数据采集待适配。可以在官方页面完成登录与门店核对。</p> : null}
-    {view.binding ? <p>已核对官方门店「{view.binding.propertyName}」。{view.automationEnabled ? '关闭交互窗口后按计划采集。登录失效时请重新登录。' : '可在云端窗口发起手动采集。'}</p> : null}
+    {view.binding ? <p>已绑定官方门店「{view.binding.propertyName}」。{view.status === 'STORE_MISMATCH'
+      ? '请在官方页面切换回该店后重新核对。'
+      : view.automationEnabled ? '关闭交互窗口后按计划采集。登录失效时请重新登录。' : '可在云端窗口发起手动采集。'}</p> : null}
+    {view.controlledByOther ? <p role="status">另一位管理员正在操作本店，请等待对方关闭窗口。</p> : null}
     <AutomaticAttempt view={view} />
     {canConfigure ? <div className="ota-cloud-actions">
-      <button type="button" disabled={busy || (opened && sessionActive) || view.busy || view.controlledByOther} onClick={() => void command('open')}>{needsReconnect ? '重新连接云端窗口' : '打开云端官方登录'}</button>
+      <button type="button" disabled={busy || (opened && sessionActive) || view.busy || view.controlledByOther} onClick={() => void command('open')}>{needsReconnect ? '重新连接云端窗口' : meituan ? '核对本店并试采' : '打开云端官方登录'}</button>
       {view.status === 'UNAVAILABLE' ? <button type="button" disabled={busy} onClick={onChange}>刷新云端状态</button> : null}
       {interactionReady ? <>
-        <button type="button" disabled={busy || view.busy} onClick={() => void command('inspect')}>核对登录与门店</button>
+        <button type="button" disabled={busy || view.busy} onClick={() => void command('inspect')}>{meituan ? '重新核对并试采' : '核对登录与门店'}</button>
         {view.status === 'LOGIN_REQUIRED' && credentialsConfigured !== false ? <button type="button" disabled={busy || view.busy} onClick={() => void fillSavedLogin()}>填写已保存账号</button> : null}
-        {view.platformCode !== 'FLIGGY' && view.platformCode !== 'DOUYIN' ? <button type="button" disabled={busy || view.busy || !view.binding || !['READY', 'PARTIAL', 'COLLECTION_FAILED'].includes(view.status)} onClick={() => void command('collect')}>立即云端采集</button> : null}
-        <button type="button" disabled={busy} onClick={() => void command('close')}>关闭云端窗口</button>
+        {view.platformCode === 'CTRIP' ? <button type="button" disabled={busy || view.busy || !view.binding || !['READY', 'PARTIAL', 'COLLECTION_FAILED'].includes(view.status)} onClick={() => void command('collect')}>立即云端采集</button> : null}
+        <button type="button" disabled={busy || (meituan && view.busy)} onClick={() => void command('close')}>关闭云端窗口</button>
       </> : null}
     </div> : <p>请由平台管理员完成首次登录；您可以查看本门店采集结果。</p>}
     {needsReconnect ? <p role="status">交互窗口已失效，旧画面不能继续操作。{canConfigure ? '点击“重新连接云端窗口”恢复操作。' : '请联系平台管理员重新连接。'}</p> : null}
     {interactionReady && view.expiresAt ? <p role="status">交互窗口至 {new Date(view.expiresAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })} 有效 · {remainingLabel}</p> : null}
-    {view.status === 'LOGIN_REQUIRED' && credentialsConfigured === false ? <p role="status">当前门店尚未保存平台账号密码。{onOpenAccountSettings ? <button className="text-link" type="button" onClick={onOpenAccountSettings}>前往账号设置</button> : '请先到采集设置填写。'}</p> : null}
+    {view.status === 'LOGIN_REQUIRED' && credentialsConfigured === false ? <p role="status">{meituan ? '请在美团官方页面登录或完成验证，随后将自动核对本店。' : <>当前门店尚未保存平台账号密码。{onOpenAccountSettings ? <button className="text-link" type="button" onClick={onOpenAccountSettings}>前往账号设置</button> : '请先到采集设置填写。'}</>}</p> : null}
     {canConfigure && interactionReady && view.status === 'STORE_CONFIRMATION_REQUIRED' && view.candidate?.propertyName ? (
       <div className="ota-cloud-remote">
         <p>官方页面识别到「{view.candidate.propertyName}」。请核对它是否对应当前后台的「{view.label}」。</p>
         <div className="ota-cloud-actions">
-          <button type="button" disabled={busy || view.busy} onClick={() => void command('bind')}>确认同一家门店</button>
+          <button type="button" disabled={busy || view.busy} onClick={() => void command('bind')}>{meituan ? '确认同一家门店并试采' : '确认同一家门店'}</button>
         </div>
       </div>
     ) : null}
     {error ? <p className="error" role="alert">{error}</p> : null}
-    {fillNotice ? <p role="status">{fillNotice}</p> : null}
-    {view.lastErrorCode ? <p className="warning">{ERRORS[view.lastErrorCode] ?? `待处理：${view.lastErrorCode}`}</p> : null}
+    {fillNotice && view.status === 'LOGIN_REQUIRED' ? <p role="status">{fillNotice}</p> : null}
+    {view.lastErrorCode && !(meituan && view.status === 'STORE_MISMATCH') ? <p className="warning">{ERRORS[view.lastErrorCode] ?? `待处理：${view.lastErrorCode}`}</p> : null}
     {interactionReady ? <div className="ota-cloud-remote">
       <p>这是服务器上的官方页面。点击画面中的输入框后，在下方输入文字；验证码、扫码和滑块由您本人完成。仅用于登录与核对，勿进行订单或价格操作。</p>
       <div className="ota-cloud-actions"><button type="button" onClick={() => setZoom(value => !value)}>{zoom ? '适应屏幕' : '放大画面'}</button>
@@ -501,35 +587,96 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
 }
 
 export function OtaCloudBrowserPanel({ context, canConfigure, platformFilter, autoOpen = false,
-  credentialsConfigured, onOpenAccountSettings }: {
+  credentialsConfigured, onOpenAccountSettings, onStatusChanged }: {
   context: HotelContext; canConfigure: boolean; platformFilter?: OtaCloudPlatformCode; autoOpen?: boolean;
-  credentialsConfigured?: boolean; onOpenAccountSettings?: () => void
+  credentialsConfigured?: boolean; onOpenAccountSettings?: () => void; onStatusChanged?: () => void
 }) {
   const [views, setViews] = useState<OtaCloudBrowserView[]>([])
+  const [meituanAccount, setMeituanAccount] = useState<OtaCloudAccountView>()
+  const [accountError, setAccountError] = useState(false)
+  const [enabling, setEnabling] = useState(false)
+  const [enableError, setEnableError] = useState('')
+  const [startMeituan, setStartMeituan] = useState(false)
+  const activating = useRef<AbortController | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState(false)
   const [revision, setRevision] = useState(0)
   const { tenantId, hotelId } = context
+  const showMeituan = !platformFilter || platformFilter === 'MEITUAN'
+  const changed = () => {
+    setStartMeituan(false)
+    setRevision(value => value + 1)
+    onStatusChanged?.()
+  }
+  useEffect(() => () => { activating.current?.abort() }, [tenantId, hotelId])
+  async function enableMeituan() {
+    if (!canConfigure || accountError || loadError || activating.current || meituanAccount?.enabled
+      || views.some(view => view.platformCode === 'MEITUAN')) return
+    const controller = new AbortController()
+    activating.current = controller
+    setEnabling(true); setEnableError('')
+    try {
+      await saveOtaCloudAccount({ tenantId, hotelId }, {
+        action: 'upsert', platformCode: 'MEITUAN', enabled: true, expectedRowVersion: meituanAccount?.rowVersion ?? 0,
+      }, controller.signal)
+      if (controller.signal.aborted) return
+      setStartMeituan(true)
+      setRevision(value => value + 1)
+      onStatusChanged?.()
+    } catch (cause) {
+      if (!controller.signal.aborted) {
+        setEnableError(ERRORS[cause instanceof Error ? cause.message : ''] ?? '未能启用美团 OTA，请刷新状态后重试。')
+        setRevision(value => value + 1)
+      }
+    } finally {
+      activating.current = null
+      if (!controller.signal.aborted) setEnabling(false)
+    }
+  }
   useEffect(() => {
     const controller = new AbortController()
     const refresh = () => {
       if (document.hidden) return
-      void loadOtaCloudBrowsers({ tenantId, hotelId }, controller.signal).then(data => {
-        if (!controller.signal.aborted) { setViews(data); setLoadError(false); setLoaded(true) }
+      void Promise.all([
+        loadOtaCloudBrowsers({ tenantId, hotelId }, controller.signal),
+        canConfigure && showMeituan ? listOtaCloudAccounts({ tenantId, hotelId }, controller.signal).catch(() => null) : [],
+      ]).then(([data, accounts]) => {
+        if (controller.signal.aborted) return
+        const account = accounts?.find(row => row.platformCode === 'MEITUAN')
+        setMeituanAccount(account)
+        setAccountError(accounts === null)
+        if (account?.enabled === false) setStartMeituan(false)
+        setViews(data.filter(view => view.platformCode !== 'MEITUAN' || account?.enabled !== false))
+        setLoadError(false); setLoaded(true)
       }).catch(() => { if (!controller.signal.aborted) { setLoadError(true); setLoaded(true) } })
     }
     refresh()
     const timer = window.setInterval(refresh, 60_000)
     return () => { controller.abort(); window.clearInterval(timer) }
-  }, [tenantId, hotelId, revision])
+  }, [tenantId, hotelId, revision, canConfigure, showMeituan])
   const visible = platformFilter ? views.filter(view => view.platformCode === platformFilter) : views
   if (!loaded) return <p role="status">正在读取云端登录状态…</p>
   return <section className="ota-cloud-panel" id="ota-cloud-browser" aria-label="云端浏览器采集">
     <h3>云端浏览器采集</h3>
     {loadError ? <p role="status">暂时无法读取云端采集状态。<button className="secondary" type="button" onClick={() => setRevision(value => value + 1)}>重试</button></p> : null}
-    {!loadError && !visible.length ? <p>当前平台尚无云端会话入口，不能按已配置或已采集处理。</p> : null}
+    {!loadError && showMeituan && !visible.some(view => view.platformCode === 'MEITUAN') ? (
+      <section className="ota-cloud-store">
+        <div className="ota-cloud-heading"><h4>美团 OTA</h4><span role="status">
+          {accountError ? '状态读取失败' : meituanAccount?.enabled || startMeituan ? '等待云端入口' : '未启用'}
+        </span></div>
+        <p>使用美团酒店商家标准接口，启用后先核对本店云端登录。此操作不影响别样红 PMS 和自定义来源。</p>
+        {canConfigure ? <div className="ota-cloud-actions">
+          {accountError || meituanAccount?.enabled || startMeituan
+            ? <button type="button" onClick={() => setRevision(value => value + 1)}>刷新云端状态</button>
+            : <button type="button" disabled={enabling} onClick={() => void enableMeituan()}>{enabling ? '正在启用…' : '启用并核对本店'}</button>}
+        </div> : <p>请由平台管理员启用本店美团 OTA。</p>}
+        {enableError ? <p role="alert" className="error">{enableError}</p> : null}
+      </section>
+    ) : null}
+    {!loadError && !showMeituan && !visible.length ? <p>当前平台尚无云端会话入口，不能按已配置或已采集处理。</p> : null}
     {!loadError && visible.map(view => <CloudStore key={`${tenantId}:${hotelId}:${view.platformCode}`} context={context} initial={view}
-      canConfigure={canConfigure} autoOpen={autoOpen} credentialsConfigured={credentialsConfigured}
-      onOpenAccountSettings={onOpenAccountSettings} onChange={() => setRevision(value => value + 1)} />)}
+      canConfigure={canConfigure} autoOpen={autoOpen || (view.platformCode === 'MEITUAN' && startMeituan)}
+      credentialsConfigured={view.platformCode === 'MEITUAN' ? meituanAccount?.credentialsConfigured ?? credentialsConfigured ?? false : credentialsConfigured}
+      onOpenAccountSettings={onOpenAccountSettings} onChange={changed} />)}
   </section>
 }
