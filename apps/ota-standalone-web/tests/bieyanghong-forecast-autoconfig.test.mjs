@@ -32,6 +32,38 @@ test('official same-store catalog business codes safely enable a real four-sourc
   assert.ok(requests.every(request => !/webhook|send|login/iu.test(request.path)))
 })
 
+test('020 keeps sold-out physical rooms and excludes zero-capacity types without accepting incomplete inventory', async () => {
+  for (const scenario of ['omitted', 'listed', 'missing-positive', 'nonzero-conflict']) {
+    const requests = []
+    const provider = createForecastProvider({ requests })
+    const fetchImpl = async (url, options) => {
+      const response = await provider(url, options)
+      const root = await response.json()
+      const extra = { isActive: true, roomTypeId: 'EMPTY', roomTypeName: '未分配实体房', roomCount: 0 }
+      if (String(url).endsWith('/roomType/search')) {
+        root.data.list.push(extra)
+        root.data.pageInfo.totalCount++
+      } else if (String(url).endsWith('/workbench/room')) {
+        root.data[0].availableRoomNum = 0
+        if (scenario === 'missing-positive') root.data.pop()
+        if (scenario !== 'omitted') root.data.push({ roomName: extra.roomTypeName,
+          roomNum: scenario === 'nonzero-conflict' ? 1 : 0, availableRoomNum: 0, estimatedRoomNights: 0 })
+      }
+      return Response.json(root)
+    }
+    const attempt = prepareBieyanghongForecastSources(command({ fetchImpl }))
+    if (['missing-positive', 'nonzero-conflict'].includes(scenario)) {
+      await assert.rejects(attempt, /CATALOG_INVENTORY_MISMATCH/)
+    } else {
+      const result = await attempt
+      assert.equal(result.physicalRoomCount, 71)
+      assert.equal(result.roomTypeCount, 4)
+      assert.deepEqual(JSON.parse(result.sources[3].requestPayloadJson).roomTypes.map(r => r.id), ['DCF', 'SCF', 'TF', 'QZPCF'])
+    }
+    assert.equal(requests.find(r => r.path.endsWith('/batchSearchBaseRoomForcasting')).body.roomTypes.length, 4)
+  }
+})
+
 test('catalog scope, complete single-page metadata, active identities and uniqueness fail closed before shadow access', async () => {
   const overflowCatalog = forecastFixtureCatalog().map(room => ({ ...room, roomCount: Number.MAX_SAFE_INTEGER }))
   assert.throws(() => parseBieyanghongRoomCatalog({ code: 10000, data: { list: overflowCatalog,

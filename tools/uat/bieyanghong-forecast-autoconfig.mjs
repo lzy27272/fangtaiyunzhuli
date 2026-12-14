@@ -190,18 +190,19 @@ export const parseBieyanghongRoomCatalog = root => {
   return catalog
 }
 
-export const validateBieyanghongForecastShadow = ({ catalog, result, forecastRoot, physicalRoot, sourceCount }) => {
+export const validateBieyanghongForecastShadow = ({ catalog, fullCatalog = catalog, result, forecastRoot, physicalRoot, sourceCount }) => {
   const date = day(result?.snapshot?.businessDate)
   if (!date || result?.run?.status !== 'SUCCEEDED' || result.run.sourceCount !== sourceCount
     || result.run.successfulSourceCount !== sourceCount || result.snapshot.completeness !== 'COMPLETE') fail('SHADOW_INCOMPLETE')
   const physical = Array.isArray(physicalRoot?.data) ? physicalRoot.data : physicalRoot?.data?.dataList
-  if (!Array.isArray(physical) || physical.length !== catalog.length) fail('CATALOG_INVENTORY_MISMATCH')
+  if (!Array.isArray(physical) || physical.length < catalog.length || physical.length > fullCatalog.length) fail('CATALOG_INVENTORY_MISMATCH')
   const physicalNames = new Set()
   for (const row of physical) {
-    const matching = catalog.find(room => room.roomTypeName === row?.roomName)
+    const matching = fullCatalog.find(room => room.roomTypeName === row?.roomName)
     if (!matching || physicalNames.has(row.roomName) || numberValue(row.roomNum) !== matching.roomCount) fail('CATALOG_INVENTORY_MISMATCH')
     physicalNames.add(row.roomName)
   }
+  if (catalog.some(room => !physicalNames.has(room.roomTypeName))) fail('CATALOG_INVENTORY_MISMATCH')
   if (!Array.isArray(forecastRoot?.data) || forecastRoot.data.length > catalog.length + 1) fail('FORECAST_INCOMPLETE')
   const rows = forecastRoot.data.filter(row => row?.isAggregation !== true)
   if (rows.length !== catalog.length) fail('FORECAST_INCOMPLETE')
@@ -273,7 +274,10 @@ export const prepareBieyanghongForecastSources = async ({ hotel, sources, cookie
     if (/^PMS_FORECAST_SETUP_[A-Z_]+$/u.test(String(error?.message ?? ''))) throw error
     fail('CATALOG_UNAVAILABLE')
   } finally { clearTimeout(timeout) }
-  const catalog = parseBieyanghongRoomCatalog(root)
+  // Some active room types have no physical rooms and are omitted by the workbench.
+  // Filter by installed capacity only. Sold-out rooms still belong in the forecast.
+  const fullCatalog = parseBieyanghongRoomCatalog(root)
+  const catalog = fullCatalog.filter(room => room.roomCount > 0)
   const nextSources = sources.map(source => source !== candidate ? source : ({ ...source, enabled: true,
     requestPayloadJson: JSON.stringify({ roomTypes: catalog.map(({ id, roomTypeName }) => ({ id, roomTypeName })),
       beginHour: '18:00', channelKey: 'Hotel' }), rowVersion: source.rowVersion + 1 }))
@@ -285,7 +289,7 @@ export const prepareBieyanghongForecastSources = async ({ hotel, sources, cookie
       if (sourceId === candidate.sourceId) forecastRoot = payload
       if (sourceId === physicalSource.sourceId) physicalRoot = payload
     } })
-  const verification = validateBieyanghongForecastShadow({ catalog, result, forecastRoot, physicalRoot,
+  const verification = validateBieyanghongForecastShadow({ catalog, fullCatalog, result, forecastRoot, physicalRoot,
     sourceCount: nextSources.filter(source => source.enabled).length })
   return { sources: nextSources, ...verification }
 }
