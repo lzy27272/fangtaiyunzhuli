@@ -90,6 +90,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .console-header nav { display: flex; align-items: stretch; gap: 8px; }
 .console-header nav button { position: relative; display: flex; align-items: center; gap: .45rem; padding: 0 .8rem; border: 0; color: #61706a; background: transparent; font-size: .82rem; font-weight: 700; }
 .console-header nav button.active { color: var(--console-green); }
+@media (min-width: 821px) and (max-width: 1140px) {
+  .console-header { gap: 14px; padding: 0 14px; }
+  .console-header nav { gap: 3px; }
+  .console-header nav > button { white-space: nowrap; padding: 0 7px; }
+  .console-header .scope-badge, .console-header .account-trigger b { display: none; }
+}
 .console-header nav button.active::after { position: absolute; right: .65rem; bottom: 0; left: .65rem; height: 3px; border-radius: 3px 3px 0 0; background: var(--console-green); content: ''; }
 .collection-navigation { position: relative; }
 .collection-navigation > summary { display: flex; align-items: center; gap: .45rem; height: 100%; min-height: 42px; padding: 0 .8rem; border-radius: 5px; color: #61706a; font-size: .82rem; font-weight: 700; list-style: none; cursor: pointer; }

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { hasRefreshContext, login, logout, refreshSession } from './api/auth'
 import type { OtaPlatformCode, SimulationHotelView } from './api/business'
 import { isHourlyForecastPilot } from './api/hourlyForecast'
@@ -19,7 +19,15 @@ import {
   type StoreTab,
 } from './pages/StoreConsolePage'
 
-type AppPage = 'stores' | 'collection' | 'exceptions' | 'people' | 'security' | 'store-detail' | 'new-store'
+const OperationsPage = lazy(() => import('./pages/operations/OperationsPage'))
+type AppPage = 'stores' | 'operations' | 'collection' | 'exceptions' | 'people' | 'security' | 'store-detail' | 'new-store'
+function operationsLink() {
+  const query = new URLSearchParams(window.location.search)
+  const codes = query.getAll('operationsHotel'), tasks = query.getAll('operationsTask')
+  if (codes.length !== 1 || !/^\d{3,12}$/.test(codes[0]) || tasks.length > 1
+    || (tasks.length && !/^[A-Za-z0-9_-]{1,64}$/.test(tasks[0]))) return null
+  return { code: codes[0], taskId: tasks[0] }
+}
 const REPAIR_HOTEL_QUERY_PARAM = 'repairHotel'
 const FORECAST_PILOT_QUERY_PARAM = 'forecastPilot'
 
@@ -82,7 +90,16 @@ function LoginPanel({ expired, repairHotelCode, forecastPilot, onAuthenticated }
 }
 
 function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, onSessionChange, onSignedOut }: { session: AuthSession; initialRepairHotelCode: string | null; initialForecastPilot: boolean; onSessionChange: (session: AuthSession) => void; onSignedOut: () => void }) {
-  const [page, setPage] = useState<AppPage>('stores')
+  const [operationsTarget, setOperationsTarget] = useState(() =>
+    initialRepairHotelCode || initialForecastPilot ? null : operationsLink())
+  const [page, setPage] = useState<AppPage>(operationsTarget ? 'operations' : 'stores')
+  useEffect(() => {
+    if (!operationsTarget) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete('operationsHotel')
+    url.searchParams.delete('operationsTask')
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+  }, [operationsTarget])
   const [collectionTab, setCollectionTab] = useState<CollectionTab>('overview')
   const [peopleTab, setPeopleTab] = useState<PeopleTab>('accounts')
   const [hotels, setHotels] = useState<SimulationHotelView[]>([])
@@ -160,7 +177,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     setPage('store-detail')
   }, [directoryError, hotels, initialForecastPilot, initialRepairHotelCode, loadingDirectory])
 
-  const navigate = (next: AppPage) => { setPage(next); setAccountMenu(false); setMobileMenu(false) }
+  const navigate = (next: AppPage) => { setOperationsTarget(null); setPage(next); setAccountMenu(false); setMobileMenu(false) }
   const openCollection = (tab: CollectionTab) => { setCollectionTab(tab); navigate('collection') }
   const openPeople = (tab: PeopleTab = 'accounts') => {
     if (!platformAdmin) return
@@ -201,6 +218,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
       <button className="mobile-menu-button" type="button" onClick={() => setMobileMenu((value) => !value)} aria-label="打开导航">☰</button>
       <nav className={mobileMenu ? 'mobile-open' : ''} aria-label="全局导航">
         <button className={activeTopPage === 'stores' ? 'active' : ''} type="button" onClick={() => navigate('stores')}><Icon name="hotel" />门店总览</button>
+        <button className={page === 'operations' ? 'active' : ''} type="button" onClick={() => navigate('operations')}><Icon name="chart" />经营分析</button>
         <CollectionNavigation active={activeTopPage === 'collection'} onOpen={openCollection} />
         <button className={activeTopPage === 'exceptions' ? 'active' : ''} type="button" onClick={() => navigate('exceptions')}><Icon name="alert" />异常处理</button>
         {platformAdmin ? <button className={activeTopPage === 'people' ? 'active' : ''} type="button" onClick={() => openPeople()}><Icon name="users" />人员与权限</button> : null}
@@ -214,6 +232,11 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
       {loadingDirectory && page !== 'security' ? <LoadingState label="正在载入授权门店…" /> : null}
       {page === 'stores' ? <StoreOverviewPage hotels={hotels} loadingDirectory={loadingDirectory} directoryError={directoryError} canCreate={platformAdmin} onCreate={() => navigate('new-store')} onOpen={openHotel} onOpenException={() => navigate('exceptions')} onRefreshDirectory={() => void refreshHotels()} /> : null}
       {page === 'collection' && !loadingDirectory ? <CloudCollectionPage hotels={hotels} canConfigure={canConfigure} tab={collectionTab} onTabChange={setCollectionTab} /> : null}
+      {page === 'operations' && !loadingDirectory ? <Suspense fallback={<LoadingState label="正在打开经营分析…" />}>
+        <OperationsPage key={session.account.id + ':' + JSON.stringify(session.account.hotelIds)}
+          hotels={hotels} platformAdmin={platformAdmin} initialTarget={operationsTarget}
+          onOpenHotel={openHotel} onOpenCollection={() => openCollection('records')} />
+      </Suspense> : null}
       {page === 'store-detail' && selectedHotel ? <StoreDetailPage key={`${selectedHotel.hotelId}-${storeNavigationSequence}`} hotel={selectedHotel} initialTab={selectedTab} initialCollectionSection={selectedCollectionSection} initialOtaAttentionPlatformCode={selectedOtaAttentionPlatformCode} initialOtaAttentionSourceId={selectedOtaAttentionSourceId} canConfigure={canConfigure} canRevenueConfigure={canRevenueConfigure} canDelete={platformAdmin} onHotelDeleted={(removed) => {
         directorySequence.current += 1
         setHotels((current) => current.filter((hotel) => hotel.hotelId !== removed.hotelId || hotel.tenantId !== removed.tenantId))

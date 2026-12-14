@@ -199,9 +199,8 @@ export const parseLuopanForecastTable = ({
     if (block.metrics.has('已售房')) roomBlocks.push(block)
     cursor = Math.max(cursor + 1, block.nextIndex)
   }
-  const physicalInventory = roomBlocks.map((block) => {
-    const index = dates.indexOf(normalizedBusinessDate)
-    const row = dailyRow(block, normalizedBusinessDate, index)
+  const roomOn = (block, stayDate) => {
+    const row = dailyRow(block, stayDate, dates.indexOf(stayDate))
     const code = roomCode(secretKey, block.label)
     return {
       inventoryPoolId: `LUOPAN-${code}`,
@@ -213,7 +212,8 @@ export const parseLuopanForecastTable = ({
       estimatedRoomFee: row.roomFee,
       estimatedAdr: row.adr,
     }
-  })
+  }
+  const physicalInventory = roomBlocks.map(block => roomOn(block, normalizedBusinessDate))
   if (physicalInventory.length < 1) {
     throw new Error('LUOPAN_FORECAST_ROOM_TYPES_MISSING')
   }
@@ -224,6 +224,8 @@ export const parseLuopanForecastTable = ({
       (row) => row.stayDate > normalizedBusinessDate,
     ),
     physicalInventory,
+    roomInventoryByDate: dates.filter(date => date > normalizedBusinessDate).flatMap(stayDate =>
+      roomBlocks.map(block => ({ stayDate, ...roomOn(block, stayDate) }))),
     roomForecast: physicalInventory.map((row) => ({ ...row })),
   }
 }

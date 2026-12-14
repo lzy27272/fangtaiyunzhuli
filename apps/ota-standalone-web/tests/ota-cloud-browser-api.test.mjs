@@ -66,6 +66,26 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     const login = await fetch(`${api}/api/v1/auth/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username: 'cloud-test-viewer', password: 'example-Cloud-Viewer-Password-42' }) })
     const viewerAuth = { Authorization: `Bearer ${(await login.json()).accessToken}`, 'Content-Type': 'application/json' }
+    const endpoint = api + '/api/v1/ota/operations'
+    const send = (body,headers = auth) => fetch(endpoint,{method:'POST',headers,body:JSON.stringify(body)})
+    assert.equal((await fetch(endpoint)).status,401)
+    assert.equal((await fetch(endpoint+'?hotelId='+forecastHotelId,{headers:viewerAuth})).status,400)
+    const command = {action:'configure',scope:'group',patch:{enabled:true,owners:{manager:'synthetic-owner'}},revision:0}
+    assert.equal((await send(command,viewerAuth)).status,403)
+    const updatedOps=await send(command)
+    assert.equal(updatedOps.status,200)
+    const overview=(await updatedOps.json()).data
+    assert.equal(overview.stores.length,3)
+    assert.equal(overview.deliveryEnabled,false)
+    assert.equal(overview.stores[0].config.owners.manager,'synthetic-owner')
+    assert.equal((await send(command)).status,409)
+    const scoped=(await (await fetch(endpoint,{headers:viewerAuth})).json()).data
+    assert.deepEqual(scoped.stores.map(x=>x.hotelCode),['002'])
+    assert.doesNotMatch(JSON.stringify(scoped),/synthetic-owner|Synthetic 009/)
+    assert.equal((await send({action:'record',hotelId:forecastHotelId,entry:{type:'action',summary:'核实套餐',platform:'PMS'}},viewerAuth)).status,403)
+    for(const action of ['metric-recheck','room-inventory']) {
+      assert.equal((await fetch(api+path,{method:'POST',headers:auth,body:JSON.stringify({platformCode:'CTRIP',action})})).status,400)
+    }
     assert.equal((await fetch(api + path, { headers: viewerAuth })).status, 200)
     const history = path.replace('/ota-cloud-browser', '/ota-channel-history')
     assert.equal((await fetch(api + history)).status, 401)

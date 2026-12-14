@@ -300,6 +300,7 @@ const realtimeState = (root, reportDate, secretKey) => {
 
 const forecastState = (root, reportDate, secretKey) => {
   const current = []
+  const roomInventoryByDate = []
   const daily = new Map()
   for (const row of forecastRows(root)) {
     const displayName = safeDisplayName(row.roomClass)
@@ -339,6 +340,10 @@ const forecastState = (root, reportDate, secretKey) => {
           forecastOrderCount: soldRooms,
           forecastMaintainingCount: serviceRooms,
         })
+      } else {
+        roomInventoryByDate.push({ stayDate, inventoryPoolId: `PMS-${code}`, physicalRoomTypeCode: `PMS-${code}`,
+          displayName, primaryAvailableRooms: availableRooms, estimatedRoomNights: soldRooms,
+          physicalRoomCount: [availableRooms, soldRooms, serviceRooms, retainedRooms].every(Number.isFinite) ? roomCount : null })
       }
       const aggregate = daily.get(stayDate) ?? {
         stayDate,
@@ -379,7 +384,7 @@ const forecastState = (root, reportDate, secretKey) => {
   if (current.length < 1 || futureDaily.length < 1) {
     throw new Error('YILIAN_REPORT_DATA_INVALID')
   }
-  return { current, futureDaily }
+  return { current, futureDaily, roomInventoryByDate }
 }
 
 const dateOnly = (value) => canonicalDate(value)
@@ -723,6 +728,7 @@ export const collectYilianCloudReports = async ({
       (row) => row.stayDate > fetched.businessDate,
     ),
     physicalInventory: realtime.physicalInventory,
+    roomInventoryByDate: forecast.roomInventoryByDate,
     roomForecast: forecast.current,
   }
   const snapshot = finalizeLiveSnapshot({

@@ -13,6 +13,7 @@ import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
   readMeituanYesterdayFunnel, readMeituanLiveComparisonCards } from '../labs/ota-browser/meituan-forecast-source.mjs'
 import { inspectMeituanBinding, observeMeituanBinding } from '../labs/ota-browser/meituan-store-binding.mjs'
 import { fillCloudLogin } from './ota-cloud-login-fill.mjs'
+import { collectRoomInventory, roomProductCode } from '../labs/ota-browser/room-inventory.mjs'
 import { CLOUD_PILOTS, CLOUD_VIEWPORT, cloudPilotFor, cloudProfileId, cloudNetworkAllowed,
   cloudError, validateCloudEnvelope } from './ota-cloud-browser-policy.mjs'
 
@@ -301,6 +302,7 @@ const collectForecastDayClose = async ({ page, scope, businessDate, assertScope,
 export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now(),
   launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
   readForecast = collectForecastSource, readDayClose = collectForecastDayClose, readReviews = collectMeituanReviews,
+  readRoomInventory = collectRoomInventory,
   fillLogin = fillCloudLogin,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
   automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true,
@@ -421,6 +423,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         ? { propertyName: session.candidate.propertyName } : null,
       lastAutomaticAttempt: saved?.lastAutomaticAttempt ?? null,
       ...(partnerPlatform(pilot) ? {} : { lastMetricAttempt: saved?.lastMetricAttempt ?? null,
+        lastMetricRecheck: saved?.lastMetricRecheck ?? null,
         metricHistoryError: historyErrors.has(key), jointMetricsEnabled: automaticCollection && jointProfiles.has(key) }),
       blockedOrigins: owned ? [...session.blocked].slice(0, 24) : [],
       automationEnabled: automaticCollection && (pilot.platformCode === 'MEITUAN'
@@ -439,10 +442,26 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       return { ...history.view(pilot, body.businessDate, now()), status: historyErrors.has(key) ? 'WRITE_FAILED' : 'AVAILABLE' }
     }
     if (locks.has(key)) throw new Error('OTA_CLOUD_BUSY')
+    if (body.action === 'metric-recheck') {
+      const saved = snapshots.get(key)
+      if (!saved?.binding || !validBinding(saved.binding, pilot)) throw new Error('OTA_CLOUD_METRIC_BINDING_REQUIRED')
+      if (sessions.has(key) || sessions.size + opening >= 2) throw new Error('OTA_CLOUD_BUSY')
+      const recent = [saved.lastMetricRecheck, saved.lastMetricAttempt, saved.lastAutomaticAttempt]
+        .some(attempt => now() - Date.parse(attempt?.attemptedAt) < 10 * 60_000)
+      if (recent) return { platformCode: pilot.platformCode, status:'COOLDOWN', updated:false }
+      const updated = await collectAutomatic(pilot, null, { recheck:true, onTime:false })
+      const status = snapshots.get(key)?.lastMetricRecheck?.status ?? 'FAILED'
+      return { platformCode: pilot.platformCode, status, updated:updated && status !== 'WRITE_FAILED' }
+    }
     locks.add(key)
     try {
       let session = sessions.get(key)
-      if (body.action === 'forecast-source' || body.action === 'forecast-day-close' || body.action === 'review-summary') {
+      const roomInventory = body.action === 'room-inventory'
+      if (roomInventory || body.action === 'forecast-source' || body.action === 'forecast-day-close' || body.action === 'review-summary') {
+        const today = shanghaiDay(now())
+        if (roomInventory && body.dates.some(date => date < today || date > shanghaiDay(now() + 14 * 86400_000))) {
+          throw new Error('OTA_CLOUD_ROOM_DATE_MISMATCH')
+        }
         const review = body.action === 'review-summary'
         if (review && ![shanghaiDay(now()), shanghaiDay(now() - 24 * 60 * 60_000)].includes(body.businessDate)) {
           throw new Error('MEITUAN_DATA_REVIEW_DATE_MISMATCH')
@@ -451,8 +470,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           throw new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH')
         }
         const binding = snapshots.get(key)?.binding
-        const matches = candidate => matchesMeituanPilot(candidate, pilot.store ? binding : pilot)
-        if (!matches(binding)) throw new Error('OTA_CLOUD_FORECAST_BINDING_REQUIRED')
+        const matches = candidate => roomInventory && pilot.platformCode === 'CTRIP'
+          ? matchesCtripBinding(candidate, binding, pilot)
+          : matchesMeituanPilot(candidate, pilot.store ? binding : pilot)
+        if (!matches(binding)) throw new Error(roomInventory ? 'OTA_CLOUD_ROOM_BINDING_REQUIRED' : 'OTA_CLOUD_FORECAST_BINDING_REQUIRED')
         let temporary, reviewTimeout
         try {
           if (body.sessionId) {
@@ -484,13 +505,21 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
           await assertScope(Boolean(temporary))
           const roomNightsOnly = body.roomNightsOnly === true
-          if (review) {
+          if (review || roomInventory) {
             const deadline = new Promise((_, reject) => {
               reviewTimeout = setTimeout(() => {
                 void temporary?.context.close().catch(() => {})
                 reject(new Error('OTA_CLOUD_COLLECTION_TIMEOUT'))
               }, Math.min(collectionTimeoutMs, 120_000))
             })
+            if (roomInventory) {
+              const inventory = await Promise.race([readRoomInventory({ page, binding, platformCode: pilot.platformCode,
+                profileId: key, dates: body.dates, productCodes: body.productCodes, today, assertScope, now }), deadline])
+              await assertScope(true)
+              if (today !== shanghaiDay(now())) throw new Error('OTA_CLOUD_ROOM_DATE_MISMATCH')
+              return { ...inventory, profileId: key, platformCode: pilot.platformCode,
+                bindingKey: roomProductCode(key, nativeIdentity(binding, pilot), 'binding') }
+            }
             const rawResult = await Promise.race([readReviews({ page, scope: binding, businessDate: body.businessDate,
               assertScope, now: () => new Date(now()) }), deadline])
             await assertScope(true)
@@ -693,8 +722,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     const key = cloudProfileId(pilot), saved = snapshots.get(key)
     const ctrip = pilot.platformCode === 'CTRIP'
     const expected = ctrip ? saved?.binding : pilot.store ? saved?.binding : pilot
-    const previous = saved?.lastMetricAttempt
-    const sameRound = jointSlot && previous?.slotKey === slotKey
+    const recheck = jointSlot?.recheck === true
+    const metricKey = recheck ? 'lastMetricRecheck' : 'lastMetricAttempt'
+    const previous = saved?.[metricKey]
+    const sameRound = jointSlot && !recheck && previous?.slotKey === slotKey
     if (sameRound && (!['RUNNING', 'RETRY'].includes(previous.status)
       || previous.attempt >= 2 || now() - Date.parse(previous.attemptedAt) < 60_000)) return false
     if (!(ctrip ? validCtripBinding(saved?.binding, pilot) : matchesMeituanPilot(saved?.binding, expected))
@@ -734,7 +765,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     try {
       if (jointSlot) {
         await assertActive()
-        save(key, { ...saved, lastMetricAttempt: attempt })
+        save(key, { ...saved, [metricKey]: attempt })
       } else if (ctrip) {
         await assertActive()
         save(key, { ...saved, lastAutomaticAttempt: { slotKey, attemptedAt, status: 'RUNNING', sources } })
@@ -950,9 +981,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         const delayed = metrics.some(m => ['STALE', 'DELAYED'].includes(metricFreshness(m, completed)))
         archive(pilot, saved.binding, jointResult, slotKey, false)
         const complete = !delayed && coverage.expected === coverage.success
-        const retry = attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(
+        const retry = !recheck && attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(
           error ?? jointResult?.sourceIssues?.TODAY_COMPARISONS ?? '')
-        save(key, { ...snapshots.get(key), lastMetricAttempt: { ...attempt, coverage,
+        save(key, { ...snapshots.get(key), [metricKey]: { ...attempt, coverage,
           finishedAt: new Date(now()).toISOString(), status: historyErrors.has(key) ? 'WRITE_FAILED'
             : complete ? 'SUCCESS' : retry ? 'RETRY' : 'PARTIAL' } })
         return true
@@ -973,9 +1004,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       if (active === false) return false
       const errorCode = active === true ? cloudError(error) : 'OTA_CLOUD_UNAVAILABLE'
       if (jointSlot) {
-        const canRetry = active === true && attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(errorCode)
+        const canRetry = !recheck && active === true && attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(errorCode)
         if (active) archive(pilot, saved.binding, null, slotKey, false)
-        save(key, { ...snapshots.get(key), lastMetricAttempt: { ...attempt, errorCode,
+        save(key, { ...snapshots.get(key), [metricKey]: { ...attempt, errorCode,
           coverage: channelCoverage(pilot.platformCode, []), finishedAt: new Date(now()).toISOString(),
           status: canRetry ? 'RETRY' : 'FAILED' } })
         return false

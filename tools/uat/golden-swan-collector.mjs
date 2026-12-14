@@ -216,7 +216,9 @@ const calendar = (data, contract, today, hotel) => {
   const completeness = daily.size === forecastDays && [...daily.values()].every(row => row.availableRooms !== null
     && row.occupancyRate !== null && (!total || row.occupiedRooms !== null))
     && (!total || inventory.length) ? 'COMPLETE' : 'PARTIAL'
-  return { values: daily.get(today), daily, inventory, completeness }
+  const roomInventoryByDate = [...daily.keys()].filter(date => date > today).flatMap(stayDate =>
+    calendarInventory(data.list, total, stayDate, hotel).map(row => ({ stayDate, ...row })))
+  return { values: daily.get(today), daily, inventory, completeness, roomInventoryByDate }
 }
 
 const requestUrl = (contract, store, today) => {
@@ -397,6 +399,7 @@ export const collectGoldenSwanReports = async ({ hotel, sources, ticket, store, 
       reportType: source.reportType, observedAt, ingestedAt: observedAt, completeness, errorCode,
     })), ...orderSources],
     orders: [], dailyOrderSummary: null, physicalInventory: groupedCalendar?.inventory ?? [], roomForecast: [],
+    roomInventoryByDate: groupedCalendar?.roomInventoryByDate ?? [],
     futureDaily: forecast ? [...forecast.daily.values()].filter(row => row.stayDate > businessDate)
       .sort((a, b) => a.stayDate.localeCompare(b.stayDate)) : [],
     hourlyDelta: {

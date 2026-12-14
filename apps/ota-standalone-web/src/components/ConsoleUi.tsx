@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 
 export type IconName =
+  | 'chart'
   | 'hotel'
   | 'alert'
   | 'users'
@@ -40,6 +41,7 @@ export function Icon({ name, size = 18 }: { name: IconName; size?: number }) {
     'aria-hidden': true,
   }
   const paths: Record<IconName, ReactNode> = {
+    chart: <path d="M3 3v18h18M7 16v-5m6 5V6m6 10V9" />,
     hotel: <><path d="M4 21V4h12v17M16 9h4v12M8 8h4M8 12h4M8 16h4M2 21h20" /></>,
     alert: <><path d="M12 3 2.6 20h18.8L12 3Z" /><path d="M12 9v4M12 17h.01" /></>,
     users: <><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM22 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75" /></>,

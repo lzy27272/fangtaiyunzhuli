@@ -184,10 +184,15 @@ export const collectZhuzheCloudReports = async ({
         readJson(fetchImpl, cookie, REVENUE_PATH, stayDate),
         readJson(fetchImpl, cookie, INVENTORY_PATH, stayDate),
       ])
-      return { stayDate,
-        revenue: parseZhuzheCloudRevenue(revenue),
-        inventory: parseZhuzheCloudInventory(inventory, { hotel, secretKey, includeRoomTypes: stayDate === businessDate }),
+      let parsed
+      try {
+        parsed = parseZhuzheCloudInventory(inventory, { hotel, secretKey, includeRoomTypes: true })
+      } catch (error) {
+        if (stayDate === businessDate) throw error
+        // Some future dates only provide totals. Keep the totals if valid and leave room details unknown.
+        parsed = parseZhuzheCloudInventory(inventory)
       }
+      return { stayDate, revenue: parseZhuzheCloudRevenue(revenue), inventory: parsed }
     }))
     observations.push(...batch)
   }
@@ -202,6 +207,8 @@ export const collectZhuzheCloudReports = async ({
     scopeFingerprint: opaque(secretKey, hotel, 'NATIVE_HOTEL', expectedNativeHotelId),
     overview: { ...today.revenue, ...inventory, soldRooms: today.revenue.roomNights },
     physicalInventory,
+    roomInventoryByDate: observations.slice(1).flatMap(({ stayDate, inventory }) =>
+      inventory.physicalInventory.map(row => ({ stayDate, ...row }))),
     forecastDaily: observations.map(({ stayDate, revenue, inventory }) => ({
       stayDate, roomCount: inventory.roomCount, availableRooms: inventory.availableRooms,
       projectedOccupiedRooms: inventory.projectedOccupiedRooms, maintainingRooms: inventory.maintainingRooms,

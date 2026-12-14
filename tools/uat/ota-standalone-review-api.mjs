@@ -67,6 +67,7 @@ import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-
 import { validateFliggyTrafficSample } from './fliggy-traffic-sample.mjs'
 import { fliggyTrafficBindingFor } from './fliggy-traffic-bindings.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
+import { createOperations } from './operations/service.mjs'
 import { collectMeituanLoginReview, isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
   HOURLY_FORECAST_TENANT_ID, verifiedMeituanDayClose } from './ota-hourly-forecast-pilot.mjs'
@@ -7414,6 +7415,7 @@ const collectLiveFor = async (
     }
     const result = await collectLiveReports({
       hotel,
+      includeRoomCalendar: operationsCalendarFor(hotel),
       sources,
       cookiesBySourceId,
       previousSnapshots: liveSnapshotStore[hotelId] ?? [],
@@ -10933,6 +10935,11 @@ const handleWeComRepairBotText = async (frame, replyText) => {
     return
   }
 
+  const opsReply = operations.mobile(frame)
+  if (opsReply !== null) {
+    await replyText(frame, opsReply)
+    return
+  }
   const command = parseWeComRepairBotText(body?.text?.content)
   if (/^激活(?:\s|$)/u.test(String(body?.text?.content ?? '').trim())) {
     let message
@@ -13204,6 +13211,57 @@ const runP1ManualReplay001 = async (body) => {
 const postStartupBriefingSnapshots = (snapshots) =>
   briefingSnapshotsObservedAfter(snapshots.filter(snapshot => !snapshot.forecastVerificationOnly), schedulerStartedAt)
 
+const operationsCalendarFor = hotel => {
+  try {
+    const c = operations.rule(hotel)
+    return c.enabled && c.inventory
+  } catch { return false }
+}
+const operationsSnapshots = (hotel, now) => {
+  if (pmsSystemChangeBlockedHotelIds.has(hotel.hotelId)) return []
+  if (isZhuzhe016ShadowScope(hotel)) {
+    const current = zhuzhe016BroadcastSnapshotFor(hotel, new Date(now))
+    return current ? [current] : []
+  }
+  return liveSnapshotStore[hotel.hotelId] ?? []
+}
+const operations = createOperations({
+  root: dataPath ? join(dirname(dataPath), 'operations') : null,
+  scheduled: automaticHourlyCollectionEnabled && Boolean(dataPath),
+  deliveryEnabled: process.env.OTA_JOINT_DELIVERY_ENABLED === 'true' && Boolean(dataPath) && automaticHourlyCollectionEnabled,
+  aiEnabled: process.env.OTA_JOINT_AI_ENABLED === 'true',
+  hotels: () => hotels, snapshots: operationsSnapshots,
+  scopes: h => pmsSystemChangeBlockedHotelIds.has(h.hotelId) ? [] : cloudScopesForSelectedHotel(h),
+  roomConfig: h => ({ ...hotSellingRoomTypesFor(h.hotelId), mappings: currentRoomTypeMappingsFor(h.hotelId) }),
+  audit: (h, now) => {
+    if (!isZhuzhe016ShadowScope(h)) return null
+    const row = loadZhuzhe016ShadowStatus(zhuzhe016ShadowPath, h, new Date(now))?.businessDaily
+    const rooms = zhuzhe016BroadcastSnapshotFor(h, new Date(now))?.roomstate?.physicalRooms
+    if (row?.finality !== 'NIGHT_AUDIT_CONFIRMED' || row.hotelId !== h.hotelId || row.tenantId !== h.tenantId
+      || !Number.isSafeInteger(rooms) || rooms < 1 || !row.metrics || !Number.isFinite(Number(row.metrics.roomRevenue))
+      || !Number.isFinite(Number(row.metrics.roomNights)) || Number(row.metrics.roomNights) > rooms
+      || Math.abs(Number(row.metrics.roomNights) * 100 / rooms - Number(row.metrics.occupancyRate)) > 0.015) return null
+    return {date:row.businessDate, at:row.confirmedAt, source:row.source, rooms,
+      revenue:Number(row.metrics.roomRevenue),sold:Number(row.metrics.roomNights)}
+  },
+  request: cloudBrowserRequest,
+  refreshPms: h => h.collectionEnabled && !trustedDeviceCutoverReady(h) && !isZhuzhe016ShadowScope(h)
+    && !pmsSystemChangeBlockedHotelIds.has(h.hotelId) && !existsSync(deploymentSchedulerPausePath)
+    ? collectLiveFor(h.hotelId, { otaRefreshDueOnly:true }) : null,
+  authorize: (uid,id) => Boolean(uid && weComRepairBotCredentials && !weComRepairBotCredentials.userProfiles?.[uid]?.revokedAt
+    && weComRepairBotActionAuthorizedForHotel(uid,id)
+    && Object.values(operations.rule(selectedHotel(id)).owners).flat().includes(uid)),
+  sendPrivate: (uid,text) => weComRepairBotRuntime.sendText(uid,text),
+  canBroadcast: h => weComConfigFor(h.hotelId).enabled && weComConfigFor(h.hotelId).webhookConfigured,
+  deliverExtra: async (hotel,pms,slot,payloads) => {
+    const snapshot = operationsSnapshots(hotel,Date.now()).findLast(row => row.observedAt === pms.observedAt)
+    if (!snapshot || existsSync(deploymentSchedulerPausePath)) return
+    return deliverWeComSnapshot({hotelId:hotel.hotelId,snapshot,messageKey:'OTA_JOINT_EXTRA:'+hotel.hotelId+':'+slot,
+      messagePrefix:null,payloadFactory:()=>payloads})
+  },
+  log: (event,hotelId) => process.stderr.write(JSON.stringify({event,hotelId})+'\n'),
+})
+
 const scheduledWeComDeliveryTick = async () => {
   const now = new Date()
   const { hourKey } = shanghaiScheduleParts(now)
@@ -13239,13 +13297,19 @@ const scheduledWeComDeliveryTick = async () => {
       const messagePrefix =
         candidate.snapshotHour === hourKey ? null : '补发小时简报'
       try {
-        await deliverWeComSnapshot({
+        let joint = null
+        try {
+          joint = operations.joint(hotel,candidate.snapshot,+now)
+        } catch { /* Keep the original hourly report when analysis is unavailable. */ }
+        if (joint?.silent) continue
+        const delivery = await deliverWeComSnapshot({
           hotelId: hotel.hotelId,
           snapshot: candidate.snapshot,
           messageKey: candidate.messageKey,
           messagePrefix,
-          payloadFactory: zhuzheRealtime ? createZhuzhe016WeComPayloads : null,
+          payloadFactory: joint ? () => joint.payloads : zhuzheRealtime ? createZhuzhe016WeComPayloads : null,
         })
+        if (joint && delivery?.deliveryStatus === 'DELIVERED') joint.commit()
       } catch (error) {
         process.stderr.write(
           `${JSON.stringify({
@@ -15590,6 +15654,26 @@ const server = createServer(async (request, response) => {
         vendors: pmsVendorCatalog({ tenantId: catalogTenantId, hotels, templateFor: pmsVendorTemplateFor }) } })
       return
     }
+    if (path === '/api/v1/ota/operations' && ['GET','POST'].includes(request.method)) {
+      const allowed = h => canAccessHotel(requestPrincipal,h.hotelId)
+      const admin = isPlatformAdmin(requestPrincipal)
+      if (url.searchParams.size) { json(response,400,{code:'OPERATIONS_INVALID'}); return }
+      try {
+        if (request.method === 'POST') {
+          const body = await readBody(request)
+          operations.update(body,{allowed,admin,actorId:requestPrincipal.id})
+          auditSecurityEvent({ action:'OPERATIONS_'+body.action.toUpperCase(), outcome:'SUCCEEDED',request,
+            principal:requestPrincipal,hotelId:body.hotelId??null,reasonCode:'JOINT_OPERATIONS' })
+        }
+        const data = await operations.view(allowed,admin)
+        json(response,200,{data})
+      } catch (error) {
+        const code = /^OPERATIONS_[A-Z_]+$/.test(error?.message) ? error.message : 'OPERATIONS_UNAVAILABLE'
+        json(response,code.endsWith('FORBIDDEN') ? 403 : code.endsWith('CONFLICT') ? 409 :
+          ['OPERATIONS_UNAVAILABLE','OPERATIONS_STORAGE'].includes(code) ? 503 : 400,{code})
+      }
+      return
+    }
     if (request.method === 'GET' && path === '/api/v1/ota/store-forecasts') {
       if (url.searchParams.size) { json(response, 400, { code: 'STORE_FORECAST_QUERY_INVALID' }); return }
       const now = new Date(), date = forecastBusinessDate(now)
@@ -17825,6 +17909,7 @@ server.listen(port, host, () => {
     void scheduledForecastSetupTick()
     void scheduledOtaSourceTick()
     scheduledAnalyticsRetentionTick()
+    void operations.tick().catch(() => process.stderr.write('OPERATIONS_TICK_UNAVAILABLE\n'))
     void scheduledWeComDeliveryTick()
     void scheduledFutureBookingDeliveryTick()
     void scheduledHotSellingDeliveryWorkflowTick()

@@ -729,6 +729,7 @@ const roomForecastState = (
     && physicalCounts.every((count) => count !== null) && Number.isSafeInteger(countTotal)
     ? countTotal : null
   const physicalNamesByDate = new Map()
+  const roomInventoryByDate = []
   for (const row of rows) {
     if (
       !row
@@ -760,8 +761,8 @@ const roomForecastState = (
         const dateNames = physicalNamesByDate.get(stayDate) ?? new Map()
         dateNames.set(displayName, (dateNames.get(displayName) ?? 0) + 1)
         physicalNamesByDate.set(stayDate, dateNames)
-        if (stayDate === reportDate) {
-          current.push({
+        if (stayDate <= addDays(reportDate, 14)) {
+          const room = {
             inventoryPoolId: `PMS-${code}`,
             physicalRoomTypeCode: `PMS-${code}`,
             ...(legacyCode && legacyCode !== code
@@ -778,7 +779,9 @@ const roomForecastState = (
             forecastCheckinCount: forecastCount(detail.checkinCount),
             forecastOrderCount: forecastCount(detail.orderCount),
             forecastMaintainingCount: forecastCount(detail.maintainingCount),
-          })
+          }
+          if (stayDate === reportDate) current.push(room)
+          else roomInventoryByDate.push({ stayDate, ...room })
         }
         const aggregate = daily.get(stayDate) ?? { stayDate, details: [] }
         aggregate.details.push(detail)
@@ -837,6 +840,7 @@ const roomForecastState = (
   return {
     current,
     currentDaily: dailyRows.find((row) => row.stayDate === reportDate) ?? null,
+    roomInventoryByDate,
     futureDaily: dailyRows.filter((row) => row.stayDate > reportDate),
   }
 }
@@ -1405,6 +1409,7 @@ export const monitorFromSnapshot = (
 }
 
 export const collectLiveReports = async ({
+  includeRoomCalendar = false,
   hotel,
   sources,
   cookiesBySourceId,
@@ -1584,6 +1589,7 @@ export const collectLiveReports = async ({
     }),
     overview,
     futureDaily,
+    ...(includeRoomCalendar ? { roomInventoryByDate: forecastReport?.parsed?.roomInventoryByDate ?? [] } : {}),
     physicalInventory: mergePhysicalInventory(
       physicalReport?.parsed?.current ?? [],
       forecastCurrent,

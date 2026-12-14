@@ -90,7 +90,7 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'metric-history', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary'].includes(body.action)
+    || !uuid.test(body.actorId ?? '') || !['status', 'metric-history', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary', 'room-inventory', 'metric-recheck'].includes(body.action)
     || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
@@ -98,6 +98,27 @@ export const validateCloudEnvelope = (body) => {
   const dayClose = body.action === 'forecast-day-close'
   const review = body.action === 'review-summary'
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
+  const rooms = body.action === 'room-inventory'
+  const metricRecheck = body.action === 'metric-recheck'
+  if (metricRecheck) {
+    allowed.delete('sessionId')
+    if (body.actorId !== CLOUD_SOURCE_ACTOR_ID || !['MEITUAN','CTRIP'].includes(pilot.platformCode)) {
+      throw new Error('OTA_CLOUD_REQUEST_INVALID')
+    }
+  }
+  if (rooms) {
+    allowed.add('dates')
+    allowed.add('productCodes')
+    allowed.delete('sessionId')
+    if (body.actorId !== CLOUD_SOURCE_ACTOR_ID || !['MEITUAN', 'CTRIP'].includes(pilot.platformCode)
+      || !Array.isArray(body.dates) || !body.dates.length || body.dates.length > 15
+      || !body.dates.every(date => typeof date === 'string' && validMetricDay(date))
+      || new Set(body.dates).size !== body.dates.length
+      || (Object.hasOwn(body, 'productCodes') && (!Array.isArray(body.productCodes) || !body.productCodes.length
+        || body.productCodes.length > 100 || !body.productCodes.every(code => typeof code === 'string' && /^OTA-[a-f0-9]{24}$/.test(code))))) {
+      throw new Error('OTA_CLOUD_REQUEST_INVALID')
+    }
+  }
   if (body.action === 'metric-history') {
     allowed.add('businessDate')
     allowed.delete('sessionId')
@@ -131,7 +152,7 @@ export const validateCloudEnvelope = (body) => {
     || new Date(body.businessDate).toISOString().slice(0, 10) !== body.businessDate)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
-  if (!backgroundForecast && !backgroundReview && !['status', 'metric-history', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
+  if (!rooms && !metricRecheck && !backgroundForecast && !backgroundReview && !['status', 'metric-history', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
     throw new Error('OTA_CLOUD_SESSION_REQUIRED')
   }
   if (body.action === 'input') {

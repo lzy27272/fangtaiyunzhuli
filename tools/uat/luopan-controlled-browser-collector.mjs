@@ -728,6 +728,10 @@ export const collectLuopanControlledBrowser = async ({
       overview: parsed.current,
       futureDaily,
       physicalInventory: parsed.physicalInventory,
+      roomInventoryByDate: [
+        ...parsed.roomInventoryByDate.filter(row => row.stayDate < futureEndDate),
+        ...futurePage.physicalInventory.map(row => ({ stayDate: futureEndDate, ...row })),
+      ],
       roomForecast: parsed.roomForecast,
     }
     snapshot.hourlyDelta = metricDeltaFor(

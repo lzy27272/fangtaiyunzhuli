@@ -72,6 +72,7 @@ export async function collectZhuzheCloudSnapshot({ hotel, cookie, expectedNative
     businessDateSource: 'ZHUZHE_CLOUD_NATIVE_CONTEXT', observedAt: report.observedAt, completeness: 'COMPLETE',
     collectionRunId: randomUUID(), overview: report.overview, physicalInventory: report.physicalInventory,
     forecastOverview: report.forecastDaily[0], futureDaily: report.forecastDaily.slice(1),
+    roomInventoryByDate: report.roomInventoryByDate ?? [],
     forecastSemantics: 'PROJECTED_OCCUPIED_ROOMS_AND_CHARGEABLE_NIGHTS',
     nativeOrderRows: daily,
     nativeOrders: { provider: ZHUZHE_CLOUD_VENDOR_KEY, date: report.businessDate, unit: 'ROOM_ORDER',

@@ -434,6 +434,16 @@ export const generateFutureBookingAiActionLines = async ({
   ) {
     fail('AI_ADVICE_INPUT_INVALID')
   }
+  return validateActionLines(await requestAggregateAdvice({
+    config, fetchImpl, lookupImpl, system: systemPrompt, message: promptFor({ businessDate, rows, ruleAdviceLines }),
+  }))
+}
+
+// Both forecast and joint analysis use the same endpoint and response-size checks.
+export const requestAggregateAdvice = async ({
+  config, system, message, fetchImpl = globalThis.fetch, lookupImpl = lookup,
+}) => {
+  if (!config?.enabled || !config.ready) fail('AI_CONFIGURATION_NOT_READY')
   const endpoint = await endpointFor(config.baseUrl, lookupImpl)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), config.timeoutMs)
@@ -453,13 +463,9 @@ export const generateFutureBookingAiActionLines = async ({
         messages: [
           {
             role: 'system',
-            content: systemPrompt,
+            content: system,
           },
-          promptFor({
-            businessDate,
-            rows,
-            ruleAdviceLines,
-          }),
+          message,
         ],
         temperature: 0.2,
         max_tokens: 420,
@@ -487,7 +493,7 @@ export const generateFutureBookingAiActionLines = async ({
   } catch {
     fail('AI_RESPONSE_NOT_JSON')
   }
-  return validateActionLines(jsonFrom(contentFrom(root)))
+  return jsonFrom(contentFrom(root))
 }
 
 export const futureBookingAiLimits = Object.freeze({
