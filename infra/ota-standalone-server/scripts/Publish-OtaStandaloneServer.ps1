@@ -427,6 +427,10 @@ function Get-ReleaseChangePlan {
         if ($path -match '^infra/ota-standalone-server/') {
             if (
                 $path -notmatch '/README\.md$' -and
+                $path -notin @(
+                    'infra/ota-standalone-server/channel-metrics.md',
+                    'infra/ota-standalone-server/joint-operations.md'
+                ) -and
                 $path -ne 'infra/ota-standalone-server/scripts/Publish-OtaStandaloneServer.ps1'
             ) {
                 $null = $components.Add('full')
