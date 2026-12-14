@@ -240,8 +240,12 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
         continue
       }
       await assertScope()
+      let stage = 'ENTRY'
       try {
-        const report = await readCompetition({ page, metric, window, assertScope })
+        const report = await readCompetition({ page, metric, window, assertScope, onStage: name => {
+          if (['MENU','HEADING','PERIOD','REPORT','FIELDS','STABLE'].includes(name)) stage = name
+        } })
+        stage = 'VALIDATION'
         const value = normalizeCtripCompetition(report, { metric, hotelId, window, observed: now() })
         data.competitionStatus[metric] = value ? 'COMPLETE' : 'NOT_PROVIDED'
         if (!value) continue
@@ -252,6 +256,7 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
       } catch (error) {
         if (fatal(error)) throw error
         data.competitionStatus[metric] = 'READ_FAILED'
+        if (metric === 'detailConversion') data.detailReadStage = stage
       } finally { await assertScope(true) }
     }
     dataAssert(ctripDataWindow(now()).today === window.today, 'CTRIP_DATA_DATE_MISMATCH')

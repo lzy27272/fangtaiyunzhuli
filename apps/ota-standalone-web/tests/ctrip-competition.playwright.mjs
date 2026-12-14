@@ -59,3 +59,61 @@ test('read-only eBooking DOM replay with delayed identity, stale tab contents an
   hotelId = '1111111'
   await assert.rejects(run(), /CTRIP_DATA_SCOPE_MISMATCH/)
 })
+
+// Replay the observed 002 layout with synthetic controls. No customer page,
+// credentials, remote requests or pre-existing browser profile are required.
+test('002 collapsed navigation, recurring audio notice and 上周 → 实时 three-column cards', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.OTA_CLOUD_CHROME_PATH, headless: true })
+  t.after(() => browser.close())
+  const context = await browser.newContext({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' })
+  const page = await context.newPage()
+  const metric = (name, own, peer, rank, unit = '') => '<section><h4><span>' + name + '</span><i title="指标说明"></i></h4>'
+    + '<div class="columns"><div><div>您的酒店</div><b>' + own + '</b><small>' + unit + '</small></div>'
+    + '<div><div>竞争圈平均</div><b>' + peer + '</b><small>' + unit + '</small></div>'
+    + '<div><div><span>竞争圈排名</span><i>﹥</i></div><b>' + rank + '</b></div></div></section>'
+  const dashboard = '<div class="columns">' + metric('携程APP访客', 32, 33, 10)
+    + metric('携程APP转化率', '<span id="own">18.93</span>', '2.91', 4, '%')
+    + metric('预订订单量', 5, 3, 2) + '</div>'
+  let date = '', hotel = '1234567'
+  await context.route('**/*', route => route.fulfill({ contentType: 'text/html;charset=UTF-8',
+    body: '<style>.picked{color:#166dee;border:1px solid #166dee}.columns{display:flex;gap:16px;}'
+      + '#notice{position:fixed;inset:0;background:#fffc;z-index:5}</style>'
+      + '<main>' + header('1234567') + '<aside><button id="center" aria-label="数据中心">' + (date ? '📊' : '数据中心') + '</button>'
+      + '<button id="group" hidden>竞争圈动态</button><button id="overview" hidden>竞争圈概览</button></aside>'
+      + '<section id="report" hidden><header><h3>经营对比</h3><button id="live">实时</button><button>昨日</button>'
+      + '<button id="week" class="picked">上周</button><button>上月</button><button>自定义</button>'
+      + '<input type="text" placeholder="开始日期 - 结束日期" value="' + date + '"></header>' + dashboard + '</section>'
+      + '<aside>其他确认<button onclick="events.push(999)">知道了</button></aside>'
+      + '<div id="notice"><div>语音通知自动播放失败</div><div>您可以尝试在浏览器设置<button onclick="events.push(998)">打开设置</button></div>'
+      + '<button onclick="events.push(0);notice.hidden=true">知道了</button><button onclick="events.push(997)">再听一次</button></div>'
+      + '<script>const events=[];center.onclick=()=>{events.push(1);group.hidden=false;notice.hidden=false};'
+      + 'group.onclick=()=>{events.push(2);overview.hidden=false;notice.hidden=false};'
+      + 'overview.onclick=()=>{events.push(3);report.hidden=false;notice.hidden=false};'
+      + 'live.onclick=()=>{events.push(4);live.className="picked";week.className="";'
+      + 'setTimeout(()=>{own.textContent="6.25";document.querySelector("a").href="https://hotels.ctrip.com/hotels/'
+      + hotel + '.html"},600)}</script></main>' }))
+  const run = async () => {
+    await page.goto('https://ebooking.ctrip.com/home')
+    return collectCtripData({ page, hotelId: '1234567', profileId: 'test', now: () => new Date('2026-12-14T12:52:00Z'),
+      liveOnly: true, includeYesterdayExposure: false, assertScope: async () => {
+        const href = await page.locator('a.he-ctrip-hotel-title-link').getAttribute('href')
+        if (href !== 'https://hotels.ctrip.com/hotels/1234567.html') throw new Error('CTRIP_DATA_SCOPE_MISMATCH')
+      },
+      read: async () => ({ visitorTotal: 32, competitorAvgNumber: 33, visitorRank: 10, lastVisitorTotal: 45 }) })
+  }
+  const { live, competitionStatus } = (await run()).datasets.traffic.data
+  assert.deepEqual(await page.evaluate(() => events), [0, 1, 0, 2, 0, 3, 0, 4])
+  assert.equal(competitionStatus.detailConversion, 'COMPLETE')
+  assert.equal(live.rank, 10)
+  assert.equal(live.detailConversion.value, 6.25)
+  assert.equal(live.detailConversion.peer, 2.91)
+  assert.equal(live.detailConversion.rank, 4)
+  date = '2026-12-13'
+  const stale = (await run()).datasets.traffic.data
+  assert.deepEqual(await page.evaluate(() => events), [0, 1, 0, 2, 0, 3, 0, 4])
+  assert.equal(stale.competitionStatus.detailConversion, 'READ_FAILED')
+  assert.equal(stale.live.detailConversion, undefined)
+  date = ''
+  hotel = '7654321'
+  await assert.rejects(run(), /CTRIP_DATA_SCOPE_MISMATCH/)
+})

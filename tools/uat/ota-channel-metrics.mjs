@@ -55,7 +55,9 @@ function metric(id, unit, source, input, now) {
       && (!Number.isFinite(updated) || updated > collected || day(updated) < date
         || (period === 'TODAY' && day(updated) !== date)))) return null
   const own = unit === 'PERCENT' ? percent(value) : count(value)
-  if (own == null) return null
+  const benchmark = id === 'PAY_ORDER_CNT_UV' && input.unpublished === true && value === null
+    && percent(peer) != null && rank == null && Number.isFinite(updated)
+  if (own == null && !benchmark) return null
   const validRank = positive(rank) && (rankTotal == null || (positive(rankTotal) && rankTotal >= rank))
   return { id, unit, source, businessDate: date, period, collectedAt: new Date(collected).toISOString(),
     sourceUpdatedAt: Number.isFinite(updated) ? new Date(updated).toISOString() : null,
@@ -70,7 +72,7 @@ function meituanMetrics(data, now) {
   const clock = { observedAt: data.observedAt, date: data.businessDate, sourceUpdatedAt: data.sourceUpdatedAt }
   const matched = id => data.cards.filter(row => row?.id === id)
   const [exposure] = matched('EXPOSURE_UV'), [browse] = matched('BROWSE_UV')
-  return [...Object.keys(counts), 'PAY_ORDER_CNT_UV', 'EXPOSURE_TO_BROWSE'].map(id => {
+  const rows = [...Object.keys(counts), 'PAY_ORDER_CNT_UV', 'EXPOSURE_TO_BROWSE'].map(id => {
     const rate = !Object.hasOwn(counts, id)
     const cards = rate ? data.rates : data.cards
     const matches = Array.isArray(cards) ? cards.filter(c => c?.id === id) : []
@@ -93,6 +95,14 @@ function meituanMetrics(data, now) {
         ...(aligned ? { peer: average(card, rate),
         rank: card.rank?.position, rankTotal: card.rank?.peers } : {}) }, now)
   }).filter(Boolean)
+  if (data.unpublishedPayment && !data.rates?.some(c => c?.id === 'PAY_ORDER_CNT_UV')
+    && Object.keys(counts).every(id => matched(id).length === 1 && matched(id)[0].peerSourceUpdatedAt === data.sourceUpdatedAt)
+    && matched('PAID_ORDER_COUNT')[0].value === 0 && positive(browse?.value) && browse.value <= exposure?.value) {
+    const benchmark = metric('PAY_ORDER_CNT_UV', 'PERCENT', 'MEITUAN_LIVE',
+      { ...clock, observedAt: data.comparisonObservedAt, unpublished: true, value: null, peer: data.unpublishedPayment.peer }, now)
+    if (benchmark) rows.push(benchmark)
+  }
+  return rows
 }
 
 function ctripMetrics(data, today, now) {
@@ -160,7 +170,9 @@ export function channelCoverage(platformCode, metrics, { enabled = true, result,
   const fields = []
   for (const id of ids) {
     const row = metrics.find(metric => metric.id === id)
-    const unavailable = (id === 'APP_DETAIL_CONVERSION' && availability?.detailConversion === 'NOT_PROVIDED')
+    const unavailable = (id === 'PAY_ORDER_CNT_UV' && row?.value === null && row.peer != null && row.rank == null
+      && result?.datasets?.TODAY?.unpublishedPayment?.peer === row.peer)
+      || (id === 'APP_DETAIL_CONVERSION' && availability?.detailConversion === 'NOT_PROVIDED')
       || (yesterday && availability?.yesterdayExposure === 'NOT_PROVIDED')
       || (id === 'EXPOSURE_TO_BROWSE' && metrics.some(m => m.id === 'EXPOSURE_UV' && m.value === 0))
       || (id === 'PAY_ORDER_CNT_UV' && metrics.some(m => m.id === 'BROWSE_UV' && m.value === 0))

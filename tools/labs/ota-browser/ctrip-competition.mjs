@@ -5,20 +5,23 @@ import { CTRIP_DATA_RECIPES, ctripDataWindow, dataAssert } from './ctrip-data-co
 // The live visitor query and historical order series have different scopes.
 const origin = 'https://ebooking.ctrip.com'
 const reports = {
-  detailConversion: { title: '经营对比', periods: ['实时', '今日实时'], labels: ['APP详情页转化率'] },
+  // The real-time 经营对比 tooltip for 携程APP转化率 specifies eligible
+  // booked orders since midnight / detail visitors. The neighbouring
+  // 预订订单量 has different exclusions and cannot supply the numerator.
+  detailConversion: { title: '经营对比', periods: ['实时', '今日实时'], labels: ['APP详情页转化率', '携程APP转化率'] },
   yesterdayExposure: { title: 'APP流量转化对比', periods: ['昨日', '昨天'],
     labels: ['列表曝光', '列表曝光人数', 'APP列表曝光', 'APP列表曝光人数'] },
 }
 const exposureRate = ['曝光转化率', '列表曝光转化率', '曝光至详情页转化率']
 const columns = {
-  own: ['本店', '本店数据', '本酒店', '我的酒店'],
+  own: ['本店', '本店数据', '本酒店', '我的酒店', '您的酒店'],
   peer: ['竞争圈均值', '竞争圈平均值', '竞争圈平均', '同行均值', '同行平均'],
   rank: ['排名', '名次', '竞争圈排名', '本店排名', '本店在竞争圈排名'],
 }
 const blank = value => /^(?:—|--?|\u2013|暂无数据|暂无|未提供)$/.test(value)
 const scalar = (text, percent, integer = false) => {
   if (typeof text !== 'string' || text.length > 32) return null
-  const match = percent ? /^(\d+(?:\.\d+)?)%$/.exec(text)
+  const match = percent ? /^(\d+(?:\.\d+)?)\s*%$/.exec(text)
     : /^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)人?$/.exec(text)
   if (!match) return null
   const value = Number(match[1].replaceAll(',', ''))
@@ -74,7 +77,8 @@ export const normalizeCtripCompetition = (report, { metric, hotelId, window, obs
 // browser. No whole table, document text, other hotels or links are returned.
 function inspectReport(heading, { title, periods, labels, rates, columns, select, origin }) {
   const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'
-  const compact = node => node.innerText?.replace(/\s+/gu, '') || ''
+  const compact = node => (node.innerText?.replace(/\s+/gu, '') || '')
+    .replace(/^竞争圈排名[>﹥＞›〉]$/, '竞争圈排名')
   const all = (node, css) => [...node.querySelectorAll(css)].filter(visible)
   if (location.origin !== origin || !location.pathname.startsWith('/datacenter/') || compact(heading) !== title) return null
   const hotels = all(document, 'a.he-ctrip-hotel-title-link')
@@ -83,12 +87,12 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
   const active = node => {
     for (let n = node; n && compact(n) === compact(node); n = n.parentElement) {
       if (n.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],:checked')
-        || /(?:^|[-_\s])(active|selected|checked|current)(?:$|[-_\s])/.test(n.className)
+        || /(?:^|[-_\s])(active|selected|checked|current|cur|on)(?:$|[-_\s])/.test(n.className)
         || n.querySelector('input:checked')) return true
     }
     return false
   }
-  const elements = 'button,a,li,span,label,div,strong,td,th,p,[role=tab],[role=radio]'
+  const elements = 'button,a,li,span,label,div,strong,td,th,p,b,em,dt,dd,h2,h3,h4,h5,h6,[role=tab],[role=radio]'
   const named = (root, names) => all(root, elements).filter(node => names.includes(compact(node))
     && ![...node.children].some(child => visible(child) && compact(child) === compact(node)))
   let region = heading.parentElement, controls
@@ -98,7 +102,26 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
   }
   if (controls?.length !== 1 || region === document.body) return null
   const [period] = controls
-  if (select) return active(period) ? null : period
+  // Some eBooking selectors mark the current period only by its blue
+  // border and text. Require a unique selected period in the same group.
+  const blue = color => {
+    const rgb = /^rgb\((\d+),\s*(\d+),\s*(\d+)\)$/.exec(color)
+    return rgb && +rgb[3] > +rgb[1] + 40 && +rgb[3] > +rgb[2] + 20
+  }
+  const highlighted = node => {
+    if (!blue(getComputedStyle(node).color)) return false
+    for (let n = node; n && compact(n) === compact(node); n = n.parentElement) {
+      if (n.matches('[aria-selected=false],[aria-pressed=false],[aria-checked=false]')) return false
+      const style = getComputedStyle(n)
+      if (parseFloat(style.borderTopWidth) > 0 && blue(style.borderTopColor)) return true
+    }
+    return false
+  }
+  const tabs = named(region, ['实时', '今日实时', '昨日', '昨天', '上周', '上月', '自定义'])
+  let chosen = tabs.filter(active)
+  if (!chosen.length && tabs.length > 1) chosen = tabs.filter(highlighted)
+  const selected = chosen.length === 1 && chosen[0] === period
+  if (select) return selected ? null : period
   while (!named(region, labels).length) {
     region = region.parentElement
     if (!region || region === document.body || named(region, periods).length !== 1) return null
@@ -137,13 +160,32 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
   }
   // Card variant: require one metric and explicitly labelled values within
   // the same card. Unlabelled positions are never assumed to be ranks.
+  const columnValue = (card, aliases) => {
+    const headers = named(card, aliases)
+    if (headers.length !== 1) return null
+    const [header] = headers
+    let label = header
+    // The rank header contains a link chevron. Only strip it when it
+    // belongs to the separate header, never parse a bound like ">4".
+    while (label.parentElement !== card && compact(label.parentElement) === compact(header)) {
+      label = label.parentElement
+    }
+    const col = label.parentElement
+    if (col === card || !card.contains(col)) return null
+    const raw = col.innerText.replace(/\s+/gu, '')
+    const prefix = label.innerText.replace(/\s+/gu, '')
+    if (!raw.startsWith(prefix)) return null
+    return clean(raw.slice(prefix.length).replace(/^[:：]/u, ''))
+  }
   for (const name of named(region, accepted)) {
     if (name.closest('table,[role=table],[role=grid]')) continue
     for (let card = name.parentElement; card && region.contains(card); card = card.parentElement) {
-      if (named(card, accepted).length !== 1) break
+      if (named(card, accepted).length !== 1 || named(card, ['携程APP访客', 'APP访客', '预订订单量']).length) break
       const row = { label: compact(name) }
       const parts = card.innerText.split(/[\n\t：:]+/).map(s => s.replace(/\s+/gu, '')).filter(Boolean)
       for (const [field, aliases] of Object.entries(columns)) {
+        const column = columnValue(card, aliases)
+        if (column) { row[field] = column; continue }
         const matches = parts.flatMap((text, i) => {
           if (aliases.includes(text)) return [clean(parts[i + 1])]
           const prefix = aliases.find(alias => text.startsWith(alias) && clean(text.slice(alias.length)))
@@ -154,7 +196,7 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
       if (row.own && (row.peer || row.rank)) { rows.push(row); break }
     }
   }
-  return { hotelId, title, period: active(period) ? compact(period) : null, rows, dates, updated: stamps[0]?.[1] || null }
+  return { hotelId, title, period: selected ? compact(period) : null, rows, dates, updated: stamps[0]?.[1] || null }
 }
 
 const timeout = 4000
@@ -163,14 +205,53 @@ const waitForHotel = async (page, assertScope) => {
   await page.locator('a.he-ctrip-hotel-title-link:visible').waitFor({ state: 'visible', timeout: 8000 })
   await assertScope(true)
 }
+// This narrow notification can reappear after navigation. Never dismiss an
+// unrelated dialog or follow the links for settings / replaying the audio.
+const dismissVoiceNotice = async page => {
+  const title = text(page, '语音通知自动播放失败')
+  if (await title.count() !== 1) return false
+  const box = title.locator('xpath=ancestor::*[not(self::body or self::html) and contains(., "知道了") and contains(., "再听一次")][1]')
+  if (await box.count() !== 1) return false
+  const message = (await box.innerText({ timeout })).replace(/\s+/gu, '')
+  if (message.length > 180 || !message.includes('您可以尝试在浏览器设置') || !message.includes('打开设置')
+    || await box.locator('form,input,textarea').count()) return false
+  const close = text(box, '知道了')
+  if (await close.count() !== 1 || await text(box, '再听一次').count() !== 1) return false
+  await close.click({ timeout })
+  return true
+}
+const selectReportControl = async (page, control) => {
+  dataAssert(new URL(page.url()).origin === origin, 'CTRIP_DATA_SCOPE_MISMATCH')
+  await dismissVoiceNotice(page)
+  try { await control.click({ timeout }) }
+  catch (error) {
+    if (error.name !== 'TimeoutError' || !await dismissVoiceNotice(page)) throw error
+    await control.click({ timeout })
+  }
+}
 const competitionMenu = async (page, assertScope, name) => {
   const menu = text(page, name)
-  if (!(await menu.count())) await text(page, '竞争圈动态').click({ timeout })
-  await menu.click({ timeout })
+  const group = text(page, '竞争圈动态')
+  if (!await menu.count() && !await group.count()) {
+    const center = text(page, '数据中心')
+    const icon = page.locator('a,button,[role=menuitem],nav *,aside *')
+      .and(page.locator('[aria-label="数据中心"],[title="数据中心"]')).filter({ visible: true })
+    await center.or(icon).or(group).or(menu).first().waitFor({ state: 'visible', timeout })
+    if (!await menu.count() && !await group.count()) {
+      await selectReportControl(page, await center.count() ? center : icon)
+      await waitForHotel(page, assertScope)
+      await group.or(menu).first().waitFor({ state: 'visible', timeout })
+    }
+  }
+  if (!await menu.count()) {
+    await selectReportControl(page, group)
+    await waitForHotel(page, assertScope)
+  }
+  await selectReportControl(page, menu)
   await waitForHotel(page, assertScope)
 }
 
-export const readCtripCompetition = async ({ page, metric, assertScope }) => {
+export const readCtripCompetition = async ({ page, metric, assertScope, onStage = () => {} }) => {
   const spec = reports[metric], live = metric === 'detailConversion'
   dataAssert(spec && typeof page?.getByText === 'function')
   const url = new URL(page.url())
@@ -184,6 +265,7 @@ export const readCtripCompetition = async ({ page, metric, assertScope }) => {
   const heading = text(page, live ? '经营对比' : /^APP\s*流量转化对比$/u)
   if (!live) await heading.waitFor({ state: 'visible', timeout }).catch(() => {})
   if (live || !await heading.isVisible()) {
+    onStage('MENU')
     await competitionMenu(page, assertScope, '竞争圈概览')
     if (!live) {
       await heading.waitFor({ state: 'visible', timeout }).catch(() => {})
@@ -191,20 +273,22 @@ export const readCtripCompetition = async ({ page, metric, assertScope }) => {
       // only the exact APP report with its own yesterday selector and row.
       if (!await heading.isVisible()) {
         await competitionMenu(page, assertScope, '竞争圈榜单')
-        await text(page, '流量排名').click({ timeout })
+        await selectReportControl(page, text(page, '流量排名'))
       }
     }
   }
+  onStage('HEADING')
   await heading.waitFor({ state: 'visible', timeout })
   await text(page, live ? /^(?:今日)?实时$/u : /^(?:昨日|昨天)$/u).first().waitFor({ state: 'visible', timeout })
   await waitForHotel(page, assertScope)
+  onStage('PERIOD')
   const options = { ...spec, columns, rates: live ? [] : exposureRate, origin }
   const before = await heading.evaluate(inspectReport, options, { timeout })
   const control = await heading.evaluateHandle(inspectReport, { ...options, select: true }, { timeout })
   const change = control.asElement()
   try {
     if (change) {
-      await change.click({ timeout })
+      await selectReportControl(page, change)
       await waitForHotel(page, assertScope)
     }
   } finally { await control.dispose() }
@@ -212,6 +296,7 @@ export const readCtripCompetition = async ({ page, metric, assertScope }) => {
   for (let i = 0; i < 16; i++) {
     await delay(250)
     const report = await heading.evaluate(inspectReport, options, { timeout })
+    onStage(!report ? 'REPORT' : !report.period ? 'PERIOD' : !report.rows.length ? 'FIELDS' : 'STABLE')
     if (!report?.period || !report.rows.some(row => spec.labels.includes(row.label) && row.own)
       || (change && JSON.stringify(report.rows) === JSON.stringify(before?.rows))) {
       previous = null

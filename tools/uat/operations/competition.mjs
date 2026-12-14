@@ -31,11 +31,12 @@ const eligible = (m,rows) => {
 }
 function compare(m,rows,archive,scope,now) {
   const r = base(m)
+  if (!Number.isFinite(m.value)) return {...r,reason:'平台未提供本店值'}
   if (m.freshness!=='FRESH' || !scope) return {...r,reason: !scope ? '竞争圈身份待核验' : '平台时刻不满足同期比较'}
   const oldest=day(now-7*DAY)
   const previous = archive.filter(x=>x.scope===scope && x.status==='FRESH' && (!x.key || x.key.slice(0,10)>=oldest))
     .map(x=>({rows:x.metrics,metric:x.metrics.find(v=>v.id===m.id && v.source===m.source && v.freshness==='FRESH')}))
-    .filter(x=>x.metric)
+    .filter(x=>Number.isFinite(x.metric?.value))
   const near = delta => closest(previous,stamp(m)-delta,x=>stamp(x.metric))
   const week = near(7*DAY), prior = week?.metric
   const earlier = near(2*HOUR)?.metric

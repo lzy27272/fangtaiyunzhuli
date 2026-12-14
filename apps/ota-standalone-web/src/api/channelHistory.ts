@@ -12,7 +12,7 @@ export interface ChannelSnapshot {
   }
   metrics: {
     id: string; period: HistoryPeriod; businessDate: string; collectedAt: string; sourceUpdatedAt: string | null
-    unit: 'PEOPLE' | 'ORDERS' | 'PERCENT'; value: number; peer: number | null; rank: number | null; rankTotal: number | null
+    unit: 'PEOPLE' | 'ORDERS' | 'PERCENT'; value: number | null; peer: number | null; rank: number | null; rankTotal: number | null
     freshness: 'FRESH' | 'DELAYED' | 'STALE' | 'HISTORICAL' | 'INVALID' | 'COLLECTION_TIME_ONLY'
   }[]
 }

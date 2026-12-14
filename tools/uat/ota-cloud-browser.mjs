@@ -99,6 +99,19 @@ const projectAutomaticToday = (live, ms, comparisons) => {
       peerSourceUpdatedAt: comparisons.sourceUpdatedAt }
   })
   const rates = []
+  // Some zero-order reports show dashes for both the hotel's payment count
+  // and its conversion, while still publishing the two peer averages.
+  // Require an independent, numeric funnel zero and matching traffic first.
+  const paymentPeer = comparisons?.unpublishedPayment?.peer
+  const unpublished = live.paid === 0 && live.browse > 0 && live.browse <= live.exposure &&
+    sameSnapshot && Number.isFinite(paymentPeer) && paymentPeer >= 0 && paymentPeer <= 100 &&
+    cards.slice(0, 2).every(c => c.peerSourceUpdatedAt) &&
+    comparisons.cards.filter(c => c.id === 'PAY_ORDER_CNT').length === 1 &&
+    comparisons.cards.find(c => c.id === 'PAY_ORDER_CNT' && c.label === '支付订单数' && c.value === null && !c.rank)
+  if (unpublished) {
+    cards[2].comparisons = unpublished.comparisons.filter(c => c.kind === 'TEXT' && ['同行均值', '同行排名'].includes(c.label))
+    cards[2].peerSourceUpdatedAt = comparisons.sourceUpdatedAt
+  }
   if (live.exposure > 0 && live.browse <= live.exposure) {
     const value = Math.round(live.browse * 10_000 / live.exposure) / 100
     rates.push({ id: 'EXPOSURE_TO_BROWSE', label: '曝光至浏览转化率', value, displayValue: value.toFixed(2),
@@ -108,7 +121,7 @@ const projectAutomaticToday = (live, ms, comparisons) => {
   // Only the platform's own conversion card supplies its percentage, peer average and rank.
   const matchedCounts = ['BROWSE_UV', 'PAID_ORDER_COUNT'].every(id =>
     cards.some(card => card.id === id && card.peerSourceUpdatedAt))
-  if (live.browse > 0 && matchedCounts && Array.isArray(comparisons?.rates)) {
+  if (!unpublished && live.browse > 0 && matchedCounts && Array.isArray(comparisons?.rates)) {
     const matches = comparisons.rates.filter(rate => rate?.id === 'PAY_ORDER_CNT_UV')
     const rate = matches[0]
     if (matches.length === 1 && rate.source === 'PLATFORM' && rate.label === '支付转化率'
@@ -119,6 +132,7 @@ const projectAutomaticToday = (live, ms, comparisons) => {
   return { provider: 'MEITUAN', period: 'TODAY', businessDate: live.businessDate,
     observedAt: live.observedAt, sourceUpdatedAt: live.sourceUpdatedAt,
     ...(sameSnapshot ? { comparisonObservedAt: comparisons.observedAt } : {}),
+    ...(unpublished ? { unpublishedPayment: { peer: paymentPeer } } : {}),
     publicationStatus: 'VERIFIED_LIVE', readyForAlerts: false,
     cards, rates }
 }
@@ -983,7 +997,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
         const complete = !delayed && coverage.expected === coverage.success
         const retry = !recheck && attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(
           error ?? jointResult?.sourceIssues?.TODAY_COMPARISONS ?? '')
+        const stage = ctrip && jointResult?.datasets?.traffic?.data?.detailReadStage
         save(key, { ...snapshots.get(key), [metricKey]: { ...attempt, coverage,
+          ...(['ENTRY','MENU','HEADING','PERIOD','REPORT','FIELDS','STABLE','VALIDATION'].includes(stage) ? { detailReadStage: stage } : {}),
           finishedAt: new Date(now()).toISOString(), status: historyErrors.has(key) ? 'WRITE_FAILED'
             : complete ? 'SUCCESS' : retry ? 'RETRY' : 'PARTIAL' } })
         return true

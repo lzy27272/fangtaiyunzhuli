@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createRequire } from 'node:module'
 import { createCloudBrowserManager } from '../../../tools/uat/ota-cloud-browser.mjs'
 import { cloudProfileId, CLOUD_PILOTS, CLOUD_SOURCE_ACTOR_ID, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { collectRoomInventory, meituanRoomProducts, readVisibleRoomCell, roomProductCode } from '../../../tools/labs/ota-browser/room-inventory.mjs'
@@ -43,6 +44,7 @@ test('Ctrip verifies D14 independently without losing earlier dates, removes nat
   const result=await collectRoomInventory(options)
   assert.deepEqual(calls,['catalog','inventory','inventory'])
   assert.deepEqual(result.covered,[today,day(time+14*DAY)])
+  assert.equal(result.status,'PARTIAL')
   assert.equal(result.products[0].days[0].available,null)
   assert.equal(result.products[0].days[0].status,'UNKNOWN')
   assert.doesNotMatch(JSON.stringify(result),/1234567|7654321|roomTypeID/)
@@ -81,6 +83,83 @@ test('Meituan needs explicit visible semantics plus unique room/date, never tran
   assert.equal(read([{...offers,incomplete:true}]).status,'UNKNOWN')
   assert.equal(read([{...offers,rows:[offers.rows[0],offers.rows[0]]}]).status,'UNKNOWN')
 })
+
+test('Meituan short dates must agree with the verified calendar, including today, weekday and year rollover',()=>{
+  const dates=['2026-12-31','2027-01-01']
+  const inventory={rooms:[{roomId:'555',name:'测试大床房',days:dates.map(date=>({date}))}]}
+  const read=(first,second,cell='已关闭')=>meituanRoomProducts(inventory,[{
+    header:['',first,second,'操作'],rows:[['测试大床房',cell,'可售','已关房']],
+  }],profileId,{poiId:'67889'},dates,dates[0])[0].days.map(d=>d.status)
+  assert.deepEqual(read('今天\n12.31','周五 01.01'),['CLOSED','OPEN'])
+  assert.deepEqual(read('周四12.31','周五 1.1'),['CLOSED','OPEN'])
+  assert.deepEqual(read('周三 12.31','今天 01.01'),['UNKNOWN','UNKNOWN'])
+  assert.deepEqual(read('今天 12.31','周四 12.31'),['UNKNOWN','UNKNOWN'])
+  assert.deepEqual(read('01.03','昨日 01.01'),['UNKNOWN','UNKNOWN'])
+  for(const cell of ['不限/10/0','不限/8/2',{text:'不限/8/2',state:''},
+    {text:'已关闭',state:'可售'},{text:'',state:'开'},{text:'',state:'可订 2间'}]){
+    assert.deepEqual(read('今天 12.31','周五 01.01',cell),['UNKNOWN','OPEN'])
+  }
+})
+
+test('offline Meituan menu opens only the exact read-only calendar and ignores unverified switches',
+  {skip:!process.env.OPS_BROWSER_EXECUTABLE},async t=>{
+    const {chromium}=createRequire(new URL('../../../tools/uat/package.json',import.meta.url))('playwright')
+    const browser=await chromium.launch({executablePath:process.env.OPS_BROWSER_EXECUTABLE,headless:true})
+    t.after(()=>browser.close())
+    const page=await browser.newPage({offline:true})
+    await page.route('**/*',route=>route.abort())
+    const dates=Array.from({length:5},(_,n)=>day(time+n*DAY))
+    const scope={poiId:'9999',partnerId:'7777'}
+    const query={...scope,startDate:today,endDate:dates.at(-1),roomIds:['555']}
+    const roomStatusMap=Object.fromEntries(dates.map(date=>[date,{date,roomStatus:0,invSwitch:1,limitType:0,remainCount:0}]))
+    const raw={code:10000,success:true,data:[{roomBaseInfo:{roomId:'555',roomName:'测试大床房'},roomStatusMap}]}
+    const origin='https://me.meituan.com'
+    const response={url:()=>origin+'/api/gw/v1/product/goods/queryRoomStatusInfo',
+      request:()=>({method:()=> 'POST',postDataJSON:()=>query}),status:()=>200,
+      headers:()=>({'content-type':'application/json'}),body:async()=>Buffer.from(JSON.stringify(raw))}
+    // Keep the real Playwright DOM, all page content and the simulated response in memory.
+    const offline={getByText:page.getByText.bind(page),url:()=>origin,
+      frames:()=>[{url:()=>origin,evaluate:page.evaluate.bind(page)}],
+      waitForResponse:async match=>{assert.ok(match(response));return response}}
+    const read=()=>collectRoomInventory({platformCode:'MEITUAN',profileId,binding:scope,dates:[...dates,day(time+5*DAY)],
+      today,now:()=>time,page:offline,assertScope:async()=>{}})
+    const render=async links=>page.setContent(`
+      <button onclick="document.querySelector('nav').hidden=false">产品管理</button>
+      <nav hidden>${links}</nav><button hidden>房价房量日历</button>
+      <button>房价房量日历设置</button>
+      <table><tr><th>房型</th><th>今天<br>12.15</th><th>周三 12.16</th><th>周四 12.17</th>
+        <th>周五 12.18</th><th>周六 12.19</th><th>操作</th></tr>
+        <tr><td>测试大床房</td>
+          <td><button role="switch" aria-checked="true" style="background:blue"></button>不限/10/0</td>
+          <td><button role="switch" aria-checked="false"></button>不限/8/2</td>
+          <td><button role="switch" aria-label="当前房态：已关房"></button>不限/10/0</td>
+          <td><button role="switch" aria-valuetext="可售"></button>不限/8/2</td>
+          <td><button role="switch" aria-label="房态：已关房" aria-valuetext="可售"></button></td>
+          <td><button>已关闭</button></td></tr></table>
+      <script>window.clicks=[];document.onclick=e=>clicks.push(e.target.innerText)</script>`)
+    for(const entries of [['房价房量日历'],['房态管理'],['房价房量日历','房态管理']]){
+      await render(entries.map(name=>'<button>'+name+'</button>').join(''))
+      const result=await read()
+      assert.deepEqual(await page.evaluate(()=>window.clicks),['产品管理',entries[0]])
+      assert.equal(result.status,'PARTIAL')
+      assert.deepEqual(result.covered,dates)
+      assert.deepEqual(result.products[0].days.map(d=>d.status),['UNKNOWN','UNKNOWN','CLOSED','OPEN','UNKNOWN'])
+      assert.ok(result.products[0].days.every(d=>d.available===null && d.price===null))
+    }
+    await render('<button>房态管理</button>')
+    await page.evaluate(()=>{document.querySelector('nav').hidden=false})
+    await read()
+    assert.deepEqual(await page.evaluate(()=>window.clicks),['房态管理'])
+    for(const links of ['<button>房价房量日历</button><button>房价房量日历</button>',
+      '<button role="switch">房价房量日历</button>']){
+      await render(links)
+      await assert.rejects(read(),/ROOM_MENU_UNVERIFIED/)
+      assert.deepEqual(await page.evaluate(()=>window.clicks),['产品管理'])
+    }
+    await render('<button>房价房量日历</button>')
+    query.partnerId='2222'
+    await assert.rejects(read(),/SCOPE_MISMATCH/)
+  })
 
 async function fixture(t,extra={}) {
   const root=await mkdtemp(join(tmpdir(),'room-ops-'))

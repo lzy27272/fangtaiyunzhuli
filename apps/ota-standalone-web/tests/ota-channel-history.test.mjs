@@ -6,6 +6,7 @@ import { join } from 'node:path'
 import { createChannelHistory } from '../../../tools/uat/ota-channel-history.mjs'
 import { channelCoverage, jointMetricSlot, metricFreshness, projectChannelMetrics } from '../../../tools/uat/ota-channel-metrics.mjs'
 import { createCloudBrowserManager } from '../../../tools/uat/ota-cloud-browser.mjs'
+import { projectMeituanLiveComparisonCards } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 import { CLOUD_PILOTS, cloudProfileId, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 
 const ctrip = CLOUD_PILOTS.find(p => p.platformCode === 'CTRIP')
@@ -311,4 +312,47 @@ test('Meituan live-only slot retains count data on missing comparisons and caps 
   assert.equal(state.lastMetricAttempt.status, 'PARTIAL')
   assert.equal(state.lastMetricAttempt.coverage.success, 4)
   assert.deepEqual((await f.history()).live[1].metrics.map(m => m.value), [1681, 186, 17, 11.06])
+})
+
+test('numeric zero plus explicit unpublished Meituan cards keeps only verified peer benchmarks, including after restart', async t => {
+  const cards = [
+    ['EXPOSURE_UV','曝光人数','290','次','14/21','425.29'],
+    ['INTENTION_UV','浏览人数','34','人','16/21','59.1'],
+    ['PAY_ORDER_CNT','支付订单数','-','单','-','3.33'],
+    ['PAY_ORDER_CNT_UV','支付转化率','-','%','-','5.00'],
+  ].map(([id,title,value,suffix,rank,mean]) => ({id,title,value,suffix,unit:value==='-'?'-':'',extAttrs:[
+    {key:'TEXT',name:'同行排名',values:[rank]},{key:'TEXT',name:'同行均值',values:[mean]},
+  ]}))
+  const observedAt=iso(clock)
+  const parsed = () => projectMeituanLiveComparisonCards({ status:0, data:{
+    rtDataUpdateTime:'数据更新时间：2026/12/14 20:52', cards,
+  }}, observedAt)
+  const live={ period:'LIVE',businessDate:today,observedAt,sourceUpdatedAt:observedAt,exposure:290,browse:34,paid:0 }
+  const f=fixture(t,meituan,{readForecast:async()=>({live,comparisons:parsed()})})
+  await f.bind()
+  assert.equal(await f.manager.autoTick(),true)
+  const summary=await f.execute('status')
+  assert.equal(summary.lastMetricAttempt.status,'SUCCESS')
+  const saved=createChannelHistory(f.options.root)
+  const snapshot=(await f.history()).live[0]
+  assert.equal(snapshot.coverage.success,10)
+  assert.equal(snapshot.coverage.expected,10)
+  const paid=item(snapshot.metrics,'PAID_ORDER_COUNT'), rate=item(snapshot.metrics,'PAY_ORDER_CNT_UV')
+  assert.deepEqual([paid.value,paid.rank,paid.peer,rate.value,rate.rank,rate.peer],[0,null,3.33,null,null,5])
+  assert.deepEqual(snapshot.coverage.fields.filter(x=>x.id===rate.id).map(x=>x.status),['NOT_PROVIDED','SUCCESS','NOT_PROVIDED'])
+  assert.deepEqual(saved.view(meituan,today,clock).live[0],snapshot)
+  for (const invalid of [null, '', 'invalid', '-1', '0.00']) {
+    cards[3].value=invalid
+    assert.equal(parsed().unpublishedPayment,undefined)
+  }
+  cards[3].value='-'
+  for (const patch of [{paid:1},{browse:31},{exposure:267},{sourceUpdatedAt:iso(clock-60_000)}]) {
+    const g=fixture(t,meituan,{readForecast:async()=>({live:{...live,...patch},comparisons:parsed()})})
+    await g.bind()
+    await g.manager.autoTick()
+    const snap=(await g.history()).live[0]
+    assert.equal(snap.metrics.find(m=>m.id==='PAY_ORDER_CNT_UV'),undefined)
+    assert.equal(item(snap.metrics,'PAID_ORDER_COUNT').peer,null)
+    assert.equal(snap.coverage.fields.find(x=>x.id==='PAY_ORDER_CNT_UV').status,'READ_FAILED')
+  }
 })

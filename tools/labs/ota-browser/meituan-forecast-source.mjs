@@ -257,14 +257,15 @@ const parseRank = raw => {
 
 // The basic-business card reports percentages, e.g. "9.14" with a "%" suffix.
 // Read the rank and peer mean only from this card, independently of the payment count.
-const paymentRates = cards => {
+const dash = raw => ['-', '—', '--'].includes(raw)
+const paymentRates = (cards, unpublished = false) => {
   const matches = cards.filter(row => row?.id === 'PAY_ORDER_CNT_UV')
   const card = matches[0]
   if (matches.length !== 1 || card.title !== '支付转化率' || card.suffix !== '%'
-    || (card.unit != null && card.unit !== '')) return []
+    || (card.unit != null && card.unit !== '' && !(unpublished && card.unit === '-'))) return []
   const percent = raw => (typeof raw === 'string' || typeof raw === 'number')
     && /^\d{1,3}(?:\.\d{1,2})?$/u.test(String(raw)) && Number(raw) <= 100
-  if (!percent(card.value)) return []
+  if (unpublished ? !dash(card.value) : !percent(card.value)) return []
   const attrs = Array.isArray(card.extAttrs) && card.extAttrs.length <= 10 ? card.extAttrs : []
   const readText = (name, allowedUnit) => {
     const entries = attrs.filter(item => item?.name === name)
@@ -277,6 +278,10 @@ const paymentRates = cards => {
   const rankText = readText('同行排名')
   const rank = parseRank(rankText)
   const mean = readText('同行均值', '%')?.replace(/%$/u, '')
+  if (unpublished) {
+    // A peer benchmark has no hotel value. Never turn a printed dash into 0%.
+    return dash(rankText) && percent(mean) ? [{ peer: Number(mean) }] : []
+  }
   const comparisons = percent(mean) ? [{ kind: 'TEXT', label: '同行均值', values: [mean] }] : []
   const notProvided = [['rank', rankText], ['peer', mean]].filter(([, value]) => ['-', '—', '--'].includes(value))
     .map(([field]) => field)
@@ -335,7 +340,12 @@ export const projectMeituanLiveComparisonCards = (root, observedAt) => {
     }
     return { id, label, value, displayValue: value === null ? null : String(value), suffix, rank, comparisons }
   })
-  return { ...clock, period: 'LIVE', cards: selected, rates: paymentRates(cards) }
+  const paid = cards.find(row => row?.id === 'PAY_ORDER_CNT')
+  const ranks = selected.find(row => row.id === 'PAY_ORDER_CNT').comparisons.filter(a => a.label === '同行排名')
+  const benchmark = dash(paid.value) && ranks.length === 1 && ranks[0].kind === 'TEXT' &&
+    ranks[0].values.length === 1 && dash(ranks[0].values[0]) && paymentRates(cards, true)[0]
+  return { ...clock, period: 'LIVE', cards: selected, rates: paymentRates(cards),
+    ...(benchmark ? { unpublishedPayment: benchmark } : {}) }
 }
 
 const readLiveBusinessResponse = async ({ frame, page, scope, now }) => {

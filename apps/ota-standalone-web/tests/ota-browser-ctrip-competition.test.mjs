@@ -64,6 +64,28 @@ test('the live-only path does not query history, orders, inventory, reviews or o
   assert.equal(result.datasets.traffic.data.yesterdayExposure, undefined)
 })
 
+test('real-time 携程APP转化率 uses its own percentage, average and rank, independent of gross order counts', async () => {
+  const neighbours = [
+    { label: '携程APP访客', own: '32', peer: '33', rank: '10' },
+    { label: '预订订单量', own: '5', peer: '3', rank: '2' },
+  ]
+  const rate = { label: '携程APP转化率', own: '6.25 %', peer: '2.91 %', rank: '4' }
+  const report = { ...detail, rows: [...neighbours, rate] }
+  const result = await collect({ includeYesterdayExposure: false,
+    read: async () => ({ ...visitor, visitorTotal: 32, competitorAvgNumber: 33, visitorRank: 10 }),
+    readCompetition: async () => report })
+  const { live } = result.datasets.traffic.data
+  assert.equal(live.rank, 10)
+  assert.deepEqual(live.detailConversion, { value: 6.25, peer: 2.91, rank: 4,
+    observedAt: observed.toISOString(), date: window.today, sourceUpdatedAt: null })
+  assert.equal(project({ ...report, rows: [{ ...rate, rank: '>4' }] }).rank, null)
+  assert.equal(project({ ...report, rows: [{ ...rate, own: '—' }] }), null)
+  assert.throws(() => project({ ...report, rows: neighbours }), /SCHEMA_CHANGED/)
+  assert.throws(() => project({ ...report, rows: [...report.rows, detail.rows[1]] }), /SCHEMA_CHANGED/)
+  assert.throws(() => project({ ...report, period: '上周' }), /DATE_MISMATCH/)
+  assert.throws(() => project({ ...report, hotelId: '1111111' }), /SCOPE_MISMATCH/)
+})
+
 test('a missing rank, peer or value never borrows another row or unit; genuine zeros are preserved', () => {
   const row = { label: 'APP详情页转化率', own: '0%', peer: '0%', rank: '—' }
   const zero = project({ ...detail, rows: [detail.rows[0], row] })
@@ -104,6 +126,13 @@ test('date scope and source update must match the report and Shanghai day; a sto
 })
 
 test('a competition read failure or a provider dash does not remove verified traffic or persist raw fields', async () => {
+  const failed = await collect({ readCompetition: async ({ onStage }) => {
+    onStage('MENU')
+    onStage('PRIVATE')
+    throw new Error('PRIVATE ERROR')
+  } })
+  assert.equal(failed.datasets.traffic.data.detailReadStage, 'MENU')
+  assert.equal(JSON.stringify(failed).includes('PRIVATE'), false)
   const result = await collect({ readCompetition: async ({ metric }) => {
     if (metric === 'yesterdayExposure') throw new Error('PRIVATE ERROR')
     return { ...detail, private: 'PRIVATE', rows: [{ ...detail.rows[1], own: '—' }] }

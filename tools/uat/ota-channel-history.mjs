@@ -29,14 +29,19 @@ function safeSnapshot(row, platformCode, date, period) {
     || (yesterday && platformCode !== 'CTRIP')) invalid()
   const ids = new Set()
   const coverage = channelCoverage(platformCode, [], { yesterday })
-  const metrics = row.metrics.map(m => {
+  const values = row.paymentBenchmark ? [...row.metrics, row.paymentBenchmark] : row.metrics
+  const metrics = values.map(m => {
     if (!coverage.fields.some(f => f.id === m?.id) || ids.has(m.id) || m.businessDate !== date || m.period !== period
       || !isTime(m.collectedAt) || m.collectedAt > row.collectedAt || localDay(Date.parse(m.collectedAt)) !== collectedDay
       || (m.sourceUpdatedAt !== null && (!isTime(m.sourceUpdatedAt) || m.sourceUpdatedAt > m.collectedAt
         || localDay(Date.parse(m.sourceUpdatedAt)) < date))) invalid()
     const [unit, source] = schema[m.id]
-    if (unit !== m.unit || source !== m.source || !Number.isFinite(m.value) || m.value < 0
-      || (unit === 'PERCENT' ? m.value > 100 : !Number.isSafeInteger(m.value))
+    const benchmark = m.id === 'PAY_ORDER_CNT_UV' && m.value === null && m.rank === null && m.rankTotal === null
+      && Number.isFinite(m.peer) && m.sourceUpdatedAt !== null && values.some(r => r.id === 'PAID_ORDER_COUNT'
+        && r.value === 0 && r.rank === null && r.sourceUpdatedAt === m.sourceUpdatedAt)
+    if (unit !== m.unit || source !== m.source || (m === row.paymentBenchmark && !benchmark)
+      || (!benchmark && (!Number.isFinite(m.value) || m.value < 0
+        || (unit === 'PERCENT' ? m.value > 100 : !Number.isSafeInteger(m.value))))
       || (m.peer !== null && (!Number.isFinite(m.peer) || m.peer < 0 || (unit === 'PERCENT' && m.peer > 100)))
       || (m.rank !== null && !positive(m.rank))
       || (m.rankTotal !== null && (!positive(m.rankTotal) || !positive(m.rank) || m.rank > m.rankTotal))) invalid()
@@ -47,6 +52,8 @@ function safeSnapshot(row, platformCode, date, period) {
   if (!Array.isArray(row.coverage?.fields) || row.coverage.fields.length !== coverage.fields.length) invalid()
   for (const [index, field] of coverage.fields.entries()) {
     const item = row.coverage.fields[index]
+    if (row.paymentBenchmark && item?.id === 'PAY_ORDER_CNT_UV' && item.field === 'peer'
+      && item.status === 'NOT_PROVIDED') item.status = 'SUCCESS'
     if (item?.field !== field.field || item.id !== field.id
       || !['SUCCESS', 'NOT_PROVIDED', 'DISABLED', 'READ_FAILED'].includes(item.status)
       || (item.status === 'SUCCESS') !== metrics.some(m => m.id === field.id && m[field.field] != null)) invalid()
@@ -80,8 +87,18 @@ function readPeriod(dir, scope, date, period) {
 function writePeriod(dir, scope, date, period, snapshots) {
   const path = join(dir, periodFile(date, period))
   const temp = path + '.' + randomUUID() + '.tmp'
+  // Keep v1 readable after rollback. Older readers require a numeric hotel
+  // value on every metric. The independent peer-only card is an extension.
+  const stored = snapshots.map(row => {
+    const paymentBenchmark = row.metrics.find(m => m.id === 'PAY_ORDER_CNT_UV' && m.value === null)
+    if (!paymentBenchmark) return row
+    const fields = row.coverage.fields.map(f => f.id === paymentBenchmark.id && f.field === 'peer'
+      ? { ...f, status: 'NOT_PROVIDED' } : f)
+    return { ...row, paymentBenchmark, metrics: row.metrics.filter(m => m !== paymentBenchmark),
+      coverage: { fields, success: row.coverage.success - 1, expected: row.coverage.expected - 1 } }
+  })
   const json = JSON.stringify({ version: 1, profileId: cloudProfileId(scope),
-    businessDate: date, period, snapshots })
+    businessDate: date, period, snapshots: stored })
   if (Buffer.byteLength(json) > limit) invalid()
   try {
     writeFileSync(temp, json, { mode: 0o600, flag: 'wx' })

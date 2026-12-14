@@ -86,15 +86,48 @@ export const readVisibleRoomCell = text => {
     price: status === 'OPEN' && Number(price?.[1]) > 0 ? Number(price[1]) : null }
 }
 
-export const meituanRoomProducts = (inventory, tables, profileId, binding, dates) => {
+// Short headers carry no year. Match the complete day on the verified API
+// room, including a possible year boundary, and reject contradictory labels.
+function calendarDay(label, days, today) {
+  const title = label.trim().replace(/\s+/gu, ' ')
+  const full = title.replace(/^(\d{4})[/.](\d\d)[/.](\d\d)$/, '$1-$2-$3')
+  if (/^\d{4}-\d\d-\d\d$/.test(full)) return full
+  const short = /^(今天|周[日一二三四五六])?\s*(\d{1,2})\.(\d{1,2})$/.exec(title)
+  if (!short) return null
+  const [, prefix, month, day] = short
+  const matches = days.filter(row => row.date.slice(5) === month.padStart(2, '0') + '-' + day.padStart(2, '0'))
+  if (matches.length !== 1) return null
+  const date = matches[0].date
+  if (prefix === '今天' && date !== today) return null
+  if (prefix?.startsWith('周') && prefix[1] !== '日一二三四五六'[new Date(date).getUTCDay()]) return null
+  return date
+}
+
+function calendarCell(cell) {
+  if (typeof cell === 'string') return readVisibleRoomCell(cell)
+  const unknown = readVisibleRoomCell('')
+  // A bare toggle has no verified polarity. Accept only explicit state text
+  // on one visible switch, never a colour, checked flag or inventory triplet.
+  if (!cell?.state) return readVisibleRoomCell(cell?.text)
+  const state = readVisibleRoomCell(cell.state)
+  if (state.status === 'UNKNOWN' || state.available != null || state.price != null) return unknown
+  const visible = readVisibleRoomCell(cell.text)
+  if (visible.status !== 'UNKNOWN') return visible.status === state.status ? visible : unknown
+  return !cell.text || /^(?:不限|\d+)\s*\/\s*\d+\s*\/\s*\d+$/.test(cell.text) ? state : unknown
+}
+
+export const meituanRoomProducts = (inventory, tables, profileId, binding, dates, today) => {
   const products = []
   for (const room of inventory.rooms) {
     const name = clean(room.name)
     if (!name) continue
     const uniqueRoom = inventory.rooms.filter(r => clean(r.name) === name).length === 1
-    const matched = tables.filter(table => uniqueRoom && /^(房型|房型名称|销售房型)$/.test(table.header[0])
-      && table.rows.some(row => row[0] === name))
+    const matched = tables.filter(table => uniqueRoom && (/^(房型|房型名称|销售房型)$/.test(table.header[0])
+      || (table.header[0] === '' && table.header.at(-1) === '操作'))
+      && table.rows.some(row => row[0] === name)
+      && table.header.some(label => calendarDay(label, room.days, today)))
     const table = matched.length === 1 ? matched[0] : null
+    const columns = table?.header.map(label => calendarDay(label, room.days, today)) ?? []
     const candidates = table?.rows.filter(row => row[0] === name) ?? []
     const plans = /^(套餐|套餐名称|销售产品|产品名称)$/.test(table?.header[1])
     // A product row must carry its own room identity. Merged cells, truncated
@@ -105,9 +138,9 @@ export const meituanRoomProducts = (inventory, tables, profileId, binding, dates
     for (const line of valid ? candidates : [null]) {
       const product = Boolean(line && plans)
       const days = room.days.filter(day => dates.includes(day.date)).map(({ date }) => {
-        const col = table?.header.indexOf(date) ?? -1
-        const value = line && col > (product ? 1 : 0) && col === table.header.lastIndexOf(date)
-          ? readVisibleRoomCell(line[col]) : { status:'UNKNOWN',available:null }
+        const col = columns.indexOf(date)
+        const value = line && col > (product ? 1 : 0) && col === columns.lastIndexOf(date)
+          ? calendarCell(line[col]) : { status:'UNKNOWN',available:null }
         return { date,basis:product?'PRODUCT':'BASIC_ROOM',...value,updatedAt:line && table.updatedAt || null }
       })
       const id = product ? room.roomId + '\0' + line[1] : room.roomId
@@ -124,16 +157,28 @@ async function visibleTables(page) {
     const visible = await frame.evaluate(() => {
       const shown = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible'
       const text = node => node.innerText.trim().slice(0, 120)
+      const readCell = cell => {
+        const toggles = [cell, ...cell.querySelectorAll('[role="switch"]')]
+          .filter(node => node.getAttribute('role') === 'switch' && shown(node))
+        if (!toggles.length) return text(cell)
+        if (toggles.length !== 1) return null
+        const toggle = toggles[0]
+        const label = toggle.getAttribute('aria-label')?.trim().match(/^(?:当前)?房态[：:]\s*(.+)$/u)?.[1]
+        const value = toggle.getAttribute('aria-valuetext')?.trim()
+        if (value && label && value !== label) return null
+        return { text: text(cell), state: (value || label || '').slice(0, 80) }
+      }
       return [...document.querySelectorAll('table')].filter(shown).slice(0, 12).flatMap(table => {
         const rows = [...table.rows].filter(shown)
-        if (!rows.length || rows.length > 201 || !rows[0].cells[0]
-          || !/^(房型|房型名称|销售房型)$/.test(text(rows[0].cells[0]))) return []
-        const incomplete = rows.some(row => [...row.cells].some(cell => cell.rowSpan !== 1 || cell.colSpan !== 1))
+        if (!rows.length || rows.length > 201 || !rows[0].cells[0] || rows.some(row => row.cells.length > 93)) return []
+        const header = [...rows[0].cells].filter(shown).map(text)
+        if (!/^(房型|房型名称|销售房型)$/.test(header[0])
+          && !(header[0] === '' && header.at(-1) === '操作')) return []
+        const incomplete = rows.some(row => [...row.cells].some(cell => !shown(cell) || cell.rowSpan !== 1 || cell.colSpan !== 1))
           || Boolean(table.closest('[aria-busy=true]'))
           || Boolean(table.parentElement?.querySelector('[aria-label="下一页"]:not([disabled]):not([aria-disabled=true])'))
-        const cells = rows.map(row => [...row.cells].filter(shown).slice(0, 92).map(text))
-        const header = cells.shift().map(label => label.replace(/^(\d{4})[/.](\d\d)[/.](\d\d)$/, '$1-$2-$3'))
-        if (!header.some(value => /^\d{4}-\d\d-\d\d$/.test(value))) return []
+        const cells = rows.slice(1).map(row => [...row.cells].filter(shown).map((cell, col) =>
+          header[col] === '操作' ? '' : col === 0 ? text(cell) : readCell(cell)))
         const stamp = table.caption?.innerText.match(/(?:房态|数据)更新时间[：: ]+(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/)
         return [{ header, rows: cells, incomplete, updatedAt: stamp ? stamp[1] + 'T' + stamp[2] + '+08:00' : null }]
       })
@@ -143,23 +188,32 @@ async function visibleTables(page) {
   return tables
 }
 
-async function readMeituan({ page, binding, profileId, dates, assertScope }) {
+async function readMeituan({ page, binding, profileId, dates, today, assertScope }) {
   const recipe = MEITUAN_DATA_RECIPES.inventory
   const matches = response => {
     const url = new URL(response.url())
     return url.origin === recipe.origin && url.pathname === recipe.path && response.request().method() === recipe.method
   }
   await assertScope(true)
-  // Only the two read-only navigation entries, never a room status button.
-  const roomLink = page.getByText('房态管理', { exact: true }).first()
-  if (!await roomLink.isVisible()) {
-    const products = page.getByText('产品管理', { exact: true }).first()
-    await products.waitFor({ state: 'visible', timeout: 8000 })
+  // Only exact, visible navigation entries. Never interact with the calendar.
+  const entry = label => page.getByText(label, { exact: true }).filter({ visible: true })
+  const checkMenu = async locator => {
+    if (await locator.count() !== 1 || await locator.evaluate(node =>
+      Boolean(node.closest('table, [role="grid"], [role="switch"], [aria-checked], input, label')))) {
+      throw new Error('MEITUAN_DATA_ROOM_MENU_UNVERIFIED')
+    }
     await assertScope(true)
-    await products.click({ timeout: 3000 })
   }
-  await roomLink.waitFor({ state: 'visible', timeout: 8000 })
-  await assertScope(true)
+  const calendar = entry('房价房量日历'), legacy = entry('房态管理')
+  const roomLinks = calendar.or(legacy), productsMenu = entry('产品管理')
+  await productsMenu.or(roomLinks).first().waitFor({ state: 'visible', timeout: 8000 })
+  if (!await roomLinks.count()) {
+    await checkMenu(productsMenu)
+    await productsMenu.click({ timeout: 3000 })
+  }
+  await roomLinks.first().waitFor({ state: 'visible', timeout: 8000 })
+  const roomLink = await calendar.count() ? calendar : legacy
+  await checkMenu(roomLink)
   const [response] = await Promise.all([page.waitForResponse(matches, { timeout: 15000 }), roomLink.click({ timeout: 3000 })])
   await assertScope(true)
   if (response.status() === 401 || response.status() === 403) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
@@ -179,12 +233,12 @@ async function readMeituan({ page, binding, profileId, dates, assertScope }) {
   }, binding)
   let products = []
   for (let attempt = 0; attempt < 8; attempt++) {
-    products = meituanRoomProducts(inventory, await visibleTables(page), profileId, binding, dates)
+    products = meituanRoomProducts(inventory, await visibleTables(page), profileId, binding, dates, today)
     if (products.some(p => p.days.some(day => day.status !== 'UNKNOWN'))) break
     await delay(250)
   }
   await assertScope(true)
-  return { products, partial: products.some(p => p.days.some(day => day.status === 'UNKNOWN')) }
+  return { products }
 }
 
 export async function collectRoomInventory(options) {
@@ -196,7 +250,7 @@ export async function collectRoomInventory(options) {
   const products = result.products.filter(p => !productCodes || productCodes.includes(p.code))
   const covered = selected.filter(date => products.some(p => p.days.some(day => day.date === date)))
   const partial = result.partial || productCodes?.some(code => !products.some(p => p.code === code))
-    || products.some(p => p.days.length < selected.length)
+    || products.some(p => p.days.length < selected.length || p.days.some(day => day.status === 'UNKNOWN'))
   return { observedAt: new Date(now()).toISOString(), covered, products,
     status: !selected.length ? 'NOT_COVERED' : !covered.length ? 'UNKNOWN' : partial ? 'PARTIAL' : 'COMPLETE' }
 }
