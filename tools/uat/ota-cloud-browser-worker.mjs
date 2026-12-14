@@ -10,8 +10,13 @@ const require = createRequire(import.meta.url)
 if (process.platform !== 'linux' || process.getuid() === 0 || existsSync(CLOUD_SOCKET)) throw new Error('OTA_CLOUD_RUNTIME_UNSAFE')
 const chromium = require('/opt/sifangguan-ota/runtime/playwright/node_modules/playwright').chromium
 const automaticCollection = process.env.OTA_009_CLOUD_AUTO_COLLECTION_ENABLED === 'true'
+const profiles = value => new Set(value.split(',')
+  .map(value => value.trim()).filter(value => /^[0-9a-f]{64}$/.test(value)))
+const jointProfiles = profiles(process.env.OTA_JOINT_METRICS_PROFILES ?? '')
+const competitionProfiles = process.env.OTA_CTRIP_COMPETITION_PROFILES === undefined
+  ? undefined : profiles(process.env.OTA_CTRIP_COMPETITION_PROFILES)
 const manager = createCloudBrowserManager({ root: '/var/lib/sifangguan-ota-cloud', chromium,
-  automaticCollection, hotelActive: queryCloudHotelActive })
+  automaticCollection, jointProfiles, competitionProfiles, hotelActive: queryCloudHotelActive })
 const readyAutoTick = createReadyCloudAutoTick({ autoTick: options => manager.autoTick(options) })
 const runAutomaticCollection = () => void readyAutoTick().catch(error => {
   process.stderr.write(`${JSON.stringify({ event: 'OTA_009_CLOUD_AUTO_COLLECTION_FAILED', code: cloudError(error) })}\n`)

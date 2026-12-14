@@ -3,6 +3,8 @@ import { commandOtaCloudBrowser, fillOtaCloudLogin, listOtaCloudAccounts, loadOt
   type HotelContext, type OtaCloudAccountView, type OtaCloudBrowserView,
   type OtaCloudPlatformCode, type OtaReviewMetricsSummary } from '../api/business'
 import { previousDayGoodCount } from './otaReviewDashboard'
+import { MeituanMetricCards, type MeituanCardDataset } from './MeituanMetricCards'
+import { CtripTrafficSummary, ctripNumber } from './CtripTrafficSummary'
 
 const LABELS: Record<string, string> = {
   NOT_CONNECTED: '待核对云端登录', CHECKING_LOGIN: '正在核对已有登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
@@ -47,22 +49,8 @@ const MEITUAN_SOURCE_LABELS = {
   TODAY_COMPARISONS: '今日同行排名与均值',
 } as const
 
-const sameMinute = (a?: string, b?: string) => {
-  const first = a ? Date.parse(a) : NaN
-  const second = b ? Date.parse(b) : NaN
-  return Number.isFinite(first) && Number.isFinite(second) && Math.floor(first / 60_000) === Math.floor(second / 60_000)
-}
-
 const CTRIP_SOURCE_LABELS = { inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈',
   ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as const
-type CloudCard = { id: string; label: string; displayValue: string | null; suffix?: string; scale?: string;
-  rank?: { position: number; peers: number } | null;
-  comparisons?: { kind: string; label: string; values: string[]; scale?: string }[]; peerSourceUpdatedAt?: string }
-const comparisonText = (item: NonNullable<CloudCard['comparisons']>[number], suffix?: string) => {
-  const raw = item.values.join(' ')
-  return item.label === '同行均值' && item.values.length === 1 && /^-?\d[\d,]*(?:\.\d+)?$/.test(item.values[0])
-    ? `${raw}${item.scale ?? ''}${suffix ?? ''}` : raw
-}
 
 function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN') return null
@@ -91,56 +79,6 @@ function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
         : Object.entries(attempt.sources).map(([key, source]) => `${({ reviews: '评价', orders: '订单', inventory: '房态', traffic: '流量' } as Record<string, string>)[key] ?? '来源'}${source?.status === 'SUCCESS' ? '已更新' : '待核对'}`)).filter(Boolean).join('；')}` : null}</p>
 }
 type Point = { x: number; y: number }
-type CtripTrafficDay = { date: string; pageViews: number | null; visitors: number | null;
-  orders: number | null; conversionPercent: number | null }
-const ctripNumber = (value: unknown, digits = 0) => typeof value === 'number' && Number.isFinite(value) && value >= 0
-  ? value.toLocaleString('zh-CN', { maximumFractionDigits: digits }) : '—'
-const ctripDay = (value?: string) => value && Number.isFinite(Date.parse(value))
-  ? new Date(Date.parse(value) + 8 * 3600_000).toISOString().slice(0, 10) : null
-
-function CtripTrafficSummary({ data, completedAt }: { data: Record<string, unknown>; completedAt?: string }) {
-  const live = data.live as { scope?: string; visitors?: number; competitorVisitors?: number; rank?: number; previousVisitors?: number } | undefined
-  const endDate = typeof data.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(data.endDate) ? data.endDate : null
-  const metrics = [{ field: 'pageViews', label: '浏览次数', unit: '次' },
-    { field: 'visitors', label: '浏览访客人数', unit: '人' }, { field: 'orders', label: '平台订单数', unit: '单' }] as const
-  return <>
-    <p>携程平台口径，与美团曝光/支付口径不同。访客排名为携程返回值，不补造同行总数。</p>
-    {live?.scope === 'TODAY_LIVE' ? <section><h6>平台实时访客 · 采集日 {ctripDay(completedAt) ?? '日期待核'}</h6><dl>
-      <div><dt>浏览访客人数</dt><dd>{ctripNumber(live.visitors)}人</dd></div>
-      <div><dt>竞争圈平均访客人数</dt><dd>{ctripNumber(live.competitorVisitors)}人</dd></div>
-      <div><dt>平台访客排名</dt><dd>{typeof live.rank === 'number' && live.rank > 0 ? ctripNumber(live.rank) : '—'}</dd></div>
-      <div><dt>平台前值（日期待核）</dt><dd>{ctripNumber(live.previousVisitors)}人</dd></div>
-    </dl></section> : null}
-    {endDate ? ([1, 7, 30] as const).map(days => {
-      const last = Date.parse(`${endDate}T00:00:00Z`)
-      if (!Number.isFinite(last)) return null
-      const dates = Array.from({ length: days }, (_, i) => new Date(last - (days - 1 - i) * 86400_000).toISOString().slice(0, 10))
-      const select = (series: unknown) => {
-        if (!Array.isArray(series)) return []
-        return series.filter((row): row is CtripTrafficDay => row && typeof row === 'object' && dates.includes(row.date))
-          .sort((a, b) => a.date.localeCompare(b.date))
-      }
-      const own = select(data.own), peers = select(data.competitorAverage)
-      const total = (rows: CtripTrafficDay[], field: typeof metrics[number]['field']) =>
-        rows.length === dates.length && rows.every((row, i) => row.date === dates[i]
-          && typeof row[field] === 'number' && Number.isFinite(row[field]) && row[field]! >= 0)
-          ? rows.reduce((sum, row) => sum + row[field]!, 0) : null
-      const singleRate = (rows: CtripTrafficDay[]) => days === 1 && rows.length === 1 && rows[0].date === endDate
-        ? ctripNumber(rows[0].conversionPercent, 2) : '—'
-      return <section key={days}><h6>{days === 1 ? '采集日前一天' : `采集日前${days}天`} · {dates[0]} 至 {endDate}</h6><dl>
-        {metrics.map(metric => {
-          const ownTotal = total(own, metric.field), peerTotal = total(peers, metric.field)
-          return <div key={metric.field}><dt>{metric.label}</dt><dd>{ctripNumber(ownTotal, 2)}{metric.unit}</dd>
-            <p><small>本店日均 {ctripNumber(ownTotal == null ? null : ownTotal / days, 2)}{metric.unit} · 竞争圈日均 {ctripNumber(peerTotal == null ? null : peerTotal / days, 2)}{metric.unit}</small></p>
-          </div>
-        })}
-        <div><dt>平台转化率</dt><dd>{singleRate(own)}{singleRate(own) === '—' ? '' : '%'}</dd>
-          {days === 1 ? <p><small>竞争圈 {singleRate(peers)}{singleRate(peers) === '—' ? '' : '%'}</small></p> : <p><small>未核验跨日口径，不平均每日转化率。</small></p>}
-        </div>
-      </dl><small>整段日期或数值有缺失时显示 —；浏览访客跨日累计不代表去重人数。</small></section>
-    }) : null}
-  </>
-}
 
 export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode !== 'CTRIP') return null
@@ -157,7 +95,8 @@ export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
       return <section key={key}><h5>{label}</h5><span>{complete ? '已完成采集' : dataset?.status === 'PARTIAL' ? '部分已读取，完整性待核对' : '尚未完整读取'}</span>
         {dataset?.error ? <p>{ERRORS[dataset.error] ?? '来源读取未完成，请核对官方登录及数据格式。'}</p> : null}
         {summary ? <p>{summary}</p> : null}
-        {key === 'traffic' && data && complete ? <CtripTrafficSummary data={data} completedAt={view.latest?.completedAt} /> : null}
+        {key === 'traffic' && data && (complete || dataset?.status === 'PARTIAL')
+          ? <CtripTrafficSummary data={data} completedAt={view.latest?.completedAt} /> : null}
         {key === 'reviews' && data && complete ? <><p>累计点评 {value('total')} 条；累计值不是当月好评数量。</p><dl>
           {([['rating', '综合评分'], ['location', '位置'], ['facilities', '设施'], ['service', '服务'], ['room', '房间']] as const).map(([field, name]) => <div key={field}><dt>{name}</dt><dd>{value(field, 2)}分</dd></div>)}
           <div><dt>未回复点评</dt><dd>{value('unreplied')}条</dd></div>
@@ -177,7 +116,7 @@ export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
       <li key={key}>{MEITUAN_SOURCE_LABELS[key as keyof typeof MEITUAN_SOURCE_LABELS] ?? key} · {ERRORS[issue] ?? issue}</li>
     ))}</ul> : null}
     {Object.entries(view.latest.datasets).map(([key, raw]) => {
-      const dataset = raw as { status?: string; observedAt?: string; businessDate?: string; sourceUpdatedAt?: string; publicationStatus?: string; data?: Record<string, unknown>; reviewMetrics?: OtaReviewMetricsSummary; cards?: CloudCard[] }
+      const dataset = raw as MeituanCardDataset & { status?: string; data?: Record<string, unknown>; reviewMetrics?: OtaReviewMetricsSummary }
       const label = ({ TODAY: '今日实时（曝光、浏览、支付）', BOOKING_HOURS: MEITUAN_SOURCE_LABELS.BOOKING_HOURS, YESTERDAY: '昨日', LAST_7_DAYS: '近7天', LAST_30_DAYS: '近30天', inventory: '房态', reviews: '评价汇总', traffic: '流量与竞争圈', ordersByBooking: '预订日期订单', ordersByArrival: '入住日期订单' } as Record<string, string>)[key] ?? key
       const data = dataset.data
       const reviews = dataset.status === 'COMPLETE' ? dataset.reviewMetrics : undefined
@@ -189,15 +128,13 @@ export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
         : key === 'reviews' && data ? `累计点评 ${value('total')} 条，综合评分 ${value('rating')}。累计值不是当月好评数量。`
         : key === 'inventory' && Array.isArray(data?.rooms) ? `${data.rooms.length} 个房型；${String(data.startDate)} 至 ${String(data.endDate)}。`
         : key === 'traffic' && data ? `${String(data.startDate)} 至 ${String(data.endDate)}，本店与竞争圈流量已分别保留。` : null
-      return <section key={key}><h5>{label}</h5>{dataset.observedAt ? <p>采集于 {new Date(dataset.observedAt).toLocaleString('zh-CN')}</p> : null}{key === 'TODAY' && dataset.sourceUpdatedAt ? <p>平台日期 {dataset.businessDate} · 来源更新 {new Date(dataset.sourceUpdatedAt).toLocaleString('zh-CN')}</p> : null}{dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED' ? <p>平台日期口径待核验，仅供试点对照。</p> : null}{dataset.cards ? <dl>{dataset.cards.map(card => {
-          const peerVerified = key !== 'TODAY' || sameMinute(card.peerSourceUpdatedAt, dataset.sourceUpdatedAt)
-          const comparisons = peerVerified ? card.comparisons?.filter((item) => item.label === '同行均值' || item.label === '较上期') : undefined
-          return <div key={card.id}>
-            <dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale}{card.suffix}</dd>
-            {peerVerified && card.rank ? <p><small>同行排名 {card.rank.position}/{card.rank.peers}</small></p> : key === 'TODAY' ? <p><small>同行排名待采集</small></p> : null}
-            {comparisons?.map((item) => <p key={`${item.kind}:${item.label}`}><small>{item.label} {comparisonText(item, card.suffix)}</small></p>)}
-          </div>
-        })}</dl> : <><span>{dataset.status === 'COMPLETE' ? '已完成采集' : '待核对完整性'}</span>{detail ? <p>{detail}</p> : null}</>}</section>
+      return <section key={key}><h5>{label}</h5>
+        {dataset.observedAt ? <p>采集于 {new Date(dataset.observedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}</p> : null}
+        {key === 'TODAY' && dataset.sourceUpdatedAt ? <p>平台日期 {dataset.businessDate} · 来源更新 {new Date(dataset.sourceUpdatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' })}（北京时间）</p> : null}
+        {dataset.publicationStatus === 'SOURCE_DATE_CONFIRMATION_REQUIRED' ? <p>平台日期口径待核验，仅供试点对照。</p> : null}
+        {Array.isArray(dataset.cards) ? <MeituanMetricCards dataset={dataset} today={key === 'TODAY'} />
+          : <><span>{dataset.status === 'COMPLETE' ? '已完成采集' : '待核对完整性'}</span>{detail ? <p>{detail}</p> : null}</>}
+      </section>
     })}
   </div>
 }

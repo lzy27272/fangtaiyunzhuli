@@ -1,35 +1,9 @@
 import { useEffect, useState } from 'react'
 import { loadOtaCloudBrowsers, type HotelContext, type OtaCloudBrowserView } from '../api/business'
-
-type PilotCard = {
-  id: string; label: string; displayValue: string | null; scale?: string | null; suffix?: string | null
-  rank?: { position: number; peers: number } | null
-  comparisons?: { kind: string; label: string; values: string[]; scale?: string }[]
-  peerSourceUpdatedAt?: string
-}
-type PilotDataset = {
-  provider?: string
-  period?: string
-  businessDate?: string
-  observedAt?: string
-  sourceUpdatedAt?: string
-  sourceUpdatedAtText?: string
-  publicationStatus?: string
-  cards?: PilotCard[]
-}
+import { MeituanMetricCards, type MeituanCardDataset } from './MeituanMetricCards'
 
 const shanghaiDay = (ms: number) => new Date(ms + 8 * 60 * 60_000).toISOString().slice(0, 10)
 const validTime = (value?: string) => value && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null
-const sameMinute = (a?: string, b?: string) => {
-  const first = validTime(a)
-  const second = validTime(b)
-  return first !== null && second !== null && Math.floor(first / 60_000) === Math.floor(second / 60_000)
-}
-const comparisonText = (item: NonNullable<PilotCard['comparisons']>[number], suffix?: string | null) => {
-  const raw = item.values.join(' ')
-  return item.label === '同行均值' && item.values.length === 1 && /^-?\d[\d,]*(?:\.\d+)?$/.test(item.values[0])
-    ? `${raw}${item.scale ?? ''}${suffix ?? ''}` : raw
-}
 const displayTime = (value?: string) => {
   const ms = validTime(value)
   return ms === null ? '未记录' : new Intl.DateTimeFormat('zh-CN', {
@@ -45,24 +19,13 @@ const sourceIssue = (code?: string) => ({
   MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED: '平台日期待核验',
 }[code ?? ''] ?? code ?? '请核对官方登录')
 
-function PilotCards({ dataset }: { dataset: PilotDataset }) {
-  return <dl className="meituan-cloud-pilot-metrics">{dataset.cards?.map((card) => {
-    const peerVerified = dataset.period !== 'TODAY' || sameMinute(card.peerSourceUpdatedAt, dataset.sourceUpdatedAt)
-    const comparisons = peerVerified ? card.comparisons?.filter((item) => item.label === '同行均值' || item.label === '较上期') : undefined
-    return <div key={card.id}><dt>{card.label}</dt><dd>{card.displayValue ?? '—'}{card.scale ?? ''}{card.suffix ?? ''}</dd>
-      {peerVerified && card.rank ? <p><small>同行排名 {card.rank.position}/{card.rank.peers}</small></p> : dataset.period === 'TODAY' ? <p><small>同行排名待采集</small></p> : null}
-      {comparisons?.map((item) => <p key={`${item.kind}:${item.label}`}><small>{item.label} {comparisonText(item, card.suffix)}</small></p>)}
-    </div>
-  })}</dl>
-}
-
 export function MeituanCloudPilotSummaryView({ view, nowMs = Date.now() }: {
   view: OtaCloudBrowserView; nowMs?: number
 }) {
   const day = shanghaiDay(nowMs)
   const attempt = view.lastAutomaticAttempt
-  const today = view.latest?.datasets.TODAY as PilotDataset | undefined
-  const yesterday = view.latest?.datasets.YESTERDAY as PilotDataset | undefined
+  const today = view.latest?.datasets.TODAY as MeituanCardDataset | undefined
+  const yesterday = view.latest?.datasets.YESTERDAY as MeituanCardDataset | undefined
   const currentToday = today?.provider === 'MEITUAN' && today.period === 'TODAY'
     && today.publicationStatus === 'VERIFIED_LIVE' && today.businessDate === day
     && validTime(today.observedAt) !== null && shanghaiDay(validTime(today.observedAt)!) === day
@@ -90,14 +53,14 @@ export function MeituanCloudPilotSummaryView({ view, nowMs = Date.now() }: {
         <h3>今日实时 · 已核验来源日期</h3>
         <p role="status">{status('TODAY')}{todayStale ? '；快照已过时，等待下一轮采集' : ''}</p>
         {currentToday ? <><p>采集于 {displayTime(today.observedAt)} · 平台更新于 {displayTime(today.sourceUpdatedAt)}（北京时间）</p>
-          <PilotCards dataset={today} /></> : <p>今日尚无经核验的实时卡片。</p>}
+          <MeituanMetricCards className="meituan-cloud-pilot-metrics" dataset={today} today /></> : <p>今日尚无经核验的实时卡片。</p>}
       </div>
       <div className="meituan-cloud-pilot-section">
         <h3>平台“昨日”卡片 · 来源营业日待核验</h3>
         <p role="status">{status('HISTORICAL')}</p>
         {currentYesterday ? <><p>采集于 {displayTime(yesterday.observedAt)}（北京时间）
           {yesterday.sourceUpdatedAtText ? ` · 平台原始更新时间：${yesterday.sourceUpdatedAtText}` : ''}；平台未提供可核验的营业日，本组仅供试点对照。</p>
-          <PilotCards dataset={yesterday} /></> : <p>今日尚无新采集的“昨日”卡片；历史快照不作为昨日数据展示。</p>}
+          <MeituanMetricCards className="meituan-cloud-pilot-metrics" dataset={yesterday} today={false} /></> : <p>今日尚无新采集的“昨日”卡片；历史快照不作为昨日数据展示。</p>}
       </div>
     </>}
   </section>

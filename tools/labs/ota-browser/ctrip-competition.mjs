@@ -1,0 +1,225 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { CTRIP_DATA_RECIPES, ctripDataWindow, dataAssert } from './ctrip-data-contract.mjs'
+
+// Only the visible eBooking reports have been verified for these two metrics.
+// The live visitor query and historical order series have different scopes.
+const origin = 'https://ebooking.ctrip.com'
+const reports = {
+  detailConversion: { title: '经营对比', periods: ['实时', '今日实时'], labels: ['APP详情页转化率'] },
+  yesterdayExposure: { title: 'APP流量转化对比', periods: ['昨日', '昨天'],
+    labels: ['列表曝光', '列表曝光人数', 'APP列表曝光', 'APP列表曝光人数'] },
+}
+const exposureRate = ['曝光转化率', '列表曝光转化率', '曝光至详情页转化率']
+const columns = {
+  own: ['本店', '本店数据', '本酒店', '我的酒店'],
+  peer: ['竞争圈均值', '竞争圈平均值', '竞争圈平均', '同行均值', '同行平均'],
+  rank: ['排名', '名次', '竞争圈排名', '本店排名', '本店在竞争圈排名'],
+}
+const blank = value => /^(?:—|--?|\u2013|暂无数据|暂无|未提供)$/.test(value)
+const scalar = (text, percent, integer = false) => {
+  if (typeof text !== 'string' || text.length > 32) return null
+  const match = percent ? /^(\d+(?:\.\d+)?)%$/.exec(text)
+    : /^((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?)人?$/.exec(text)
+  if (!match) return null
+  const value = Number(match[1].replaceAll(',', ''))
+  return value <= (percent ? 100 : Number.MAX_SAFE_INTEGER) && (!integer || Number.isSafeInteger(value)) ? value : null
+}
+const position = text => {
+  const match = typeof text === 'string' && /^(?:第)?([1-9]\d{0,6})(?:名|位)?$/.exec(text)
+  return match ? Number(match[1]) : null
+}
+const updatedAt = (stamp, date, observed, live) => {
+  if (!stamp) return null
+  const match = /^(?:(\d{4}-\d\d-\d\d) )?([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/.exec(stamp)
+  dataAssert(match, 'CTRIP_DATA_DATE_MISMATCH')
+  if (!live && !match[1]) return null
+  const day = match[1] || date
+  const value = new Date(day + 'T' + match[2] + ':' + match[3] + ':' + (match[4] || '00') + '+08:00')
+  dataAssert(Number.isFinite(+value) && value <= observed && ctripDataWindow(value).today === day
+    && (live ? day === date : day >= date), 'CTRIP_DATA_DATE_MISMATCH')
+  return value.toISOString()
+}
+
+export const normalizeCtripCompetition = (report, { metric, hotelId, window, observed }) => {
+  const spec = reports[metric], live = metric === 'detailConversion'
+  dataAssert(spec && report?.title === spec.title && Array.isArray(report.rows))
+  dataAssert(report.hotelId === hotelId && /^[1-9]\d{0,14}$/.test(hotelId), 'CTRIP_DATA_SCOPE_MISMATCH')
+  const current = ctripDataWindow(observed), date = live ? current.today : current.endDate
+  dataAssert(current.today === window.today && current.endDate === window.endDate
+    && spec.periods.includes(report.period) && (!report.dates?.length || report.dates.every(day => day === date)),
+  'CTRIP_DATA_DATE_MISMATCH')
+  const sourceUpdatedAt = updatedAt(report.updated, date, observed, live)
+  const matching = report.rows.filter(row => spec.labels.includes(row.label))
+  dataAssert(matching.length === 1)
+  const [row] = matching
+  if (blank(row.own)) return null
+  const value = scalar(row.own, live, !live)
+  dataAssert(value != null)
+  const result = { date, value, rank: position(row.rank), peer: scalar(row.peer, live),
+    observedAt: observed.toISOString(), sourceUpdatedAt }
+  const notProvided = ['peer', 'rank'].filter(key => blank(row[key]))
+  if (notProvided.length) result.notProvided = notProvided
+  if (!live) {
+    const rates = report.rows.filter(item => exposureRate.includes(item.label))
+    const rate = rates.length === 1 ? rates[0] : null
+    result.conversionPercent = scalar(rate?.own, true)
+    result.peerConversionPercent = scalar(rate?.peer, true)
+    if (blank(rate?.own)) result.conversionUnavailable = true
+    if (blank(rate?.peer)) result.peerConversionUnavailable = true
+  }
+  return result
+}
+
+// Runs in the report page. Only explicitly labelled scalar cells leave the
+// browser. No whole table, document text, other hotels or links are returned.
+function inspectReport(heading, { title, periods, labels, rates, columns, select, origin }) {
+  const visible = node => node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'
+  const compact = node => node.innerText?.replace(/\s+/gu, '') || ''
+  const all = (node, css) => [...node.querySelectorAll(css)].filter(visible)
+  if (location.origin !== origin || !location.pathname.startsWith('/datacenter/') || compact(heading) !== title) return null
+  const hotels = all(document, 'a.he-ctrip-hotel-title-link')
+  const hotelId = hotels.length === 1 && /^https:\/\/hotels\.ctrip\.com\/hotels\/([1-9]\d{0,14})\.html(?:[?#]|$)/.exec(hotels[0].href)?.[1]
+  if (!hotelId) return null
+  const active = node => {
+    for (let n = node; n && compact(n) === compact(node); n = n.parentElement) {
+      if (n.matches('[aria-selected=true],[aria-pressed=true],[aria-checked=true],:checked')
+        || /(?:^|[-_\s])(active|selected|checked|current)(?:$|[-_\s])/.test(n.className)
+        || n.querySelector('input:checked')) return true
+    }
+    return false
+  }
+  const elements = 'button,a,li,span,label,div,strong,td,th,p,[role=tab],[role=radio]'
+  const named = (root, names) => all(root, elements).filter(node => names.includes(compact(node))
+    && ![...node.children].some(child => visible(child) && compact(child) === compact(node)))
+  let region = heading.parentElement, controls
+  for (; region && region !== document.body; region = region.parentElement) {
+    controls = named(region, periods)
+    if (controls.length) break
+  }
+  if (controls?.length !== 1 || region === document.body) return null
+  const [period] = controls
+  if (select) return active(period) ? null : period
+  while (!named(region, labels).length) {
+    region = region.parentElement
+    if (!region || region === document.body || named(region, periods).length !== 1) return null
+  }
+  if (all(region, '[aria-busy=true],[role=progressbar]').length
+    || named(region, ['去哪儿', '同程', '合计', '全部平台']).some(active)) return null
+  const dates = all(region, 'input[type=date],input[type=text],input[readonly]').flatMap(n =>
+    (n.value.match(/20\d\d[-/]\d\d[-/]\d\d/g) || []).map(d => d.replaceAll('/', '-')))
+  const stamps = [...region.innerText.matchAll(/(?:数据更新至|更新时间|更新于|数据截至)[：:\s]*((?:20\d\d-\d\d-\d\d )?\d\d:\d\d(?::\d\d)?)/gu)]
+  if (stamps.length > 1) return null
+  const rows = [], accepted = [...labels, ...rates]
+  const clean = value => /^(?:[第\d,.\-—–%人名位]{1,32}|暂无数据|暂无|未提供)$/.test(value) ? value : null
+  // Support either metric rows or metric columns, always keyed by their own
+  // header. Never take the next numeric cell or a neighbouring visitor rank.
+  const scan = matrix => {
+    const [header] = matrix
+    const fields = Object.entries(columns).map(([key, aliases]) =>
+      [key, header.flatMap((name, i) => aliases.includes(name) ? [i] : [])])
+    if (fields[0][1].length !== 1) return
+    for (const cells of matrix.slice(1)) {
+      const labels = cells.filter(value => accepted.includes(value))
+      if (labels.length !== 1) continue
+      const row = { label: labels[0] }
+      for (const [field, indexes] of fields) {
+        if (indexes.length === 1) row[field] = clean(cells[indexes[0]])
+      }
+      rows.push(row)
+    }
+  }
+  for (const table of all(region, 'table,[role=table],[role=grid]')) {
+    const matrix = all(table, 'tr,[role=row]').map(n =>
+      all(n, 'th,td,[role=columnheader],[role=rowheader],[role=cell],[role=gridcell]').map(compact))
+    if (matrix.length < 2 || !matrix[0].length || matrix.some(row => row.length !== matrix[0].length)) continue
+    scan(matrix)
+    scan(matrix[0].map((_, col) => matrix.map(row => row[col])))
+  }
+  // Card variant: require one metric and explicitly labelled values within
+  // the same card. Unlabelled positions are never assumed to be ranks.
+  for (const name of named(region, accepted)) {
+    if (name.closest('table,[role=table],[role=grid]')) continue
+    for (let card = name.parentElement; card && region.contains(card); card = card.parentElement) {
+      if (named(card, accepted).length !== 1) break
+      const row = { label: compact(name) }
+      const parts = card.innerText.split(/[\n\t：:]+/).map(s => s.replace(/\s+/gu, '')).filter(Boolean)
+      for (const [field, aliases] of Object.entries(columns)) {
+        const matches = parts.flatMap((text, i) => {
+          if (aliases.includes(text)) return [clean(parts[i + 1])]
+          const prefix = aliases.find(alias => text.startsWith(alias) && clean(text.slice(alias.length)))
+          return prefix ? [clean(text.slice(prefix.length))] : []
+        })
+        if (matches.length === 1) row[field] = matches[0]
+      }
+      if (row.own && (row.peer || row.rank)) { rows.push(row); break }
+    }
+  }
+  return { hotelId, title, period: active(period) ? compact(period) : null, rows, dates, updated: stamps[0]?.[1] || null }
+}
+
+const timeout = 4000
+const text = (page, label) => page.getByText(label, { exact: true }).filter({ visible: true })
+const waitForHotel = async (page, assertScope) => {
+  await page.locator('a.he-ctrip-hotel-title-link:visible').waitFor({ state: 'visible', timeout: 8000 })
+  await assertScope(true)
+}
+const competitionMenu = async (page, assertScope, name) => {
+  const menu = text(page, name)
+  if (!(await menu.count())) await text(page, '竞争圈动态').click({ timeout })
+  await menu.click({ timeout })
+  await waitForHotel(page, assertScope)
+}
+
+export const readCtripCompetition = async ({ page, metric, assertScope }) => {
+  const spec = reports[metric], live = metric === 'detailConversion'
+  dataAssert(spec && typeof page?.getByText === 'function')
+  const url = new URL(page.url())
+  dataAssert(url.origin === origin, 'CTRIP_DATA_SCOPE_MISMATCH')
+  // Enter through the existing verified flow report. Discover the competition
+  // overview from its visible navigation, never synthesize an API request.
+  if (!live || !url.pathname.startsWith('/datacenter/')) {
+    await page.goto(origin + CTRIP_DATA_RECIPES.traffic.page, { waitUntil: 'domcontentloaded', timeout: 12000 })
+    await waitForHotel(page, assertScope)
+  }
+  const heading = text(page, live ? '经营对比' : /^APP\s*流量转化对比$/u)
+  if (!live) await heading.waitFor({ state: 'visible', timeout }).catch(() => {})
+  if (live || !await heading.isVisible()) {
+    await competitionMenu(page, assertScope, '竞争圈概览')
+    if (!live) {
+      await heading.waitFor({ state: 'visible', timeout }).catch(() => {})
+      // A traffic ranking page alone is never evidence of exposure. Accept
+      // only the exact APP report with its own yesterday selector and row.
+      if (!await heading.isVisible()) {
+        await competitionMenu(page, assertScope, '竞争圈榜单')
+        await text(page, '流量排名').click({ timeout })
+      }
+    }
+  }
+  await heading.waitFor({ state: 'visible', timeout })
+  await text(page, live ? /^(?:今日)?实时$/u : /^(?:昨日|昨天)$/u).first().waitFor({ state: 'visible', timeout })
+  await waitForHotel(page, assertScope)
+  const options = { ...spec, columns, rates: live ? [] : exposureRate, origin }
+  const before = await heading.evaluate(inspectReport, options, { timeout })
+  const control = await heading.evaluateHandle(inspectReport, { ...options, select: true }, { timeout })
+  const change = control.asElement()
+  try {
+    if (change) {
+      await change.click({ timeout })
+      await waitForHotel(page, assertScope)
+    }
+  } finally { await control.dispose() }
+  let previous
+  for (let i = 0; i < 16; i++) {
+    await delay(250)
+    const report = await heading.evaluate(inspectReport, options, { timeout })
+    if (!report?.period || !report.rows.some(row => spec.labels.includes(row.label) && row.own)
+      || (change && JSON.stringify(report.rows) === JSON.stringify(before?.rows))) {
+      previous = null
+      continue
+    }
+    const current = JSON.stringify(report)
+    if (previous === current) return report
+    previous = current
+  }
+  throw new Error('CTRIP_DATA_READ_FAILED')
+}

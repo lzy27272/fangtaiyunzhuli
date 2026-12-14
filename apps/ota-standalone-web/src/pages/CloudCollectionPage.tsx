@@ -5,6 +5,7 @@ import { listOtaCloudAccounts, loadOtaCloudBrowsers, saveOtaCloudAccount,
 import { PlatformIcon } from '../components/ConsoleUi'
 import { cloudOperatingState, currentCloudDataView, verifiedMeituanToday } from '../domain/cloudOperatingData'
 import { OtaCloudBrowserPanel } from './OtaCloudBrowserPanel'
+import { ChannelHistoryPanel } from './ChannelHistoryPanel'
 import { previousDayGoodCount } from './otaReviewDashboard'
 
 export type CollectionTab = 'overview' | 'config' | 'records' | 'settings'
@@ -25,8 +26,20 @@ type ChannelRow = { hotel: SimulationHotelView; platformCode: OtaCloudPlatformCo
 type Selection = { hotelId: string; platformCode: OtaCloudPlatformCode }
 
 const context = (hotel: SimulationHotelView) => ({ tenantId: hotel.tenantId, hotelId: hotel.hotelId })
+const historyKey = (row: ChannelRow) => [row.hotel.tenantId, row.hotel.hotelId, row.platformCode].join(':')
+const hasHistory = (row: ChannelRow) => !loginOnlyPlatform(row.platformCode) && row.view?.binding?.propertyName?.trim()
+  && row.hotel.lifecycleStatus !== 'DELETED'
 const timestamp = (value?: string | null) => value && Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '尚无记录'
+const jointMetricStatus = (view?: OtaCloudBrowserView) => {
+  if (view?.metricHistoryError) return '指标历史保存失败'
+  if (!view?.jointMetricsEnabled) return null
+  const attempt = view.lastMetricAttempt
+  if (!attempt) return '联合指标 · 尚无记录'
+  const state = { RUNNING: '读取中', SUCCESS: '已更新', PARTIAL: '部分已更新', FAILED: '读取失败',
+    RETRY: '等待重试', WRITE_FAILED: '保存失败' }[attempt.status]
+  return '联合指标 · ' + state + ' · ' + timestamp(attempt.finishedAt ?? attempt.attemptedAt)
+}
 const shanghaiDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
 const verifiedDatasets = (view?: OtaCloudBrowserView, nowMs = Date.now()) => {
   if (!view?.binding?.propertyName?.trim() || !Number.isFinite(nowMs) || loginOnlyPlatform(view.platformCode)) return []
@@ -159,6 +172,8 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
   const [platformFilter, setPlatformFilter] = useState<OtaCloudPlatformCode | ''>('')
   const [selected, setSelected] = useState<Selection | null>(null)
   const [editing, setEditing] = useState<Selection | null>(null)
+  const [history, setHistory] = useState<string | null>(null)
+  const historyTrigger = useRef<HTMLButtonElement>(null)
   const detailRef = useRef<HTMLElement>(null)
   const editorRef = useRef<HTMLDivElement>(null)
   const returnScrollY = useRef<number | null>(null)
@@ -180,6 +195,9 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
   })
   const shown = rows.filter(row => (!hotelFilter || row.hotel.hotelId === hotelFilter)
     && (!platformFilter || row.platformCode === platformFilter))
+  const archived = tab === 'records' && history ? shown.find(row => historyKey(row) === history && hasHistory(row)
+    && hotels.some(hotel => hotel.tenantId === row.hotel.tenantId && hotel.hotelId === row.hotel.hotelId)) : null
+  useEffect(() => { setHistory(null) }, [tab, hotelFilter, platformFilter])
   const active = selected && rows.find(row => row.hotel.hotelId === selected.hotelId && row.platformCode === selected.platformCode)
   const editor = editing && rows.find(row => row.hotel.hotelId === editing.hotelId && row.platformCode === editing.platformCode)
   const waiting = rows.find(row => row.hotel.collectionEnabled && !row.accountError && !row.cloudError
@@ -227,12 +245,21 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
         : <OtaCloudBrowserPanel key={`${active.hotel.tenantId}:${active.hotel.hotelId}:${active.platformCode}`} context={context(active.hotel)} canConfigure={canConfigure}
             platformFilter={active.platformCode} autoOpen={canConfigure && active.platformCode !== 'MEITUAN'} credentialsConfigured={active.account?.credentialsConfigured}
             onOpenAccountSettings={() => edit(active)} />}</section> : null}
-    {!loading && tab === 'records' ? <section className="cloud-collection-card"><h2>最近一轮采集</h2><p>仅显示各渠道最近一次自动任务，不代表完整历史记录。</p>
+    {!loading && archived && (archived.platformCode === 'MEITUAN' || archived.platformCode === 'CTRIP')
+      ? <ChannelHistoryPanel key={history} context={context(archived.hotel)} platform={archived.platformCode}
+          title={archived.hotel.hotelCode + ' ' + archived.hotel.hotelName + ' · ' + NAMES[archived.platformCode]}
+          onClose={() => { setHistory(null); historyTrigger.current?.focus() }} /> : null}
+    {!loading && tab === 'records' ? <section className="cloud-collection-card"><h2>最近一轮采集</h2><p>下表显示各渠道最近一次自动任务。已绑定的美团、携程渠道可按日期查看指标历史。</p>
       <div className="cloud-collection-table-wrap"><table><thead><tr><th>门店 / 平台</th><th>最近任务</th><th>结果</th><th>来源状态</th><th>操作</th></tr></thead><tbody>{shown.map(row => { const attempt = row.view?.lastAutomaticAttempt
+        const joint = jointMetricStatus(row.view)
         return <tr key={`${row.hotel.hotelId}:${row.platformCode}`}><td>{row.hotel.hotelCode} {row.hotel.hotelName} · {NAMES[row.platformCode]}</td><td>{row.cloudError ? '读取失败' : timestamp(attempt?.finishedAt ?? attempt?.attemptedAt)}</td>
-          <td>{row.cloudError ? '状态待确认' : loginOnlyPlatform(row.platformCode) ? '登录接入测试中' : attempt ? ({ SUCCESS: '本轮成功', PARTIAL: '本轮部分成功', FAILED: '本轮失败', RUNNING: '正在运行' } as const)[attempt.status] : '暂无最近一轮任务'}</td>
+          <td>{row.cloudError ? '状态待确认' : loginOnlyPlatform(row.platformCode) ? '登录接入测试中' : attempt ? ({ SUCCESS: '本轮成功', PARTIAL: '本轮部分成功', FAILED: '本轮失败', RUNNING: '正在运行' } as const)[attempt.status] : '暂无最近一轮任务'}
+            {joint ? <small className="cloud-collection-code">{joint}</small> : null}</td>
           <td>{loginOnlyPlatform(row.platformCode) ? '经营数据采集待适配' : attempt?.errorCode ?? (attempt?.sources ? Object.entries(attempt.sources).map(([key, value]) => `${DATASETS[key] ?? key}：${value?.status ?? '待核'}`).join('；') : '—')}</td>
-          <td><button className="row-action" type="button" onClick={() => open(row)}>查看来源</button></td></tr> })}</tbody></table></div></section>
+          <td><button className="row-action" type="button" onClick={() => open(row)}>查看来源</button>
+            {hasHistory(row) ? <button className="row-action" type="button" aria-expanded={archived === row}
+              onClick={event => { historyTrigger.current = event.currentTarget; setHistory(archived === row ? null : historyKey(row)) }}>
+              {archived === row ? '收起历史' : '指标历史'}</button> : null}</td></tr> })}</tbody></table></div></section>
       : !loading ? <section className="cloud-collection-card"><div className="cloud-collection-card-head"><div><h2>{tab === 'settings' ? '渠道账号与启用状态' : '渠道采集状态'}</h2><p>读取失败与未配置分别显示；账号密码不回显。</p></div>
         <a href="https://www.sfgzt.cn/ota-collector/" target="_blank" rel="noopener noreferrer">打开原采集助手</a></div>
         <div className="cloud-collection-table-wrap"><table><thead><tr><th>门店</th><th>平台</th><th>登录与门店</th><th>已核验数据</th><th>当前状态</th><th>操作</th></tr></thead><tbody>{shown.map(row => {

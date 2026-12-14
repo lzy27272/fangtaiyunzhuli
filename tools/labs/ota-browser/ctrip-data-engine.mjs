@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
+import { readCtripCompetition, normalizeCtripCompetition } from './ctrip-competition.mjs'
 import { CTRIP_DATA_RECIPES as RECIPES, dataAssert, ctripDataWindow, shiftDay,
   normalizeCtripCatalog, inventoryQuery, normalizeCtripInventory, normalizeCtripReviews,
   ctripOrderQuery, normalizeCtripOrderPage, ctripFailureDiagnostics, aggregateCtripOrders,
@@ -11,6 +12,7 @@ const ERROR_CODES = new Set(['CTRIP_DATA_SCHEMA_CHANGED', 'CTRIP_DATA_PROVIDER_R
   'CTRIP_DATA_READ_FAILED', 'CTRIP_DATA_CANCELLED', 'CTRIP_DATA_RESPONSE_TOO_LARGE'])
 export const ctripDataError = error => ERROR_CODES.has(error?.message) ? error.message : 'CTRIP_DATA_READ_FAILED'
 const fatal = error => ['CTRIP_DATA_SCOPE_MISMATCH', 'CTRIP_DATA_LOGIN_REQUIRED', 'CTRIP_DATA_CANCELLED'].includes(error?.message)
+  || /^OTA_CLOUD_/.test(error?.message)
 
 // No cookies, authentication headers, browser storage, copied request bodies or
 // anti-bot parameters are extracted. Fetch runs inside the existing own profile.
@@ -101,6 +103,7 @@ export const rediscoverCtripData = async (page, recipe, assertScope, expectedBod
 
 export const collectCtripData = async ({ page, hotelId, profileId, assertScope, now = () => new Date(),
   progress = () => {}, saveRecipe = async () => {}, read = fetchCtripData,
+  liveOnly = false, includeCompetition = true, includeYesterdayExposure = true, readCompetition = readCtripCompetition,
   discover = rediscoverCtripData, pace = () => delay(200), maxPages = 300 } = {}) => {
   const window = ctripDataWindow(now())
   const result = { version: 1, hotelId, profileId, startedAt: now().toISOString(),
@@ -170,7 +173,7 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
   }
   await assertScope()
   let catalog
-  await dataset('inventory', async () => {
+  if (!liveOnly) await dataset('inventory', async () => {
     // The official catalog POST has NO body. Some routes also require page-managed
     // context; if a direct query returns empty, observe the normal page response.
     catalog = await query('catalog', null, normalizeCtripCatalog)
@@ -188,7 +191,7 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
     }
     return { ...inventoryWindow, scope: 'CHANNEL_ROOM_STATUS', rooms }
   })
-  await dataset('reviews', async () => {
+  if (!liveOnly) await dataset('reviews', async () => {
     // Scope response is projected immediately; review text and reviewer identities
     // are deliberately discarded before returning from this operation.
     const scope = await query('reviewScope', { keyWord: '', pageIndex: 1, commentStatus: '', isNeedTranslate: false,
@@ -206,15 +209,59 @@ export const collectCtripData = async ({ page, hotelId, profileId, assertScope, 
     })
     return query('reviews', { channelSources: ['trip'] }, counts => normalizeCtripReviews(rating, counts, scope, hotelId))
   })
+  let trafficFailure
   await dataset('traffic', async () => {
-    const live = await query('liveTraffic', {}, normalizeCtripLiveTraffic)
-    const series = async dataType => query('traffic', { platform: 'Ctrip', channelType: '0',
-      startDate: window.startDate, endDate: window.endDate, dateDimension: '0', dataType },
-    root => normalizeCtripTraffic(root, window))
-    return { platform: 'Ctrip', live, startDate: window.startDate, endDate: window.endDate,
-      own: await series(0), competitorAverage: await series(3) }
+    const data = { platform: 'Ctrip', competitionStatus: {} }
+    const attempt = async operation => {
+      try { return await operation() }
+      catch (error) {
+        if (fatal(error)) throw error
+        trafficFailure ??= ctripDataError(error)
+      }
+    }
+    const visitors = await attempt(() => query('liveTraffic', {}, normalizeCtripLiveTraffic))
+    const observed = now()
+    dataAssert(ctripDataWindow(observed).today === window.today, 'CTRIP_DATA_DATE_MISMATCH')
+    if (visitors) data.live = { ...visitors, date: window.today, observedAt: observed.toISOString(), sourceUpdatedAt: null }
+    if (!liveOnly) {
+      data.startDate = window.startDate
+      data.endDate = window.endDate
+      const series = dataType => query('traffic', { platform: 'Ctrip', channelType: '0',
+        startDate: window.startDate, endDate: window.endDate, dateDimension: '0', dataType },
+      root => normalizeCtripTraffic(root, window))
+      data.own = await attempt(() => series(0))
+      data.competitorAverage = await attempt(() => series(3))
+    }
+    // Competition reports are optional, independently dated and validated. A
+    // missing report must never erase visitors or a successful 30-day series.
+    for (const metric of ['yesterdayExposure', 'detailConversion']) {
+      if (!includeCompetition || (metric === 'yesterdayExposure' && !includeYesterdayExposure)) {
+        data.competitionStatus[metric] = 'NOT_REQUESTED'
+        continue
+      }
+      await assertScope()
+      try {
+        const report = await readCompetition({ page, metric, window, assertScope })
+        const value = normalizeCtripCompetition(report, { metric, hotelId, window, observed: now() })
+        data.competitionStatus[metric] = value ? 'COMPLETE' : 'NOT_PROVIDED'
+        if (!value) continue
+        if (metric === 'detailConversion') {
+          data.live ??= { scope: 'TODAY_LIVE', date: window.today }
+          data.live.detailConversion = value
+        } else data.yesterdayExposure = value
+      } catch (error) {
+        if (fatal(error)) throw error
+        data.competitionStatus[metric] = 'READ_FAILED'
+      } finally { await assertScope(true) }
+    }
+    dataAssert(ctripDataWindow(now()).today === window.today, 'CTRIP_DATA_DATE_MISMATCH')
+    dataAssert(data.live || data.yesterdayExposure || data.own || data.competitorAverage, trafficFailure)
+    return data
   })
-  for (const basis of ['OrderDate', 'ArrivalDate']) {
+  if (trafficFailure && result.datasets.traffic.data) {
+    Object.assign(result.datasets.traffic, { status: 'PARTIAL', error: trafficFailure })
+  }
+  for (const basis of liveOnly ? [] : ['OrderDate', 'ArrivalDate']) {
     const key = basis === 'OrderDate' ? 'ordersByBooking' : 'ordersByArrival'
     await dataset(key, async () => {
       // A missing catalog is unavailable scope evidence, not evidence of another

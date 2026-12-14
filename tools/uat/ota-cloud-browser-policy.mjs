@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { validMetricDay } from './ota-channel-metrics.mjs'
 import { createMeituanLoginNetwork, MEITUAN_LOGIN_PORTAL_URL } from '../labs/ota-browser/meituan-login-network.mjs'
 import { fliggyCloudCapability, fliggyCloudNetworkAllowed } from '../labs/ota-browser/fliggy-cloud-adapter.mjs'
 import { DOUYIN_CLOUD_PORTAL, douyinCloudNetworkAllowed } from '../labs/ota-browser/douyin-cloud-data.mjs'
@@ -89,7 +90,7 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary'].includes(body.action)
+    || !uuid.test(body.actorId ?? '') || !['status', 'metric-history', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary'].includes(body.action)
     || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
@@ -97,6 +98,13 @@ export const validateCloudEnvelope = (body) => {
   const dayClose = body.action === 'forecast-day-close'
   const review = body.action === 'review-summary'
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
+  if (body.action === 'metric-history') {
+    allowed.add('businessDate')
+    allowed.delete('sessionId')
+    if (!['MEITUAN', 'CTRIP'].includes(pilot.platformCode) || !validMetricDay(body.businessDate)) {
+      throw new Error('OTA_CLOUD_REQUEST_INVALID')
+    }
+  }
   if (pilot.store) allowed.add('store')
   if (body.action === 'input') { allowed.add('sequence'); allowed.add('input') }
   if (body.action === 'fill-login') allowed.add('credentials')
@@ -123,7 +131,7 @@ export const validateCloudEnvelope = (body) => {
     || new Date(body.businessDate).toISOString().slice(0, 10) !== body.businessDate)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
-  if (!backgroundForecast && !backgroundReview && !['status', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
+  if (!backgroundForecast && !backgroundReview && !['status', 'metric-history', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
     throw new Error('OTA_CLOUD_SESSION_REQUIRED')
   }
   if (body.action === 'input') {

@@ -425,6 +425,13 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .cloud-collection-code { display: block; max-width: 230px; margin-top: 4px; color: var(--console-muted); font-size: .66rem; overflow-wrap: anywhere; }
 .cloud-collection-detail-head { align-items: flex-start; margin-bottom: 16px; }
 .cloud-collection-detail, .cloud-collection-editor-focus { scroll-margin-top: 84px; }
+.channel-history .cloud-collection-toolbar label { max-width: 190px; }
+.channel-history input { min-height: 40px; padding: 6px 10px; border: 1px solid var(--console-line-strong); border-radius: 6px; color: var(--console-text); background: #fff; }
+.channel-history p { margin: 10px 0; color: var(--console-muted); font-size: .8rem; }
+.channel-history p[role="alert"] { color: var(--console-error); }
+.channel-history details { border-top: 1px solid var(--console-line); }
+.channel-history summary { padding: 13px 0; color: var(--console-green-dark); font-size: .82rem; font-weight: 700; cursor: pointer; }
+.channel-history .cloud-collection-table-wrap { margin: 0 0 14px; font-variant-numeric: tabular-nums; }
 .cloud-collection-editor-focus { display: grid; gap: 10px; min-width: 0; max-width: 100%; }
 .cloud-collection-editor-focus > .quiet-button { justify-self: end; }
 .cloud-collection-editor { display: grid; gap: 14px; }

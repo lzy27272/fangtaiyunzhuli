@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { createCloudBrowserManager, inspectCloudHotel, cloudBrowserEnvironment, collectForecastSource } from '../../../tools/uat/ota-cloud-browser.mjs'
 import { CLOUD_FORECAST_ACTOR_ID, CLOUD_SOURCE_ACTOR_ID, CLOUD_PILOTS, cloudNetworkAllowed, cloudPilotFor, cloudProfileId, cloudError,
   cloudScopesForHotel, validateCloudInput, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
-import { meituanRealtimeTimestamp } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
+import { meituanRealtimeTimestamp, projectMeituanLiveComparisonCards } from '../../../tools/labs/ota-browser/meituan-forecast-source.mjs'
 import { summarizeMeituanCommentPages } from '../../../tools/uat/meituan-comment-browser-collector.mjs'
 import { queryCloudHotelActive } from '../../../tools/uat/ota-cloud-hotel-active.mjs'
 
@@ -853,7 +853,9 @@ test('manual and scheduled live cards attach peers only to the same metric, valu
       comparisons: mode === 'UNAVAILABLE' ? null : { period: 'LIVE',
         businessDate: mode === 'WRONG_DATE' ? '2026-12-08' : businessDate,
         observedAt: new Date(clock).toISOString(), sourceUpdatedAt: mode === 'WRONG_MINUTE'
-          ? new Date(clock - 120_000).toISOString() : updated, cards },
+          ? new Date(clock - 120_000).toISOString() : updated, cards,
+        rates: [{ id: 'PAY_ORDER_CNT_UV', label: '支付转化率', source: 'PLATFORM', value: 15,
+          displayValue: '15', suffix: '%', rank: { position: 14, peers: 21 }, comparisons: [] }] },
       comparisonsIssue: mode === 'UNAVAILABLE' ? 'MEITUAN_DATA_HTTP_403' : null }
     } })
   try {
@@ -867,6 +869,7 @@ test('manual and scheduled live cards attach peers only to the same metric, valu
       await delay(10)
     }
     assert.deepEqual(manual.latest.datasets.TODAY.cards.map(card => card.rank.position), [4, 5, 6])
+    assert.deepEqual(manual.latest.datasets.TODAY.rates.map(rate => rate.rank?.position), [undefined, 14])
     await f.manager.execute(request(pilot, { action: 'close', sessionId: opened.sessionId }))
     for (const scenario of ['VALID', 'WRONG_METRIC', 'WRONG_DATE', 'WRONG_MINUTE', 'WRONG_VALUE', 'UNAVAILABLE']) {
       mode = scenario
@@ -874,6 +877,8 @@ test('manual and scheduled live cards attach peers only to the same metric, valu
       const { latest } = await f.manager.execute(request(pilot))
       const cards = latest.datasets.TODAY.cards
       assert.deepEqual(cards.map(card => card.value), [100, 20, 3])
+      assert.deepEqual(latest.datasets.TODAY.rates.map(rate => rate.id), mode === 'VALID'
+        ? ['EXPOSURE_TO_BROWSE', 'PAY_ORDER_CNT_UV'] : ['EXPOSURE_TO_BROWSE'])
       if (mode === 'VALID') {
         assert.deepEqual(cards.map(card => card.rank.position), [4, 5, 6])
         assert.equal(cards[0].suffix, '次')
@@ -1243,6 +1248,39 @@ const forecastRecoveryFixture = async (options = {}) => {
   } }
 }
 
+test('live business payment rank stays separate from count rank and cannot leak into a later snapshot', async () => {
+  const result = forecastRecoveryResult()
+  Object.assign(result.live, { exposure: 1681, browse: 186, paid: 17 })
+  const rows = [
+    ['EXPOSURE_UV', '曝光人数', '1681', '次', '13/21', '2279.05'],
+    ['INTENTION_UV', '浏览人数', '186', '人', '13/21', '243.95'],
+    ['PAY_ORDER_CNT', '支付订单数', '17', '单', '10/21', '17.14'],
+    ['PAY_ORDER_CNT_UV', '支付转化率', '9.14', '%', '4/21', '7.00'],
+  ].map(([id, title, value, suffix, rank, mean]) => ({ id, title, value, suffix, extAttrs: [
+    { key: 'TEXT', name: '同行排名', values: [rank] }, { key: 'TEXT', name: '同行均值', values: mean },
+  ] }))
+  result.comparisons = projectMeituanLiveComparisonCards({ status: 0,
+    data: { rtDataUpdateTime: '数据更新时间：2026/12/09 10:26', cards: rows } }, result.live.observedAt)
+  const f = await forecastRecoveryFixture({ readForecast: async () => result })
+  try {
+    const { cards, rates } = (await f.collect()).latest.datasets.TODAY
+    assert.deepEqual(cards.map(card => card.rank.position), [13, 13, 10])
+    assert.deepEqual(rates, [
+      { id: 'EXPOSURE_TO_BROWSE', label: '曝光至浏览转化率', value: 11.06, displayValue: '11.06',
+        suffix: '%', source: 'CALCULATED', rank: null, comparisons: [] },
+      { id: 'PAY_ORDER_CNT_UV', label: '支付转化率', value: 9.14, displayValue: '9.14',
+        suffix: '%', source: 'PLATFORM', rank: { position: 4, peers: 21 },
+        comparisons: [{ kind: 'TEXT', label: '同行均值', values: ['7.00'] }],
+        peerSourceUpdatedAt: result.live.sourceUpdatedAt },
+    ])
+    delete result.comparisons.rates
+    assert.deepEqual((await f.collect()).latest.datasets.TODAY.rates, [rates[0]])
+    result.live.browse = 0
+    result.live.paid = 0
+    assert.equal((await f.collect()).latest.datasets.TODAY.rates[0].value, 0)
+  } finally { await f.cleanup() }
+})
+
 test('forecast recovery reloads once after an initial timeout and records recovery separately', async () => {
   let reads = 0, reloads = 0, recovered = false
   const f = await forecastRecoveryFixture({ readForecast: async ({ scope, includeBooking, includeComparisons, assertScope }) => {
@@ -1265,6 +1303,7 @@ test('forecast recovery reloads once after an initial timeout and records recove
     assert.equal(reads, 2)
     assert.equal(reloads, 1)
     assert.deepEqual(state.latest.datasets.TODAY.cards.map(card => card.value), [0, 0, 0])
+    assert.deepEqual(state.latest.datasets.TODAY.rates, [])
     assert.equal(state.latest.datasets.BOOKING_HOURS.data.hours.length, 24)
     assert.deepEqual(state.latest.sourceRecovery.FORECAST, { retryCount: 1, firstErrorCode: 'OTA_CLOUD_TIMEOUT',
       attemptedAt: new Date(forecastRecoveryClock).toISOString() })

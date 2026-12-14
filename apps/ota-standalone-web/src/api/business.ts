@@ -1549,6 +1549,13 @@ export interface OtaCloudBrowserView {
     errorCode?: string
     sources?: Record<string, { status: 'NOT_RUN' | 'CAPTURED_UNVERIFIED' | 'SUCCESS' | 'SKIPPED_CURRENT' | 'PARTIAL' | 'FAILED'; errorCode?: string; updatedAt?: string }>
   } | null
+  jointMetricsEnabled?: boolean
+  metricHistoryError?: boolean
+  lastMetricAttempt?: {
+    attemptedAt: string
+    finishedAt?: string
+    status: 'RUNNING' | 'SUCCESS' | 'PARTIAL' | 'FAILED' | 'RETRY' | 'WRITE_FAILED'
+  } | null
   automationEnabled: boolean
   alertsEnabled: boolean
 }

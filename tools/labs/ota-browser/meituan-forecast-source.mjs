@@ -247,6 +247,43 @@ const liveComparisonCards = [
   ['PAY_ORDER_CNT', '支付订单数', '单'],
 ]
 
+const parseRank = raw => {
+  const match = typeof raw === 'string' && /^(\d+)\/(\d+)$/u.exec(raw)
+  if (!match) return null
+  const position = Number(match[1]), peers = Number(match[2])
+  return Number.isSafeInteger(position) && Number.isSafeInteger(peers)
+    && position > 0 && peers >= position ? { position, peers } : null
+}
+
+// The basic-business card reports percentages, e.g. "9.14" with a "%" suffix.
+// Read the rank and peer mean only from this card, independently of the payment count.
+const paymentRates = cards => {
+  const matches = cards.filter(row => row?.id === 'PAY_ORDER_CNT_UV')
+  const card = matches[0]
+  if (matches.length !== 1 || card.title !== '支付转化率' || card.suffix !== '%'
+    || (card.unit != null && card.unit !== '')) return []
+  const percent = raw => (typeof raw === 'string' || typeof raw === 'number')
+    && /^\d{1,3}(?:\.\d{1,2})?$/u.test(String(raw)) && Number(raw) <= 100
+  if (!percent(card.value)) return []
+  const attrs = Array.isArray(card.extAttrs) && card.extAttrs.length <= 10 ? card.extAttrs : []
+  const readText = (name, allowedUnit) => {
+    const entries = attrs.filter(item => item?.name === name)
+    const attr = entries[0]
+    if (entries.length !== 1 || attr.key !== 'TEXT'
+      || (attr.unit != null && attr.unit !== '' && attr.unit !== allowedUnit)) return null
+    const values = Array.isArray(attr.values) ? attr.values : [attr.values]
+    return values.length === 1 && typeof values[0] === 'string' ? values[0] : null
+  }
+  const rankText = readText('同行排名')
+  const rank = parseRank(rankText)
+  const mean = readText('同行均值', '%')?.replace(/%$/u, '')
+  const comparisons = percent(mean) ? [{ kind: 'TEXT', label: '同行均值', values: [mean] }] : []
+  const notProvided = [['rank', rankText], ['peer', mean]].filter(([, value]) => ['-', '—', '--'].includes(value))
+    .map(([field]) => field)
+  return [{ id: card.id, label: card.title, value: Number(card.value), displayValue: String(card.value),
+    suffix: '%', source: 'PLATFORM', rank, comparisons, ...(notProvided.length ? { notProvided } : {}) }]
+}
+
 export const projectMeituanLiveComparisonCards = (root, observedAt) => {
   const { cards, rtDataUpdateTime } = root?.data ?? {}
   if (root?.status !== 0 || !Array.isArray(cards) || cards.length > 50) {
@@ -292,17 +329,13 @@ export const projectMeituanLiveComparisonCards = (root, observedAt) => {
     if (ranks.length) {
       const rankText = ranks[0].values.length === 1 ? ranks[0].values[0] : null
       if (rankText !== null && !['-', '—', '--', ''].includes(rankText)) {
-        const match = /^(\d+)\/(\d+)$/u.exec(rankText)
-        if (!match) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
-        const position = Number(match[1]), peers = Number(match[2])
-        if (!Number.isSafeInteger(position) || !Number.isSafeInteger(peers)
-          || position < 1 || peers < position) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
-        rank = { position, peers }
+        rank = parseRank(rankText)
+        if (!rank) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
       } else if (rankText === null) throw new Error('MEITUAN_DATA_COMPARISON_RANK_UNVERIFIED')
     }
     return { id, label, value, displayValue: value === null ? null : String(value), suffix, rank, comparisons }
   })
-  return { ...clock, period: 'LIVE', cards: selected }
+  return { ...clock, period: 'LIVE', cards: selected, rates: paymentRates(cards) }
 }
 
 const readLiveBusinessResponse = async ({ frame, page, scope, now }) => {

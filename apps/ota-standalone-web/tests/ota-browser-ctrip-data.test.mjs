@@ -227,6 +227,19 @@ test('source errors rediscover once per endpoint; unknown schema cannot silently
   assert.equal(run.recipes.some(r => r.id === 'reviews'), false)
 })
 
+test('a malformed historical series keeps today visitors and the other series available', async () => {
+  const run = fixture({ read: async (id, body) => id === 'traffic' && body.dataType === 0 ? {} : undefined })
+  const result = await run.run()
+  const traffic = result.datasets.traffic
+  assert.equal(traffic.status, 'PARTIAL')
+  assert.equal(traffic.error, 'CTRIP_DATA_PROVIDER_REJECTED')
+  assert.equal(traffic.data.live.visitors, 40)
+  assert.equal(traffic.data.live.rank, 3)
+  assert.equal(traffic.data.own, undefined)
+  assert.equal(traffic.data.competitorAverage.length, 30)
+  assert.equal(result.datasets.ordersByBooking.status, 'COMPLETE')
+})
+
 test('bounded recovery works for a known read-only route without saving request secrets', async () => {
   let tries = 0
   const run = fixture({ read: async id => id === 'catalog' && ++tries === 1 ? {} : undefined })

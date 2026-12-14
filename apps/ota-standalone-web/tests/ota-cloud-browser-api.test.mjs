@@ -67,6 +67,17 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
       body: JSON.stringify({ username: 'cloud-test-viewer', password: 'example-Cloud-Viewer-Password-42' }) })
     const viewerAuth = { Authorization: `Bearer ${(await login.json()).accessToken}`, 'Content-Type': 'application/json' }
     assert.equal((await fetch(api + path, { headers: viewerAuth })).status, 200)
+    const history = path.replace('/ota-cloud-browser', '/ota-channel-history')
+    assert.equal((await fetch(api + history)).status, 401)
+    const readHistory = await fetch(api + history + '?date=2025-12-12', { headers: viewerAuth })
+    assert.equal(readHistory.status, 200)
+    assert.deepEqual((await readHistory.json()).data, [{ platformCode: 'CTRIP', businessDate: '2025-12-12',
+      status: 'UNAVAILABLE', live: [], daily: [] }])
+    for (const suffix of ['?date=2025-02-29', '?date=2099-01-01', '?date=2025-01-01&date=2025-01-02', '?hotelId=other']) {
+      assert.equal((await fetch(api + history + suffix, { headers: viewerAuth })).status, 400)
+    }
+    assert.equal((await fetch(api + history.replace('20000000-0000-4000-8000-000000000002', forecastHotelId),
+      { headers: viewerAuth })).status, 404)
     assert.equal((await fetch(api + path, { method: 'POST', headers: viewerAuth,
       body: JSON.stringify({ platformCode: 'CTRIP', action: 'open' }) })).status, 403)
     assert.equal((await fetch(api + path.replace('20000000-0000-4000-8000-000000000002', '20000000-0000-4000-8000-000000000001'),
@@ -199,7 +210,7 @@ test('cloud release packages only runtime sources and uses isolated local-socket
   const publish = await readFile(join(source, 'infra/ota-standalone-server/scripts/Publish-OtaStandaloneServer.ps1'), 'utf8')
   for (const file of ['ota-cloud-browser.mjs', 'ota-cloud-browser-client.mjs', 'ota-cloud-browser-worker.mjs', 'ota-cloud-browser-policy.mjs',
     'ota-cloud-hotel-active.mjs', 'ota-cloud-account-store.mjs', 'ota-cloud-account-import.mjs',
-    'ota-cloud-login-fill.mjs',
+    'ota-cloud-login-fill.mjs', 'ota-channel-metrics.mjs', 'ota-channel-history.mjs', 'ctrip-competition.mjs',
     'meituan-login-review.mjs',
     'ctrip-data-contract.mjs', 'ctrip-data-engine.mjs', 'meituan-data-contract.mjs', 'meituan-data-engine.mjs',
     'meituan-forecast-source.mjs', 'ota-hourly-forecast-model.mjs', 'ota-hourly-forecast-pilot.mjs']) assert.ok(publish.includes(file))

@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { createChannelHistory } from './ota-channel-history.mjs'
+import { channelCoverage, jointMetricSlot, metricFreshness, projectChannelMetrics } from './ota-channel-metrics.mjs'
 import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs'
 import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -70,6 +72,7 @@ const projectAutomaticToday = (live, ms, comparisons) => {
   const observed = Date.parse(live?.observedAt), updated = Date.parse(live?.sourceUpdatedAt)
   if (live?.period !== 'LIVE' || live.businessDate !== shanghaiDay(ms)
     || !Number.isFinite(observed) || !Number.isFinite(updated)
+    || shanghaiDay(observed) !== live.businessDate || shanghaiDay(updated) !== live.businessDate
     || observed > ms + 60_000 || ms - observed > 70 * 60_000
     || updated > observed || observed - updated > 70 * 60_000
     || ![live.exposure, live.browse, live.paid].every(value => Number.isSafeInteger(value) && value >= 0)) {
@@ -79,6 +82,7 @@ const projectAutomaticToday = (live, ms, comparisons) => {
   const peerObserved = Date.parse(comparisons?.observedAt)
   const sameSnapshot = comparisons?.period === 'LIVE' && comparisons.businessDate === live.businessDate
     && Number.isFinite(peerUpdated) && Number.isFinite(peerObserved)
+    && shanghaiDay(peerObserved) === live.businessDate
     && peerUpdated <= peerObserved && peerObserved <= ms + 60_000 && ms - peerObserved <= 70 * 60_000
     && Math.floor(peerUpdated / 60_000) === Math.floor(updated / 60_000)
   const cards = [
@@ -87,16 +91,35 @@ const projectAutomaticToday = (live, ms, comparisons) => {
     { id: 'PAID_ORDER_COUNT', label: '支付订单数', value: live.paid, displayValue: String(live.paid), suffix: '单', sourceId: 'PAY_ORDER_CNT' },
   ].map(({ sourceId, ...card }) => {
     const candidates = sameSnapshot && Array.isArray(comparisons.cards)
-      ? comparisons.cards.filter(source => source.id === sourceId && source.label === card.label && source.value === card.value) : []
+      ? comparisons.cards.filter(source => source?.id === sourceId && source.label === card.label && source.value === card.value) : []
     if (candidates.length !== 1) return card
     const source = candidates[0]
     return { ...card, suffix: source.suffix, rank: source.rank, comparisons: source.comparisons,
       peerSourceUpdatedAt: comparisons.sourceUpdatedAt }
   })
+  const rates = []
+  if (live.exposure > 0 && live.browse <= live.exposure) {
+    const value = Math.round(live.browse * 10_000 / live.exposure) / 100
+    rates.push({ id: 'EXPOSURE_TO_BROWSE', label: '曝光至浏览转化率', value, displayValue: value.toFixed(2),
+      suffix: '%', source: 'CALCULATED', rank: null, comparisons: [] })
+  }
+  // Both underlying counts must agree between the funnel and the basic-business report.
+  // Only the platform's own conversion card supplies its percentage, peer average and rank.
+  const matchedCounts = ['BROWSE_UV', 'PAID_ORDER_COUNT'].every(id =>
+    cards.some(card => card.id === id && card.peerSourceUpdatedAt))
+  if (live.browse > 0 && matchedCounts && Array.isArray(comparisons?.rates)) {
+    const matches = comparisons.rates.filter(rate => rate?.id === 'PAY_ORDER_CNT_UV')
+    const rate = matches[0]
+    if (matches.length === 1 && rate.source === 'PLATFORM' && rate.label === '支付转化率'
+      && rate.suffix === '%' && Number.isFinite(rate.value) && rate.value >= 0 && rate.value <= 100) {
+      rates.push({ ...rate, peerSourceUpdatedAt: comparisons.sourceUpdatedAt })
+    }
+  }
   return { provider: 'MEITUAN', period: 'TODAY', businessDate: live.businessDate,
     observedAt: live.observedAt, sourceUpdatedAt: live.sourceUpdatedAt,
+    ...(sameSnapshot ? { comparisonObservedAt: comparisons.observedAt } : {}),
     publicationStatus: 'VERIFIED_LIVE', readyForAlerts: false,
-    cards }
+    cards, rates }
 }
 const HISTORICAL_PERIODS = ['YESTERDAY', 'LAST_7_DAYS', 'LAST_30_DAYS']
 const AUTOMATIC_PERIODS = new Set([...HISTORICAL_PERIODS, 'TODAY', 'BOOKING_HOURS'])
@@ -215,11 +238,12 @@ const meituanDataCenter = async page => {
   return frame
 }
 
-export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress }) => {
+export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress, liveOnly,
+  includeCompetition, includeYesterdayExposure }) => {
   if (pilot.platformCode === 'FLIGGY') return collectFliggyData({ page, binding, assertScope })
   if (pilot.platformCode === 'DOUYIN') return collectDouyinData({ page, binding, assertScope })
   if (pilot.platformCode === 'CTRIP') return collectCtripData({ page, hotelId: binding.hotelId,
-    profileId, assertScope, progress, maxPages: 300 })
+    profileId, assertScope, progress, liveOnly, includeCompetition, includeYesterdayExposure, maxPages: 300 })
   const frame = await meituanDataCenter(page)
   const datasets = {}
   for (const period of HISTORICAL_PERIODS) {
@@ -279,11 +303,26 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   readForecast = collectForecastSource, readDayClose = collectForecastDayClose, readReviews = collectMeituanReviews,
   fillLogin = fillCloudLogin,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
-  automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true } = {}) => {
+  automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true,
+  jointProfiles = new Set(), competitionProfiles = new Set(CLOUD_PILOTS.filter(p => p.platformCode === 'CTRIP').map(cloudProfileId)),
+  history = createChannelHistory(root) } = {}) => {
   privateDirectory(root)
   const profiles = join(root, 'profiles'); privateDirectory(profiles)
   const states = join(root, 'snapshots'); privateDirectory(states)
   const sessions = new Map(), locks = new Set(), snapshots = new Map(), background = new Set()
+  const historyErrors = new Set()
+  const useCompetition = key => competitionProfiles.has(key) || jointProfiles.has(key)
+  const archive = (scope, binding, result, slotKey = null, includeDaily = true) => {
+    if (partnerPlatform(scope)) return
+    const key = cloudProfileId(scope)
+    try {
+      if (history.record({ scope, binding, result, slotKey, includeDaily, now: now(),
+        competitionEnabled: useCompetition(key) })) historyErrors.delete(key)
+    } catch {
+      // History failure must not invalidate the independently collected latest report.
+      historyErrors.add(key)
+    }
+  }
   let closing = false, opening = 0, automaticRunning = false
   const known = new Map(CLOUD_PILOTS.map(pilot => [cloudProfileId(pilot), pilot]))
   for (const file of readdirSync(states).filter(name => /^[0-9a-f]{64}\.json$/.test(name))) {
@@ -325,7 +364,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     await close(key)
     throw new Error('OTA_CLOUD_HOTEL_INACTIVE')
   }
-  const readTemplateMetrics = async ({ page, binding, includeBooking, assertScope }) => {
+  const readTemplateMetrics = async ({ page, binding, includeBooking, assertScope, allowRetry = true }) => {
     const datasets = {}, sourceIssues = {}
     let result, errorCode = null, recovery
     const read = async () => {
@@ -337,7 +376,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     await read()
     const firstErrors = errorCode ? [errorCode]
       : [result?.issue, result?.bookingIssue, result?.comparisonsIssue].filter(Boolean).map(code => cloudError(new Error(code)))
-    if (!result?.live && !result?.booking && firstErrors.length
+    if (allowRetry && !result?.live && !result?.booking && firstErrors.length
       && firstErrors.every(code => ['OTA_CLOUD_TIMEOUT', 'OTA_CLOUD_OPERATION_FAILED'].includes(code))) {
       recovery = { retryCount: 1, firstErrorCode: firstErrors[0], attemptedAt: new Date(now()).toISOString() }
       await assertScope(true)
@@ -354,7 +393,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     if (result) {
       try {
         if (!result.live) throw new Error(result.issue ?? 'MEITUAN_DATA_FORECAST_LIVE_RESPONSE_MISSING')
-        datasets.TODAY = projectAutomaticToday(result.live, now(), result.comparisons)
+        if (result.live.scope && (result.live.scope.poiId !== binding.poiId
+          || result.live.scope.partnerId !== binding.partnerId)) throw new Error('OTA_CLOUD_STORE_CHANGED')
+        datasets.TODAY = { ...projectAutomaticToday(result.live, now(), result.comparisons),
+          scope: { poiId: binding.poiId, partnerId: binding.partnerId } }
         if (result.comparisonsIssue) sourceIssues.TODAY_COMPARISONS = result.comparisonsIssue
       } catch (error) { sourceIssues.TODAY = cloudError(error) }
       if (includeBooking) {
@@ -378,6 +420,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       candidate: owned && session?.status === 'STORE_CONFIRMATION_REQUIRED'
         ? { propertyName: session.candidate.propertyName } : null,
       lastAutomaticAttempt: saved?.lastAutomaticAttempt ?? null,
+      ...(partnerPlatform(pilot) ? {} : { lastMetricAttempt: saved?.lastMetricAttempt ?? null,
+        metricHistoryError: historyErrors.has(key), jointMetricsEnabled: automaticCollection && jointProfiles.has(key) }),
       blockedOrigins: owned ? [...session.blocked].slice(0, 24) : [],
       automationEnabled: automaticCollection && (pilot.platformCode === 'MEITUAN'
         ? (!pilot.store || Boolean(saved?.binding)) : validCtripBinding(saved?.binding, pilot)),
@@ -388,6 +432,12 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     if (closing) throw new Error('OTA_CLOUD_UNAVAILABLE')
     await assertHotelActive(pilot, key)
     if (body.action === 'status') return view(pilot, body.actorId)
+    if (body.action === 'metric-history') {
+      const saved = snapshots.get(key)
+      if (!saved?.binding) return { platformCode: pilot.platformCode, businessDate: body.businessDate,
+        status: 'NOT_BOUND', live: [], daily: [] }
+      return { ...history.view(pilot, body.businessDate, now()), status: historyErrors.has(key) ? 'WRITE_FAILED' : 'AVAILABLE' }
+    }
     if (locks.has(key)) throw new Error('OTA_CLOUD_BUSY')
     locks.add(key)
     try {
@@ -605,7 +655,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
         }
         const timeout = setTimeout(() => { session.error = 'OTA_CLOUD_COLLECTION_TIMEOUT'; void close(key) }, collectionTimeoutMs).unref()
-        const options = { page: session.page, pilot, binding: identity, profileId: key,
+        const options = { page: session.page, pilot, binding: identity, profileId: key, includeCompetition: useCompetition(key),
           assertScope, progress: value => { session.progress = value } }
         const read = async () => {
           await assertHotelActive(pilot, key)
@@ -625,6 +675,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           .then(async latest => {
             await assertScope()
             save(key, { ...snapshots.get(key), binding: identity, latest })
+            archive(pilot, identity, latest.sourceIssues?.TODAY ? null : latest)
             session.status = latest.status === 'COMPLETE' ? 'READY' : latest.status
           }).catch(e => { session.error = cloudError(e); session.status = 'COLLECTION_FAILED' })
           .finally(() => { clearTimeout(timeout); session.collecting = false })
@@ -636,18 +687,26 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       throw new Error(cloudError(e))
     } finally { locks.delete(key) }
   }
-  const collectAutomatic = async (pilot, slotKey) => {
+  const collectAutomatic = async (pilot, slotKey, jointSlot = null) => {
     // Authenticated identity and complete read contracts are not yet verified for these providers.
     if (partnerPlatform(pilot)) return false
     const key = cloudProfileId(pilot), saved = snapshots.get(key)
     const ctrip = pilot.platformCode === 'CTRIP'
     const expected = ctrip ? saved?.binding : pilot.store ? saved?.binding : pilot
+    const previous = saved?.lastMetricAttempt
+    const sameRound = jointSlot && previous?.slotKey === slotKey
+    if (sameRound && (!['RUNNING', 'RETRY'].includes(previous.status)
+      || previous.attempt >= 2 || now() - Date.parse(previous.attemptedAt) < 60_000)) return false
     if (!(ctrip ? validCtripBinding(saved?.binding, pilot) : matchesMeituanPilot(saved?.binding, expected))
       || sessions.has(key) || locks.has(key)
-      || (saved.lastAutomaticAttempt?.slotKey === slotKey
+      || (!jointSlot && saved.lastAutomaticAttempt?.slotKey === slotKey
         && saved.lastAutomaticAttempt.status !== 'RUNNING')) return false
     locks.add(key)
     const attemptedAt = new Date(now()).toISOString()
+    const attempt = jointSlot && { slotKey, attemptedAt, status: 'RUNNING',
+      attempt: sameRound ? previous.attempt + 1 : 1,
+      onTime: sameRound ? previous.onTime : jointSlot.onTime }
+    let jointResult, recorded = false
     const sources = ctrip ? Object.fromEntries(CTRIP_DATASETS.map(name => [name, { status: 'NOT_RUN' }]))
       : { HISTORICAL: { status: 'NOT_RUN' }, TODAY: { status: 'NOT_RUN' }, REVIEWS: { status: 'NOT_RUN' } }
     const sourceIssues = {}
@@ -673,7 +732,10 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       } finally { controller.abort(); background.delete(temporary.context) }
     }
     try {
-      if (ctrip) {
+      if (jointSlot) {
+        await assertActive()
+        save(key, { ...saved, lastMetricAttempt: attempt })
+      } else if (ctrip) {
         await assertActive()
         save(key, { ...saved, lastAutomaticAttempt: { slotKey, attemptedAt, status: 'RUNNING', sources } })
       } else await saveLatest({}) // remove prior-day rolling windows before reporting this attempt
@@ -708,9 +770,29 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           await delay(500)
         }
         if (!verified) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+        // Read only the live channel metrics ahead of an hourly PMS report.
+        // Do not replace the full report, its collection clock or its status.
+        if (jointSlot) {
+          jointResult = ctrip
+            ? await collect({ page: temporary.page, pilot, binding: saved.binding, profileId: key,
+              assertScope, progress: () => {}, liveOnly: true, includeCompetition: true, includeYesterdayExposure: false })
+            : await readTemplateMetrics({ page: temporary.page, binding: saved.binding, assertScope,
+              includeBooking: false, allowRetry: false })
+          await assertScope()
+          return
+        }
         if (ctrip) {
+          const yesterday = saved.latest?.datasets?.traffic?.data?.yesterdayExposure
+          const dailyMetrics = projectChannelMetrics(pilot, saved.binding, saved.latest, key, now())
+            .filter(m => m.period === 'YESTERDAY')
+          const dailyCoverage = channelCoverage('CTRIP', dailyMetrics, { result: saved.latest, yesterday: true })
+          const reuseDaily = useCompetition(key) && yesterday?.date === shanghaiDay(now() - 86400_000)
+            && dailyMetrics.length > 0 && dailyCoverage.expected === dailyCoverage.success
+            && saved.latest.datasets.traffic.data.competitionStatus?.yesterdayExposure === 'COMPLETE'
+            && saved.latest?.window?.today === day && saved.latest?.hotelId === saved.binding.hotelId
+            && saved.latest?.profileId === key
           const result = await collect({ page: temporary.page, pilot, binding: saved.binding,
-            profileId: key, assertScope, progress: () => {} })
+            profileId: key, assertScope, progress: () => {}, includeCompetition: useCompetition(key), includeYesterdayExposure: !reuseDaily })
           await assertScope()
           await assertActive()
           const completed = Date.parse(result?.completedAt), started = Date.parse(result?.startedAt)
@@ -732,6 +814,13 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
               sourceIssues[name] = errorCode
             }
           }
+          archive(pilot, saved.binding, result, slotKey, !reuseDaily)
+          recorded = true
+          const traffic = result.datasets.traffic?.data
+          if (reuseDaily && traffic?.competitionStatus?.yesterdayExposure === 'NOT_REQUESTED') {
+            traffic.yesterdayExposure = yesterday
+            traffic.competitionStatus.yesterdayExposure = 'COMPLETE'
+          }
           if (Object.values(sources).some(source => source.status !== 'FAILED')) {
             save(key, { ...snapshots.get(key), binding: saved.binding, latest: { ...result, readyForAlerts: false } })
           }
@@ -749,10 +838,16 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             ? { status: 'SUCCESS', updatedAt: new Date(now()).toISOString() }
             : { status: 'FAILED', errorCode: result.sourceIssues.BOOKING_HOURS }
           await saveLatest(result.datasets)
+          archive(pilot, saved.binding, result, slotKey)
+          recorded = true
         } catch (error) {
           if (expired || error?.message === 'OTA_CLOUD_HOTEL_INACTIVE') throw error
           sources.TODAY = { status: 'FAILED', errorCode: cloudError(error) }
           sourceIssues.TODAY = cloudError(error)
+          if (await hotelActive(pilot)) {
+            archive(pilot, saved.binding, null, slotKey)
+            recorded = true
+          }
         }
         await assertActive()
         activeSource = 'HISTORICAL'
@@ -841,6 +936,27 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       })
       await Promise.race([work(), deadline])
       await assertActive()
+      if (jointSlot) {
+        const completed = now()
+        if (ctrip && (jointResult?.profileId !== key || jointResult?.hotelId !== saved.binding.hotelId
+          || jointResult?.window?.today !== day)) throw new Error('CTRIP_DATA_SCOPE_MISMATCH')
+        const metrics = projectChannelMetrics(pilot, saved.binding, jointResult, key, completed)
+        if (metrics.some(m => m.period !== 'TODAY' || Date.parse(m.collectedAt) < Date.parse(attemptedAt))) {
+          throw new Error('OTA_CLOUD_METRIC_TIME_UNVERIFIED')
+        }
+        const coverage = channelCoverage(pilot.platformCode, metrics, { result: jointResult })
+        const error = jointResult?.sourceIssues?.TODAY ?? jointResult?.datasets?.traffic?.error
+        if (!metrics.length) throw new Error(error ?? 'OTA_CLOUD_METRICS_MISSING')
+        const delayed = metrics.some(m => ['STALE', 'DELAYED'].includes(metricFreshness(m, completed)))
+        archive(pilot, saved.binding, jointResult, slotKey, false)
+        const complete = !delayed && coverage.expected === coverage.success
+        const retry = attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(
+          error ?? jointResult?.sourceIssues?.TODAY_COMPARISONS ?? '')
+        save(key, { ...snapshots.get(key), lastMetricAttempt: { ...attempt, coverage,
+          finishedAt: new Date(now()).toISOString(), status: historyErrors.has(key) ? 'WRITE_FAILED'
+            : complete ? 'SUCCESS' : retry ? 'RETRY' : 'PARTIAL' } })
+        return true
+      }
       const updates = Object.values(sources).filter(source =>
         source.status === 'SUCCESS' || source.status === 'CAPTURED_UNVERIFIED' || source.status === 'PARTIAL').length
       const status = ctrip && Object.values(sources).every(source => source.status === 'SUCCESS')
@@ -856,6 +972,15 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       try { active = await hotelActive(pilot) } catch { /* A failed check is not evidence of retirement. */ }
       if (active === false) return false
       const errorCode = active === true ? cloudError(error) : 'OTA_CLOUD_UNAVAILABLE'
+      if (jointSlot) {
+        const canRetry = active === true && attempt.attempt === 1 && !/LOGIN|SCOPE|STORE|AUTH|HTTP_40[13]/.test(errorCode)
+        if (active) archive(pilot, saved.binding, null, slotKey, false)
+        save(key, { ...snapshots.get(key), lastMetricAttempt: { ...attempt, errorCode,
+          coverage: channelCoverage(pilot.platformCode, []), finishedAt: new Date(now()).toISOString(),
+          status: canRetry ? 'RETRY' : 'FAILED' } })
+        return false
+      }
+      if (active && !recorded) archive(pilot, saved.binding, null, slotKey, false)
       if (activeSource && sources[activeSource].status === 'NOT_RUN') {
         sources[activeSource] = { status: 'FAILED', errorCode }
       }
@@ -877,15 +1002,24 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   }
   const autoTick = async ({ startup = false } = {}) => {
     if (!automaticCollection || closing || automaticRunning || sessions.size + opening >= 2) return false
-    const slotKey = automaticSlot(now(), { startup })
-    if (!slotKey) return false
+    const scheduledAt = now()
+    const slotKey = automaticSlot(scheduledAt, { startup })
+    if (!slotKey && !jointProfiles.size) return false
     automaticRunning = true
     try {
       const pilots = [...CLOUD_PILOTS,
         ...[...snapshots.values()].filter(value => value.scope).map(value => cloudPilotFor(value.scope))]
       let updated = false
+      // Complete the quick reads first. A startup catch-up can overlap this
+      // window and must still refresh inventory, orders and historical reports.
       for (const pilot of pilots) {
         if (closing || sessions.size + opening >= 2) break
+        const id = cloudProfileId(pilot)
+        const slot = jointProfiles.has(id) && jointMetricSlot(now(), id)
+        if (slot && await collectAutomatic(pilot, slot.key, slot)) updated = true
+      }
+      if (slotKey) for (const pilot of pilots) {
+        if (closing || sessions.size + opening >= 2 || shanghaiDay(now()) !== shanghaiDay(scheduledAt)) break
         if (await collectAutomatic(pilot, slotKey)) updated = true
       }
       return updated

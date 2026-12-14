@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { metricComponents } from './cloud-metric-components.mjs'
 import { previousDayGoodCount } from '../src/pages/otaReviewDashboard.ts'
 
 const require = createRequire(import.meta.url)
@@ -16,7 +17,7 @@ const output = ts.transpileModule(source, {
 const exports = {}
 runInNewContext(output, {
   exports, Date, Intl,
-  require: id => id === '../api/business' ? { loadOtaCloudBrowsers: async () => [] } : require(id),
+  require: id => id === '../api/business' ? { loadOtaCloudBrowsers: async () => [] } : metricComponents[id] ?? require(id),
 })
 const detailSource = readFileSync(new URL('../src/pages/OtaCloudBrowserPanel.tsx', import.meta.url), 'utf8')
   .replace('function DataSummary(', 'export function DataSummary(')
@@ -26,7 +27,7 @@ runInNewContext(ts.transpileModule(detailSource, {
 }).outputText, {
   exports: detailExports, Date, Intl,
   require: id => id === '../api/business' ? {}
-    : id === './otaReviewDashboard' ? { previousDayGoodCount } : require(id),
+    : id === './otaReviewDashboard' ? { previousDayGoodCount } : metricComponents[id] ?? require(id),
 })
 
 const nowMs = Date.parse('2026-11-24T05:00:00.000Z')
@@ -82,6 +83,72 @@ test('verified same-minute peer data stays on its own live metric card with orig
     assert.match(html, /浏览人数[\s\S]*?同行排名 4\/21[\s\S]*?同行均值 250人/u)
     assert.match(html, /支付订单数[\s\S]*?同行排名 6\/21[\s\S]*?同行均值 17单/u)
     assert.doesNotMatch(html, /较上期 \+ 1\.53%次/u)
+  }
+})
+
+const funnel = () => {
+  const input = structuredClone(view)
+  const today = input.latest.datasets.TODAY
+  const peerSourceUpdatedAt = today.sourceUpdatedAt
+  today.cards = [
+    { id: 'EXPOSURE_UV', label: '曝光人数', suffix: '人', value: 1681, displayValue: '1681', peerSourceUpdatedAt },
+    { id: 'BROWSE_UV', label: '浏览人数', suffix: '人', value: 186, displayValue: '186', peerSourceUpdatedAt },
+    { id: 'PAID_ORDER_COUNT', label: '支付订单数', suffix: '单', value: 17, displayValue: '17',
+      peerSourceUpdatedAt, rank: { position: 10, peers: 21 } },
+  ]
+  today.rates = [
+    { id: 'EXPOSURE_TO_BROWSE', label: '曝光至浏览转化率', value: 11.06, displayValue: '11.06',
+      suffix: '%', source: 'CALCULATED', rank: null, comparisons: [] },
+    { id: 'PAY_ORDER_CNT_UV', label: '支付转化率', value: 9.14, displayValue: '9.14', suffix: '%',
+      source: 'PLATFORM', peerSourceUpdatedAt, rank: { position: 4, peers: 21 },
+      comparisons: [{ kind: 'TEXT', label: '同行均值', values: ['7.00'] }] },
+  ]
+  return input
+}
+const metric = (html, name) => html.split('<dt>' + name + '</dt>')[1]?.split('</div>')[0] ?? ''
+
+test('merchant overview and collection detail keep quantity, calculated rate and platform conversion rankings independent', () => {
+  const input = funnel()
+  input.latest.datasets.TODAY.rates[0].rank = { position: 14, peers: 21 }
+  for (const html of [render(input), renderDetail(input)]) {
+    assert.match(metric(html, '支付订单数'), /17单.*同行排名 10\/21/u)
+    assert.match(metric(html, '支付转化率'), /9\.14%.*平台提供.*同行排名 4\/21.*同行均值 7\.00%/u)
+    assert.match(metric(html, '曝光至浏览转化率'), /11\.06%.*计算.*同行排名 未提供/u)
+    assert.doesNotMatch(html, /14\/21/u)
+  }
+})
+
+test('duplicate, wrong-minute and invalid Meituan rate cards cannot inherit a paid count rank', () => {
+  for (const change of [
+    rates => { rates.push({ ...rates[1] }) },
+    rates => { rates[1].peerSourceUpdatedAt = '2026-11-24T04:57:00Z' },
+    rates => { rates[1].id = 'PAY_ORDER_CNT' },
+    rates => { rates[1].label = '支付订单数' },
+    rates => { rates[1].source = 'CALCULATED' },
+    rates => { rates[1].displayValue = '17' },
+    rates => { rates[1].suffix = '单' },
+    rates => { rates[1].value = 101; rates[1].displayValue = '101' },
+    rates => { rates.pop() },
+  ]) {
+    const input = funnel()
+    change(input.latest.datasets.TODAY.rates)
+    for (const html of [render(input), renderDetail(input)]) {
+      assert.match(metric(html, '支付订单数'), /17单.*同行排名 10\/21/u)
+      assert.match(metric(html, '曝光至浏览转化率'), /11\.06%/u)
+      assert.match(metric(html, '支付转化率'), /本次未核验/u)
+      assert.doesNotMatch(metric(html, '支付转化率'), /%|\/21/u)
+    }
+  }
+})
+
+test('zero platform rate stays visible without a valid denominator for the rank or peer mean', () => {
+  const input = funnel()
+  Object.assign(input.latest.datasets.TODAY.cards[2], { value: 0, displayValue: '0' })
+  Object.assign(input.latest.datasets.TODAY.rates[1], { value: 0, displayValue: '0.00',
+    rank: { position: 22, peers: 21 }, comparisons: [] })
+  for (const html of [render(input), renderDetail(input)]) {
+    assert.match(metric(html, '支付转化率'), /0\.00%.*同行排名 未提供.*同行均值 未提供/u)
+    assert.doesNotMatch(metric(html, '支付转化率'), /\/21/u)
   }
 })
 

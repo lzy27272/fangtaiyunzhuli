@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { metricComponents } from './cloud-metric-components.mjs'
 import { previousDayGoodCount } from '../src/pages/otaReviewDashboard.ts'
 
 const require = createRequire(import.meta.url)
@@ -15,7 +16,7 @@ const exports = {}
 runInNewContext(ts.transpileModule(source, {
   compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.CommonJS },
 }).outputText, { exports, Date, Intl, require: id => id === '../api/business' ? {}
-  : id === './otaReviewDashboard' ? { previousDayGoodCount } : require(id) })
+  : id === './otaReviewDashboard' ? { previousDayGoodCount } : metricComponents[id] ?? require(id) })
 const render = view => renderToStaticMarkup(createElement(exports.CtripCloudDataSummary, { view }))
 const renderAttempt = view => renderToStaticMarkup(createElement(exports.AutomaticAttempt, { view }))
 const renderDataSummary = view => renderToStaticMarkup(createElement(exports.DataSummary, { view }))
@@ -45,6 +46,62 @@ test('Ctrip uses actual platform fields and Shanghai collection date without inv
   assert.match(html, /<dt>平台访客排名<\/dt><dd>3<\/dd>/u)
   assert.match(html, /平台前值（日期待核）/u)
   assert.doesNotMatch(html, /<dt>曝光|支付订单数|同行排名 3\/|昨日访客 51/u)
+})
+
+const competition = () => {
+  const view = fixture()
+  const { data } = view.latest.datasets.traffic
+  data.platform = 'Ctrip'
+  data.competitionStatus = { detailConversion: 'COMPLETE', yesterdayExposure: 'COMPLETE' }
+  Object.assign(data.live, { date: '2026-12-09', observedAt: '2026-12-08T16:12:00Z', visitors: 230, rank: 6,
+    detailConversion: { date: '2026-12-09', value: 3.91, peer: 4.67, rank: 16,
+      observedAt: '2026-12-08T16:13:00Z', sourceUpdatedAt: null } })
+  data.yesterdayExposure = { date: '2026-12-08', value: 1366, peer: 906, rank: 9,
+    conversionPercent: 15.3, peerConversionPercent: 15.67,
+    observedAt: '2026-12-08T16:05:00Z', sourceUpdatedAt: null }
+  return view
+}
+
+test('Ctrip displays independent visitor, detail-conversion and dated list-exposure rankings', () => {
+  const html = render(competition())
+  const live = period(html, '平台实时访客'), conversion = period(html, 'APP 实时转化'), exposure = period(html, 'APP 列表曝光')
+  assert.match(live, /访客排名<\/dt><dd>6<\/dd>/u)
+  assert.match(conversion, /2026-12-09.*详情页转化率<\/dt><dd>3\.91%.*4\.67%.*转化率排名<\/dt><dd>16<\/dd>/u)
+  assert.match(conversion, /平台更新时间未提供/u)
+  assert.match(exposure, /2026-12-08.*1,366人.*906人.*列表曝光排名<\/dt><dd>9<\/dd>.*15\.30%.*15\.67%/u)
+  assert.match(exposure, /不用于实时曝光预警/u)
+  assert.doesNotMatch(live + conversion, /1,366人|15\.30%/u)
+  assert.doesNotMatch(conversion + exposure, /<dd>6<\/dd>|第\d+\/|支付订单数/u)
+})
+
+test('Ctrip cross-day, invalid or failed competitive metrics are isolated from valid visitor and trend data', () => {
+  for (const change of [
+    data => { data.live.detailConversion.date = '2026-12-08'; data.yesterdayExposure.date = '2026-12-09' },
+    data => { data.live.detailConversion.observedAt = '2026-12-08T15:59:00Z'; data.yesterdayExposure.observedAt = '2026-12-08T16:16:00Z' },
+    data => { data.live.detailConversion.sourceUpdatedAt = '2026-12-08T16:14:00Z'; data.yesterdayExposure.sourceUpdatedAt = 'invalid' },
+    data => { data.competitionStatus = { detailConversion: 'READ_FAILED', yesterdayExposure: 'NOT_PROVIDED' } },
+    data => { data.live.detailConversion.value = 101; data.yesterdayExposure.value = -1 },
+  ]) {
+    const view = competition()
+    change(view.latest.datasets.traffic.data)
+    const html = render(view)
+    assert.match(html, /230人.*访客排名<\/dt><dd>6<\/dd>.*采集日前30天/u)
+    assert.doesNotMatch(html, /3\.91%|<dd>16<\/dd>|1,366人|<dd>9<\/dd>/u)
+  }
+})
+
+test('independent Ctrip data survives a partial read and missing ranks stay unknown on valid zeroes', () => {
+  const view = competition()
+  const traffic = view.latest.datasets.traffic
+  traffic.status = 'PARTIAL'
+  delete traffic.data.live.visitors
+  Object.assign(traffic.data.live.detailConversion, { value: 0, peer: null, rank: 0 })
+  Object.assign(traffic.data.yesterdayExposure, { value: 0, rank: null })
+  const html = render(view)
+  assert.doesNotMatch(html, /平台访客排名/u)
+  assert.match(html, /详情页转化率<\/dt><dd>0\.00%.*详情页转化率排名<\/dt><dd>未提供/u)
+  assert.match(html, /列表曝光人数<\/dt><dd>0人.*列表曝光排名<\/dt><dd>未提供/u)
+  assert.match(html, /采集日前30天/u)
 })
 
 test('historical totals and daily averages cover the same exact dates; cross-day rates are not averaged', () => {

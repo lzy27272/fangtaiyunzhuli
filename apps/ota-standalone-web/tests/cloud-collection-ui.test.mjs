@@ -6,6 +6,7 @@ import test from 'node:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import ts from 'typescript'
+import { metricComponents } from './cloud-metric-components.mjs'
 
 const require = createRequire(import.meta.url)
 function load(path, rewrites = [], modules = {}) {
@@ -21,7 +22,8 @@ function load(path, rewrites = [], modules = {}) {
 const ctripCloud = load('domain/ctripCloud.ts')
 const cloudOperatingData = load('domain/cloudOperatingData.ts', [], { './ctripCloud': ctripCloud })
 const reviewDashboard = load('pages/otaReviewDashboard.ts')
-const { verifiedDatasets, rowState, accountUpsertFields } = load('pages/CloudCollectionPage.tsx', [
+const { verifiedDatasets, rowState, accountUpsertFields, jointMetricStatus } = load('pages/CloudCollectionPage.tsx', [
+  ['const jointMetricStatus =', 'export const jointMetricStatus ='],
   ['const verifiedDatasets =', 'export const verifiedDatasets ='],
   ['const rowState =', 'export const rowState ='],
   ['const accountUpsertFields =', 'export const accountUpsertFields ='],
@@ -35,8 +37,15 @@ const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, crea
   ['function createCloudResponseGuard(', 'export function createCloudResponseGuard('],
   ['const cloudSessionActive =', 'export const cloudSessionActive ='],
   ['const cloudInteractionReady =', 'export const cloudInteractionReady ='],
-])
+], metricComponents)
 const hotel = { hotelCode: '003', hotelName: '测试店', collectionEnabled: true, lifecycleStatus: 'ACTIVE' }
+
+test('joint metrics have an independent last read and write status without replacing the normal collection', () => {
+  const input = { lastAutomaticAttempt: { status: 'SUCCESS' }, lastMetricAttempt: { status: 'RETRY', attemptedAt: '2026-12-14T00:44:00Z' } }
+  assert.equal(jointMetricStatus(input), null)
+  assert.match(jointMetricStatus({ ...input, jointMetricsEnabled: true }), /联合指标 · 等待重试/u)
+  assert.equal(jointMetricStatus({ ...input, metricHistoryError: true }), '指标历史保存失败')
+})
 
 test('Meituan onboarding inspects first and only reads after server-verified ownership', () => {
   const ready = { platformCode: 'MEITUAN', sessionId: 'browser', status: 'READY', binding: { propertyName: '本店' } }

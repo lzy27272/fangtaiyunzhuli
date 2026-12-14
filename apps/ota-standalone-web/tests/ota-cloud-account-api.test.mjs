@@ -80,6 +80,8 @@ test('cloud account API enforces tenant, hotel and admin scope without disclosin
     const internal = '/internal/ota-cloud/hotel-active'
     const active = await post(internal, { tenantId, hotelId, platformCode: 'CTRIP' }, { 'Content-Type': 'application/json' })
     assert.equal(active.status, 204)
+    assert.equal((await post(internal, { tenantId, hotelId, platformCode: 'MEITUAN' },
+      { 'Content-Type': 'application/json' })).status, 404)
     const disabledHotelId = '20000000-0000-4000-8000-000000000003'
     assert.equal((await post(internal, { tenantId, hotelId: disabledHotelId },
       { 'Content-Type': 'application/json' })).status, 404)

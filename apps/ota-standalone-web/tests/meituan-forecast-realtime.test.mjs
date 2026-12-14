@@ -214,6 +214,45 @@ test('live business cards preserve the three exact metrics, rank and peer averag
     { kind: 'TEXT', label: '同行均值', values: ['1480.86'] })
   assert.deepEqual(result.cards[2].comparisons[0],
     { kind: 'COMPARE', label: '较上期', values: ['-'] })
+  assert.equal(result.rates[0].value, 6.99)
+  assert.deepEqual(result.rates[0].rank, { position: 14, peers: 21 })
+  assert.deepEqual(result.rates[0].comparisons, [])
+})
+
+test('missing, ambiguous or invalid payment conversion does not affect the three live counts', () => {
+  const parse = rows => projectMeituanLiveComparisonCards(comparisonRoot(rows), comparisonObserved)
+  for (const change of [
+    rows => rows.pop(), rows => rows.push(rows[3]),
+    rows => { rows[3].unit = '万' }, rows => { rows[3].title = '订单转化率' },
+    rows => { rows[3].suffix = '单' }, rows => { rows[3].id = 'OTHER' },
+    ...['-', null, '', '—', true, ['6.99'], -1, '101', '6.99%', '1e2'].map(value => rows => { rows[3].value = value }),
+  ]) {
+    const rows = comparisonCards()
+    change(rows)
+    const result = parse(rows)
+    assert.deepEqual(result.rates, [])
+    assert.deepEqual(result.cards.map(card => card.rank.position), [4, 4, 6])
+  }
+})
+
+test('payment rate retains an explicit zero, omits unverified peer data and never copies unrelated attributes', () => {
+  const rows = comparisonCards()
+  rows[3].value = '0.00'
+  rows[3].extAttrs.push({ key: 'TEXT', name: '同行均值', values: '7.00%' },
+    { key: 'TEXT', name: '备注', values: ['PRIVATE'] })
+  for (const rank of ['-', '0/21', '22/21', '4', '4/21/23']) {
+    rows[3].extAttrs[0].values = [rank]
+    const { rates } = projectMeituanLiveComparisonCards(comparisonRoot(rows), comparisonObserved)
+    assert.deepEqual(rates, [{ id: 'PAY_ORDER_CNT_UV', label: '支付转化率', value: 0, displayValue: '0.00',
+      suffix: '%', source: 'PLATFORM', rank: null,
+      ...(rank === '-' ? { notProvided: ['rank'] } : {}),
+      comparisons: [{ kind: 'TEXT', label: '同行均值', values: ['7.00'] }] }])
+  }
+  rows[3].extAttrs[0].values = ['4/21']
+  rows[3].extAttrs.push(...rows[3].extAttrs)
+  const { rates } = projectMeituanLiveComparisonCards(comparisonRoot(rows), comparisonObserved)
+  assert.equal(rates[0].rank, null)
+  assert.deepEqual(rates[0].comparisons, [])
 })
 
 test('live comparison cards reject duplicates, wrong labels and stale dates; unknown value stays null', () => {
@@ -293,6 +332,7 @@ test('live comparison reader uses the official scoped basic-business page, with 
     now: () => new Date(comparisonObserved) })
   assert.deepEqual(clicks, ['首页', '昨日', '今日实时'])
   assert.deepEqual(result.cards.map(card => card.value), [2337, 229, 16])
+  assert.equal(result.rates[0].rank.position, 14)
 })
 
 test('the booking curve requires a scoped 7-day report and exactly 24 valid hours', () => {

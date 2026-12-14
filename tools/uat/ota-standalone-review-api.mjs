@@ -14563,10 +14563,8 @@ const server = createServer(async (request, response) => {
         && (!Object.hasOwn(body, 'platformCode')
           || ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN'].includes(body.platformCode))
       const hotel = valid && hotels.find(row => row.hotelId === body.hotelId && row.tenantId === body.tenantId)
-      const account = hotel && body.platformCode
-        ? otaCloudAccounts.listForHotel(hotel).find(row => row.platformCode === body.platformCode) : null
       const active = hotel?.collectionEnabled === true && hotel.lifecycleStatus !== 'DELETED'
-        && account?.enabled !== false
+        && (!body.platformCode || cloudScopesForSelectedHotel(hotel).some(scope => scope.platformCode === body.platformCode))
       response.writeHead(!valid ? 400 : active ? 204 : 404, { 'Cache-Control': 'no-store' }); response.end(); return
     }
 
@@ -15982,6 +15980,26 @@ const server = createServer(async (request, response) => {
         } finally {
           if (Object.hasOwn(body, 'password')) body.password = ''
         }
+        return
+      }
+      if (request.method === 'GET' && suffix === '/ota-channel-history') {
+        const today = forecastBusinessDate(new Date())
+        const businessDate = url.searchParams.get('date') ?? today
+        if (url.searchParams.size > 1 || (url.searchParams.size && !url.searchParams.has('date'))
+          || !validForecastDate(businessDate) || businessDate > today) {
+          json(response, 400, { code: 'OTA_CLOUD_HISTORY_QUERY_INVALID' }); return
+        }
+        const scopes = cloudScopesForSelectedHotel(selected)
+          .filter(scope => ['MEITUAN', 'CTRIP'].includes(scope.platformCode))
+        const data = await Promise.all(scopes.map(async scope => {
+          try {
+            return await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id,
+              action: 'metric-history', businessDate }, { timeoutMs: 5000 })
+          } catch {
+            return { platformCode: scope.platformCode, businessDate, status: 'UNAVAILABLE', live: [], daily: [] }
+          }
+        }))
+        json(response, 200, { data })
         return
       }
       if (request.method === 'GET' && suffix === '/ota-cloud-browser') {

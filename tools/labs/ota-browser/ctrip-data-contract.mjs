@@ -270,8 +270,9 @@ export const aggregateCtripOrders = (rows, { total, fetched, pages, complete, ba
     issue: issue || (unknownOrders ? 'UNRECOGNIZED_ORDER_STATUS' : null), daily }
 }
 export const normalizeCtripLiveTraffic = root => ({
-  scope: 'TODAY_LIVE', visitors: count(root?.visitorTotal), competitorVisitors: count(root?.competitorAvgNumber),
-  rank: count(root?.visitorRank), previousVisitors: count(root?.lastVisitorTotal),
+  scope: 'TODAY_LIVE', visitors: count(root?.visitorTotal),
+  competitorVisitors: root?.competitorAvgNumber == null ? null : number(root.competitorAvgNumber),
+  rank: optionalCount(root?.visitorRank) || null, previousVisitors: optionalCount(root?.lastVisitorTotal),
 })
 export const normalizeCtripTraffic = (root, window) => {
   dataAssert(root?.rcode === 0 && root.data, 'CTRIP_DATA_PROVIDER_REJECTED')
