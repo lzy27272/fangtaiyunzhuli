@@ -2,6 +2,8 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, readFileSync, readdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { gunzipSync } from 'node:zlib'
+import { storage } from '../../../tools/uat/operations/storage.mjs'
 import { join } from 'node:path'
 import { createOperations,taskEvidence,recentQuality } from '../../../tools/uat/operations/service.mjs'
 import { defaults } from '../../../tools/uat/operations/settings.mjs'
@@ -31,6 +33,17 @@ const live=(ms,values,age=15)=> {
 const channel=(ms,archive=[],values=sums(),options={})=>channelView({platformCode:'MEITUAN',live:live(ms,values),
   config,scope:'stable',archive,now:ms,...options})
 const past=channel(now-7*DAY)
+test('missing local exposure stays unknown and falling payment counts alone cannot trigger traffic advice',()=>{
+  assert.equal(channel(now,[past],sums({ex:null})).metrics[0].gap,null)
+  const store={signals:[],pms:{available:6,businessDate:day(now),observedAt:iso(now)},orders:{},channels:[
+    {platformCode:'MEITUAN',status:'FRESH',metrics:[{id:'PAY_ORDER_CNT_UV',freshness:'FRESH',peerGap:2},
+      {id:'PAID_ORDER_COUNT',freshness:'FRESH',gap:-25,index:105}]}]}
+  assert.doesNotMatch(advise(store,now,[]).join(''),/流量仍高|增加曝光/)
+  store.channels[0].metrics[1].id='BROWSE_UV'
+  assert.match(advise(store,now,[]).join(''),/增加曝光/)
+  store.pms.observedAt=iso(now-2*HOUR)
+  assert.doesNotMatch(advise(store,now,[]).join(''),/增加曝光/)
+})
 test('growth gap follows peer demand, including negative demand; conversion gap and rank drops are separate',()=>{
   const high=channel(now,[past],sums({ex:1100,peer:1400,rank:10,rate:5,avg:8}))
   const [traffic,,rate]=high.metrics
@@ -84,6 +97,42 @@ test('same-time average requires five days and increments stay within the busine
   assert.equal(channel(now,days).metrics[0].average7,1000)
   assert.equal(channel(now,days.slice(1)).metrics[0].average7,null)
   assert.equal(channel(now,[channel(now-2*HOUR)],sums({ex:1090})).metrics[0].change,90)
+})
+test('action review compares equal periods against the same circle, excludes missing visitor counts and marks concurrent changes',()=>{
+  const steps=[-2,0,2].map(h=>now+h*HOUR)
+  const snapshots=steps.map((ms,i)=>view(ms,{overview:{roomFee:[1000,1200,1500][i]}}))
+  const rows=steps.map((ms,i)=>({key:roundKey(ms),scope:'same',status:'FRESH',metrics:[{id:'BROWSE_UV',
+    sourceUpdatedAt:iso(ms),freshness:'FRESH',value:[100,160,195][i],peer:[120,170,220][i]}]}))
+  const state={entries:[{type:'action',at:iso(now),platform:'MEITUAN',summary:'调整套餐'}],channels:{MEITUAN:rows}}
+  const review=()=>revenueView({hotel,snapshots,state,config,now:steps[2],
+    channels:[{platformCode:'MEITUAN',scope:'same',metrics:[]}]}).review.join('\n')
+  assert.match(review(),/变化 200 \/ 300 元，仅作相关性观察/)
+  assert.match(review(),/访客净变化 60 \/ 35，同期同行 50 \/ 50/)
+  state.entries.push({type:'action',at:iso(now+MIN),platform:'PMS',summary:'调整控房'})
+  assert.match(review(),/多项调整，不作单项归因/)
+  rows[0].scope='different'
+  assert.doesNotMatch(review(),/访客净变化/)
+  rows[0].scope='same'
+  rows[0].metrics[0].value=null
+  assert.doesNotMatch(review(),/访客净变化/)
+})
+test('hourly archive only keeps prices for open products and prunes at 365 dates',t=>{
+  const root=mkdtempSync(join(tmpdir(),'ops-inventory-'))
+  t.after(()=>rmSync(root,{recursive:true,force:true}))
+  const db=storage(root)
+  const save=ms=>db.capture(hotel,ms,{observedAt:iso(ms),dates:[{date:day(ms),rooms:[{code:'R',channels:[{
+    platformCode:'MEITUAN',products:[{status:'OPEN',price:220,code:'A',name:'private',observedAt:iso(ms)},
+      {status:'CLOSED',price:198,code:'B'},{status:'OPEN',price:null,code:'C'}]}]}]}]})
+  save(now)
+  save(now+364*DAY)
+  const dir=join(root,readdirSync(root)[0])
+  assert.equal(readdirSync(dir).length,2)
+  save(now+365*DAY)
+  assert.equal(readdirSync(dir).length,2)
+  assert.equal(readdirSync(dir).some(s=>s.startsWith(day(now))),false)
+  const json=gunzipSync(readFileSync(join(dir,readdirSync(dir)[0]))).toString()
+  assert.doesNotMatch(json,/private|"price":198/)
+  assert.deepEqual(JSON.parse(json).dates[0].rooms[0].channels[0].prices.map(p=>p.price),[220])
 })
 test('night audit evidence, scenario assumptions, channel costs and target pressure use different denominators',()=>{
   const samples=[1,2,3].map(i=>view(now-i*7*DAY))

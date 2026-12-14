@@ -180,12 +180,16 @@ export function revenueView({hotel,snapshots,state,config,channels,now,save}) {
     const band=config.prices.find(r=>r.roomType===e.roomType)
     if(band && (e.ownPrice>band.max || e.ownPrice<band.min)) review.push('本店 '+e.roomType+' 到手价 '+e.ownPrice+' 元，超出设置区间 '+band.min+' 至 '+band.max+' 元。收益负责人请核查会员价及活动叠加。')
   }
-  for(const e of entries.filter(x=>x.type==='action')) {
+  const actions=entries.filter(x=>x.type==='action')
+  for(const e of actions) {
     const t=Date.parse(e.at)
+    const overlap=actions.some(x=>x!==e && Math.abs(Date.parse(x.at)-t)<=2*HOUR)
+    const caveat=overlap?'同期存在多项调整，不作单项归因':'仅作相关性观察'
     const match=delta=>closest(trend,t+delta*HOUR,x=>Date.parse(x.at))
     const start=match(-2),mid=match(0),end=match(2)
     const a=difference(mid?.revenue,start?.revenue),b=difference(end?.revenue,mid?.revenue)
-    review.push(e.summary+' · '+(a==null||b==null?'待补足前后各两小时数据':'前后各两小时预计房费变化 '+a+' / '+b+' 元，仅作相关性观察'))
+    const aligned=a!=null && b!=null && Math.abs(Date.parse(start.at)+Date.parse(end.at)-2*Date.parse(mid.at))<=15*MIN
+    review.push(e.summary+' · '+(aligned?'前后各两小时预计房费变化 '+a+' / '+b+' 元':'待补足前后各两小时数据')+'，'+caveat)
     if(e.platform==='PMS') continue
     const history=(state.channels?.[e.platform]??[]).filter(x=>x.status==='FRESH')
     const channel=channels.find(x=>x.platformCode===e.platform)
@@ -193,10 +197,11 @@ export function revenueView({hotel,snapshots,state,config,channels,now,save}) {
     const sample=delta=>closest(history.filter(r=>r.scope===channel?.scope && r.key.slice(0,10)===d)
       .flatMap(r=>r.metrics.filter(m=>m.id===metric && m.freshness==='FRESH')),t+delta*HOUR,m=>Date.parse(m.sourceUpdatedAt),30*MIN)
     const pair=[sample(-2),sample(0),sample(2)]
-    if(pair.every(x=>x?.peer!=null) && Math.abs(Date.parse(pair[2].sourceUpdatedAt)+Date.parse(pair[0].sourceUpdatedAt)-2*Date.parse(pair[1].sourceUpdatedAt))<=15*MIN) {
+    if(channel?.scope && pair.every(x=>Number.isFinite(x?.peer) && Number.isFinite(x.value)) &&
+        Math.abs(Date.parse(pair[2].sourceUpdatedAt)+Date.parse(pair[0].sourceUpdatedAt)-2*Date.parse(pair[1].sourceUpdatedAt))<=15*MIN) {
       const compare=k=>difference(pair[1][k],pair[0][k])+' / '+difference(pair[2][k],pair[1][k])
       review.push(platformName(e.platform)+' 调整前后累计访客净变化 '+compare('value')+'，同期同行 '+compare('peer')+'。')
-    }
+    } else review.push(platformName(e.platform)+' 调整前后缺少同一竞争圈的等长样本，暂不比较流量变化。')
   }
   if(!costs.length) review.push('佣金、补贴和推广成本未核验，暂停净收益判断。')
   return {pms,orders:orderActivity(rows,now),scenarios,trend,review,costs}

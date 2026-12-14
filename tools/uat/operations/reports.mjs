@@ -34,9 +34,10 @@ function options(store,now) {
   for(const c of channels) {
     if(c.status!=='FRESH') continue
     const high=c.metrics.some(m=>['PAY_ORDER_CNT_UV','APP_DETAIL_CONVERSION'].includes(m.id)&&m.peerGap>0&&m.freshness==='FRESH')
-    if(high && c.metrics.some(m=>m.gap<=-10) && pms.available>0) add(4,'budget',platformName(c.platformCode)+'转化领先但流量增长落后，先查排名和活动，再评估增加曝光，复查获客成本。')
-    if(c.metrics.some(m=>m.index>100 && m.gap<0)) add(5,'watch','本店流量仍高于同行，优势收窄。运营下一轮复核排名和竞争圈增速。')
-    if(c.metrics.some(m=>m.index!=null && m.index<100 && m.gap>0)) add(5,'better','本店流量仍低于同行，差距在缩小。运营下一轮复核增长能否延续。')
+    const traffic=c.metrics.filter(m=>['EXPOSURE_UV','APP_VISITORS','BROWSE_UV'].includes(m.id) && m.freshness==='FRESH' && m.gap!=null)
+    if(high && traffic.some(m=>m.gap<=-10) && pms.available>0 && pms.businessDate===day(now) && now-Date.parse(pms.observedAt)<=HOUR) add(4,'budget',platformName(c.platformCode)+'转化领先但流量增长落后，先查排名和活动，再评估增加曝光，复查获客成本。')
+    if(traffic.some(m=>m.index>100 && m.gap<0)) add(5,'watch',platformName(c.platformCode)+'流量仍高于同行，优势收窄。运营下一轮复核排名和竞争圈增速。')
+    if(traffic.some(m=>m.index!=null && m.index<100 && m.gap>0)) add(5,'better',platformName(c.platformCode)+'流量仍低于同行，差距在缩小。运营下一轮复核增长能否延续。')
   }
   if (!list.length) add(6,'watch',metrics.some(m=>m.gap!=null)?'本轮未触发已核验的异常规则，下一轮继续观察可售与同行变化。':'同期依据不足，运营先核对平台更新时间、渠道授权与可售房型。')
   return list.sort((a,b)=>a.order-b.order)
@@ -72,7 +73,8 @@ function channelLines(c) {
     if (['STALE','INVALID'].includes(m.freshness)) continue
     const comparison=m.gap!=null?' · 本店 '+m.growth+'%，同行 '+m.peerGrowth+'%，增长差 '+m.gap+' 个百分点':
       m.deterioration!=null?' · 转化差距变化 '+round(-m.deterioration)+' 个百分点':''
-    lines.push(show(m)+comparison+(m.sourceUpdatedAt?' · 截至 '+stamp(m.sourceUpdatedAt):' · 采集于 '+stamp(m.collectedAt)))
+    lines.push(show(m)+comparison+(m.sourceUpdatedAt?' · 截至 '+stamp(m.sourceUpdatedAt):' · 采集于 '+stamp(m.collectedAt))
+      +(m.freshness!=='FRESH' && issues[m.freshness]?' · '+issues[m.freshness]:''))
   }
   if(c.metrics.some(m=>m.reason?.includes('上周同日'))) lines.push('上周同期样本不足，缺项不预警。')
   if(c.coverage.expected>c.coverage.success) lines.push('已核验 '+c.coverage.success+'/'+c.coverage.expected+' 项，缺项待核验。')

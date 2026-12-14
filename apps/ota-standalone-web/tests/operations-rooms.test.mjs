@@ -272,7 +272,7 @@ test('inventory timer batches dates, targets conflicts after three minutes, and 
       return raw(body,time,[['1',body.platformCode==='CTRIP'?'OPEN':'SOLD_OUT',null]],body.dates)
     }})
   await run(now)
-  assert.deepEqual(calls.map(c=>c.dates.length),[14,15])
+  assert.deepEqual(calls.map(c=>c.dates.length),[15,15])
   const first=review(state,now,0)
   assert.equal(first.checks[0].nextAt,iso(now+3*MIN))
   await run(now+MIN)

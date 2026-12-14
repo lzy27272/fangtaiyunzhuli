@@ -46,7 +46,8 @@ function compare(m,rows,archive,scope,now) {
   if (m.rankTotal && prior.rankTotal && m.rankTotal!==prior.rankTotal) return {...r,reason:'竞争圈范围变化'}
   if (m.rank && prior.rank && m.rankTotal && prior.rankTotal===m.rankTotal)
     r.positionDrop = round(100*(m.rank-prior.rank)/m.rankTotal)
-  if (m.peer == null || prior.peer == null) return {...r,reason:'同行数据未提供'}
+  if (!Number.isFinite(m.value) || !Number.isFinite(prior.value)) return {...r,reason:'本店数据未提供'}
+  if (!Number.isFinite(m.peer) || !Number.isFinite(prior.peer)) return {...r,reason:'同行数据未提供'}
   if (m.unit==='PERCENT') {
     if (!eligible(m,rows) || !eligible(prior,week.rows)) return {...r,reason:'转化样本不足'}
     r.deterioration = difference(difference(prior.value,prior.peer),r.peerGap)

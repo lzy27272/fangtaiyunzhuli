@@ -15,7 +15,6 @@ export const inventoryDates = (now, config) => Array.from({ length: 15 }, (_, of
   const minutes = !offset ? 30 : offset === 1 ? 60 : offset <= 7 ? 120 : 240
   return { date, offset, intervalMinutes: config?.holidays?.includes(date) ? minutes / 2 : minutes }
 })
-const covered = (platform, offset) => platform !== 'CTRIP' || offset < 14
 const keyFor = hotel => hotel.tenantId + '/' + hotel.hotelId
 export function prepareRoomState(state, hotel, now) {
   if (!hotel?.hotelId || !hotel.tenantId || (state.roomStore && state.roomStore !== keyFor(hotel))) {
@@ -104,11 +103,11 @@ export async function refreshRoomInventory({ hotel, scopes, state, now = Date.no
     const { platformCode } = scope
     const profileId = cloudProfileId(scope)
     let source = sourceFor(state, profileId, platformCode)
-    const regular = dates.filter(row => covered(platformCode, row.offset) && (
-      !source.dates[row.date]?.scannedAt || now - Date.parse(source.dates[row.date].scannedAt) >= row.intervalMinutes * MIN))
+    const regular = dates.filter(row =>
+      !source.dates[row.date]?.scannedAt || now - Date.parse(source.dates[row.date].scannedAt) >= row.intervalMinutes * MIN)
       .map(row => row.date)
     const targeted = dueChecks.filter(check => [platformCode, 'PMS'].includes(check.platform)
-      && dates.some(row => row.date === check.stayDate && covered(platformCode, row.offset)))
+      && dates.some(row => row.date === check.stayDate))
     const selected = unique([...regular, ...targeted.map(check => check.stayDate)])
     if (!selected.length || (!targeted.length && Date.parse(source.retryAt) > now)) continue
     const codes = unique(targeted.flatMap(check => asRows(check.productCodes?.[platformCode])))
@@ -174,8 +173,8 @@ export function roomSources(hotel, state, views, scopes, now) {
 }
 
 export const roomDay = (source, platformCode, { date, offset, intervalMinutes }, now) => {
-  if (!covered(platformCode, offset)) return { status: 'NOT_COVERED', products: [] }
   const row = source.dates[date]
+  if (!row && platformCode === 'CTRIP' && offset === 14 && !source.status) return { status: 'NOT_COVERED', products: [] }
   if (!row) return { status: source.status ?? 'UNKNOWN', products: [] }
   const products = asRows(row.products).map(product => {
     const timestamp = Date.parse(product.updatedAt ?? product.observedAt)

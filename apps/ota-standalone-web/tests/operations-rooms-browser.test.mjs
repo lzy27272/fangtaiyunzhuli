@@ -26,7 +26,7 @@ test('background actions reject foreign actors, sessions, extra parameters, inva
     assert.throws(()=>validateCloudEnvelope(request('room-inventory',extra)))
   }
 })
-test('Ctrip only reads matching room dates and projects native IDs away, disabled quantity is unknown, D14 excluded',async()=>{
+test('Ctrip verifies D14 independently without losing earlier dates, removes native IDs and leaves disabled quantities unknown',async()=>{
   const calls=[]
   const options={platformCode:'CTRIP',profileId,binding,today,dates:[today,day(time+14*DAY)],now:()=>time,
     assertScope:async()=>{},pace:async()=>{},productCodes:[roomProductCode(profileId,binding.hotelId,'100')],
@@ -35,18 +35,24 @@ test('Ctrip only reads matching room dates and projects native IDs away, disable
       if(recipe.id==='catalog') return {code:200,data:[100,101].map(id=>({basicRoomTypeID:id,roomName:'合成房型',
         sonBasicRoomIDList:[id],enableBasicRoomQuantity:false,
         roomInfos:[{hotelID:7654321,roomTypeID:200,roomClass:200,payType:'PP'}]}))}
-      assert.equal(body.startDate,today)
-      assert.equal(body.endDate,today)
-      return {code:200,otherData:[{effectDate:today,roomTypeID:100,roomStatus:'ROOMED',enableBasicRoomQuantity:false,
+      assert.ok([today,day(time+14*DAY)].includes(body.startDate))
+      assert.equal(body.endDate,body.startDate)
+      return {code:200,otherData:[{effectDate:body.startDate,roomTypeID:100,roomStatus:'ROOMED',enableBasicRoomQuantity:false,
         canUsedQuantity:0,soldRoomQuantity:null,roomQuantity:5}]}
     }}
   const result=await collectRoomInventory(options)
-  assert.deepEqual(calls,['catalog','inventory'])
-  assert.deepEqual(result.covered,[today])
+  assert.deepEqual(calls,['catalog','inventory','inventory'])
+  assert.deepEqual(result.covered,[today,day(time+14*DAY)])
   assert.equal(result.products[0].days[0].available,null)
   assert.equal(result.products[0].days[0].status,'UNKNOWN')
   assert.doesNotMatch(JSON.stringify(result),/1234567|7654321|roomTypeID/)
-  assert.equal((await collectRoomInventory({...options,dates:[day(time+14*DAY)]})).status,'NOT_COVERED')
+  const partial=await collectRoomInventory({...options,read:async(...args)=>{
+    if(args[2]?.startDate===day(time+14*DAY))return {code:200,otherData:[]}
+    return options.read(...args)
+  }})
+  assert.deepEqual(partial.covered,[today])
+  assert.equal(partial.status,'PARTIAL')
+  assert.equal((await collectRoomInventory({...options,dates:[day(time+15*DAY)]})).status,'NOT_COVERED')
   await assert.rejects(collectRoomInventory({...options,read:async(...args)=>{
     const data=await options.read(...args)
     if(data.otherData)data.otherData[0].roomTypeID=110

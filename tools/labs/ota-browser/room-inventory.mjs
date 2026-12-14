@@ -26,9 +26,13 @@ export const ctripRoomProducts = (rooms, profileId, binding, dates) => rooms.fla
 })
 
 const fatal = error => /^(OTA_CLOUD_|CTRIP_DATA_(?:LOGIN|SCOPE|CANCELLED))/.test(error?.message)
-async function readCtrip({ page, profileId, binding, dates, productCodes, assertScope,
+async function readCtrip({ page, profileId, binding, dates, today, productCodes, assertScope,
   read = fetchCtripData, discover = rediscoverCtripData, pace = () => delay(300) }) {
-  const window = { startDate: dates[0], endDate: dates.at(-1) }
+  // Keep the existing D0–D13 range independent. A short or unsupported
+  // D14 response must not invalidate already verified dates.
+  const last = shiftDay(today, 14)
+  const windows = [dates.filter(d => d < last), dates.filter(d => d === last)]
+    .filter(group => group.length).map(group => ({ startDate: group[0], endDate: group.at(-1) }))
   const readChecked = async (recipe, payload, normalize) => {
     await assertScope(true)
     const raw = await read(page, recipe, payload)
@@ -49,15 +53,19 @@ async function readCtrip({ page, profileId, binding, dates, productCodes, assert
   let partial = false
   for (const room of catalog.rooms) {
     if (productCodes && !productCodes.includes(roomProductCode(profileId, binding.hotelId, room.id))) continue
-    try {
-      rooms.push(await readChecked(CTRIP_DATA_RECIPES.inventory, inventoryQuery(room, window),
-        root => normalizeCtripInventory(root, room, window)))
-    } catch (error) {
-      if (fatal(error)) throw error
-      partial = true
-      rooms.push({ id: room.id, name: room.name, days: [] })
+    const days = []
+    for (const window of windows) {
+      try {
+        const result = await readChecked(CTRIP_DATA_RECIPES.inventory, inventoryQuery(room, window),
+          root => normalizeCtripInventory(root, room, window))
+        days.push(...result.days)
+      } catch (error) {
+        if (fatal(error)) throw error
+        partial = true
+      }
+      await pace()
     }
-    await pace()
+    rooms.push({ id: room.id, name: room.name, days })
   }
   return { products: ctripRoomProducts(rooms, profileId, binding, dates), partial }
 }
@@ -181,7 +189,7 @@ async function readMeituan({ page, binding, profileId, dates, assertScope }) {
 
 export async function collectRoomInventory(options) {
   const { dates, platformCode, productCodes, today, now = Date.now } = options
-  const selected = dates.filter(date => platformCode !== 'CTRIP' || date <= shiftDay(today, 13)).sort()
+  const selected = dates.filter(date => date >= today && date <= shiftDay(today, 14)).sort()
   const result = !selected.length ? { products: [] }
     : platformCode === 'CTRIP' ? await readCtrip({ ...options, dates: selected })
       : await readMeituan({ ...options, dates: selected })
