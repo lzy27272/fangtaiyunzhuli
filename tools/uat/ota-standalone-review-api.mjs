@@ -7031,6 +7031,13 @@ const collectLuopanLiveFor = async (
       hotSellingRoomTypeCodes:
         hotSellingRoomTypesFor(hotelId).roomTypeCodes,
       collectValidStayedOrders: hasEnabledMeituanReviewSource(hotelId),
+      // The optional event reports are restricted to the two participating
+      // LuoPan properties. Still require the verified single-hotel profile.
+      collectOrderEvents: hotel.tenantId === '10000000-0000-4000-8000-000000000001'
+        && hotel.collectionEnabled === true && (
+          (hotel.hotelCode === '002' && hotelId === '20000000-0000-4000-8000-000000000002')
+          || (hotel.hotelCode === '010' && hotelId === 'aba13cd5-9129-4aa7-8f24-d294f8f2d896')
+        ),
       onSourceResponse: analyticsRawArchiverFor(hotel),
     })
     if (!publishSnapshot) {

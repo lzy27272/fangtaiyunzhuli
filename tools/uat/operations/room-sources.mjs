@@ -42,9 +42,11 @@ function sourceFor(state, profileId, platformCode, bindingKey) {
   return source
 }
 
-function productsFor(rows, date, observedAt) {
+function productsFor(rows, date, observedAt, platform) {
   const seen = new Set()
-  return asRows(rows).slice(0, 100).flatMap(product => {
+  // Truncated plans could turn a partial closure into a full-room finding.
+  if (asRows(rows).length > 100) throw new Error('OPERATIONS_ROOM_DATA')
+  return asRows(rows).map(product => {
     const name = nameOf(product.name)
     if (!name || !/^OTA-[a-f0-9]{24}$/.test(product.code) || seen.has(product.code)) throw new Error('OPERATIONS_ROOM_DATA')
     seen.add(product.code)
@@ -56,8 +58,23 @@ function productsFor(rows, date, observedAt) {
       ? row.status : 'UNKNOWN'
     const updated = Date.parse(row.updatedAt)
     const updatedAt = Number.isFinite(updated) && updated <= Date.parse(observedAt) ? iso(updated) : null
-    return [{ code: product.code, name, status, available, observedAt, updatedAt,
-      price: positive(row.price), basis: row.basis === 'BASIC_ROOM' ? 'BASIC_ROOM' : 'PRODUCT' }]
+    const validTime = value => Number.isFinite(Date.parse(value)) && iso(Date.parse(value)) === value
+      && Date.parse(value) <= Date.parse(updatedAt ?? observedAt)
+    const markedClosure = row.closureCause === 'MERCHANT_FULL' && row.basis === 'BASIC_ROOM'
+      && product.roomLogChecked === true && row.roomSwitchClosed === true && validTime(row.closureAt)
+    const cause = platform === 'MEITUAN' && status === 'CLOSED'
+      && (markedClosure || ['MERCHANT','AUTOMATIC'].includes(row.closureCause)) ? row.closureCause : null
+    const historical = platform === 'MEITUAN' && status === 'UNKNOWN'
+      && ['MERCHANT','AUTOMATIC'].includes(row.lastClosure?.cause)
+    const at = historical ? row.lastClosure.at : row.closureAt
+    const markedFull = platform === 'MEITUAN' && ['UNKNOWN','CLOSED'].includes(status) && !cause
+      && !historical && validTime(row.merchantFullAt)
+    return { code: product.code, name, status, available, observedAt, updatedAt, ...(cause && { closureCause:cause }),
+      ...(platform === 'MEITUAN' && row.basis === 'BASIC_ROOM' && product.roomLogChecked === true && { roomLogChecked:true }),
+      ...(validTime(at) && cause && { closureAt:at }),
+      ...(validTime(at) && historical && { lastClosure:{ cause:row.lastClosure.cause, at } }),
+      ...(markedFull && { merchantFullAt:row.merchantFullAt }),
+      price: positive(row.price), basis: row.basis === 'BASIC_ROOM' ? 'BASIC_ROOM' : 'PRODUCT' }
   })
 }
 
@@ -67,7 +84,7 @@ function capture(source, result, dates, requestedCodes) {
   for (const date of dates) {
     const previous = source.dates[date]
     if (received <= Date.parse(previous?.observedAt)) continue
-    let products = productsFor(result.products, date, iso(received))
+    let products = productsFor(result.products, date, iso(received), result.platformCode)
     if (requestedCodes) {
       products = [...products.filter(row => requestedCodes.includes(row.code)),
         ...asRows(previous?.products).filter(row => !requestedCodes.includes(row.code))]
@@ -132,7 +149,7 @@ export async function refreshRoomInventory({ hotel, scopes, state, now = Date.no
       for (const date of selected) {
         const old = source.dates[date]
         source.dates[date] = { ...old, status, observedAt: iso(now), products: asRows(old?.products)
-          .map(p => ({ ...p, status: 'UNKNOWN', available: null, price: null })) }
+          .map(({closureCause, closureAt, lastClosure, merchantFullAt, roomLogChecked, ...p}) => ({ ...p, status: 'UNKNOWN', available: null, price: null })) }
       }
       updates.push({ platformCode, status })
     }
@@ -179,7 +196,9 @@ export const roomDay = (source, platformCode, { date, offset, intervalMinutes },
   const products = asRows(row.products).map(product => {
     const timestamp = Date.parse(product.updatedAt ?? product.observedAt)
     const stale = !Number.isFinite(timestamp) || timestamp > now || now - timestamp > intervalMinutes * MIN
-    return stale ? { ...product, status: 'STALE', available: null, price: null } : product
+    if (!stale) return product
+    const { closureCause, closureAt, lastClosure, merchantFullAt, roomLogChecked, ...rest } = product
+    return { ...rest, status:'STALE', available:null, price:null }
   })
   return { ...row, products }
 }

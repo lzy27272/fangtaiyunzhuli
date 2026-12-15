@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { createCloudBrowserManager } from '../../../tools/uat/ota-cloud-browser.mjs'
 import { cloudProfileId, CLOUD_PILOTS, CLOUD_SOURCE_ACTOR_ID, validateCloudEnvelope } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { collectRoomInventory, meituanRoomProducts, readVisibleRoomCell, roomProductCode } from '../../../tools/labs/ota-browser/room-inventory.mjs'
+import { readMeituanRoomLog, reconcileMeituanRoomLog } from '../../../tools/labs/ota-browser/meituan-room-log.mjs'
 import { day, MIN, DAY, iso } from '../../../tools/uat/operations/shared.mjs'
 
 const pilot=CLOUD_PILOTS[0], profileId=cloudProfileId(pilot)
@@ -85,6 +86,65 @@ test('Meituan needs explicit visible semantics plus unique room/date, never tran
   assert.equal(read([{...offers,rows:[offers.rows[0],offers.rows[0]]}]).status,'UNKNOWN')
 })
 
+test('Meituan attributes closure only to a current, consistent outcome on a verified date and room',()=>{
+  const room={roomId:'555',name:'测试大床房',days:[{date:today,providerStatusCode:0,inventorySwitchCode:0}]}
+  const read=(cell,patch={},rooms=[room])=>meituanRoomProducts({rooms},[{
+    header:['房型',today],rows:[[room.name,cell]],...patch,
+  }],profileId,{poiId:'67889'},[today],today)[0].days[0]
+  for (const value of ['商家已主动关房','已手动关房','已关闭（酒店人工关房）','当前房态：主动关房',
+    {text:'不限/8/0',state:'房态：已关闭',reason:'商家手动关房'},{text:'已关闭',state:'已手动关房'}]) {
+    const row=read(value)
+    assert.equal(row.status,'CLOSED')
+    assert.equal(row.closureCause,'MERCHANT')
+    assert.equal(row.available,null)
+    assert.equal(row.updatedAt,null)
+  }
+  assert.equal(read('已关房 关房原因：系统自动关房').closureCause,'AUTOMATIC')
+  assert.equal(read('已关房').closureCause,undefined)
+  assert.equal(read('售罄').closureCause,undefined)
+  for (const value of ['手动关房','主动关房','点击主动关房','关闭开关','不限/0/0','昨日已手动关房',
+    {text:'不限/8/0',reason:'主动关房'},{text:'售罄',state:'已手动关房'},
+    {text:'已手动关房',state:'系统已自动关房'},{text:'已手动关房',reason:'系统自动关房'},
+    {text:'可售',reason:'主动关房'},{text:'已关闭',reason:'其他信息'}]) {
+    const row=read(value)
+    assert.equal(row.status,'UNKNOWN')
+    assert.equal(row.closureCause,undefined)
+  }
+  for (const patch of [{incomplete:true},{header:['房型',day(time+DAY)]},{header:['房型',today,today]}]) {
+    assert.equal(read('已主动关房',patch).closureCause,undefined)
+  }
+  for (const rooms of [[{...room,conflict:true}],[room,{...room,roomId:'556'}]]) {
+    assert.equal(read('已主动关房',{},rooms).closureCause,undefined)
+  }
+})
+
+test('Meituan duplicate containers may supply a single physical room log but never a stock decision',()=>{
+  const name='测试大床房', room={name,roomId:'555',conflict:true,days:[{date:today}]}
+  const table={header:['房型',today],rows:[[name,'已主动关房'],[name,'可售']]}
+  const logs=[]
+  const [product]=meituanRoomProducts({rooms:[room]},[table],profileId,{poiId:'67889'},[today],today,logs)
+  assert.equal(product.days[0].status,'UNKNOWN')
+  assert.deepEqual(logs,[{name,roomId:'555',code:product.code}])
+  const ambiguous=[]
+  meituanRoomProducts({rooms:[room,{...room,roomId:'556'}]},[table],profileId,{poiId:'67889'},[today],today,ambiguous)
+  assert.deepEqual(ambiguous,[])
+})
+
+test('Meituan switch closure needs both dated calendar evidence and a matching official reason',()=>{
+  const name='测试大床房'
+  const read=(roomSwitchClosed,cell={},conflict=false)=>meituanRoomProducts(
+    {rooms:[{name,roomId:'555',conflict,days:[{date:today,roomSwitchClosed}]}]},
+    [{header:['房型',today],rows:[[name,{text:'1/1/0',switchOff:true,...cell}]]}],
+    profileId,{poiId:'67889'},[today],today)[0].days[0]
+  assert.equal(read(true).status,'CLOSED')
+  assert.equal(read(true).roomSwitchClosed,true)
+  assert.equal(read(true).closureCause,undefined)
+  assert.equal(read(false).status,'UNKNOWN')
+  assert.equal(read(true,{switchOff:false}).status,'UNKNOWN')
+  assert.equal(read(true,{text:'待核验'}).status,'UNKNOWN')
+  assert.equal(read(true,{},true).status,'UNKNOWN')
+})
+
 test('Meituan short dates must agree with the verified calendar, including today, weekday and year rollover',()=>{
   const dates=['2026-12-31','2027-01-01']
   const inventory={rooms:[{roomId:'555',name:'测试大床房',days:dates.map(date=>({date}))}]}
@@ -100,6 +160,122 @@ test('Meituan short dates must agree with the verified calendar, including today
     {text:'已关闭',state:'可售'},{text:'',state:'开'},{text:'',state:'可订 2间'}]){
     assert.deepEqual(read('今天 12.31','周五 01.01',cell),['UNKNOWN','OPEN'])
   }
+})
+
+test('Meituan full-day room changes cannot substitute for a current, unique and matching calendar cell',()=>{
+  const name='测试双床房'
+  const fixture={name,days:[{date:today,basis:'BASIC_ROOM',status:'CLOSED',updatedAt:null}]}
+  const change={at:'2026-12-15 10:21:13',operator:'商家',type:'全日房',systemNote:false,
+    content:name+'：2026-12-14至2026-12-15房态由【开房】调整为【关房】'}
+  const read=(rows,patch={},complete=true,extra=[])=>reconcileMeituanRoomLog(
+    [{name,days:[{...fixture.days[0],...patch}]},...extra],{rows,complete},time)[0].days[0]
+  const attributed=read([change])
+  assert.equal(attributed.closureCause,'MERCHANT')
+  assert.equal(attributed.closureAt,'2026-12-15T02:21:13.000Z')
+  assert.equal(attributed.updatedAt,null)
+  const historic=read([change],{status:'UNKNOWN'})
+  assert.deepEqual(historic.lastClosure,{cause:'MERCHANT',at:attributed.closureAt})
+  assert.equal(historic.status,'UNKNOWN')
+  assert.equal(historic.closureCause,undefined)
+  const system={...change,operator:'系统',at:'2026-12-15 11:01:13'}
+  assert.equal(read([system,change]).closureCause,'AUTOMATIC')
+  assert.equal(read([change,system]).closureCause,'AUTOMATIC')
+  assert.equal(read([system],{closureCause:'MERCHANT'}).closureCause,undefined)
+  assert.equal(read([change],{},false).closureCause,undefined)
+  assert.equal(read([change],{},true,[fixture]).closureCause,undefined)
+  for (const patch of [{status:'OPEN'},{status:'UNKNOWN'},{status:'SOLD_OUT'},{status:'RESTRICTED'},
+    {basis:'PRODUCT'},{date:'2026-12-16'},{updatedAt:'2026-12-15T10:00:00+08:00'}]) {
+    const result=read([change],patch)
+    assert.equal(result.status,patch.status??'CLOSED')
+    assert.equal(result.closureCause,undefined)
+  }
+  const quantity={...change,content:name+'：2026-12-15预留房库存由【8间】调整为【0间】'}
+  const full={...change,content:name+'：2026-12-12至2026-12-15更新为【满房】',systemNote:true}
+  const marked=read([full],{status:'UNKNOWN'})
+  assert.equal(marked.merchantFullAt,attributed.closureAt)
+  assert.equal(marked.status,'UNKNOWN')
+  assert.equal(marked.closureCause,undefined)
+  assert.equal(read([{...full,operator:'系统'}]).merchantFullAt,undefined)
+  const reopened={...system,content:name+'：2026-12-15至2027-01-01更新为【有房】，预留房库存由【0间】调整为【10间】，调整总库存为【无限量超售】'}
+  assert.equal(read([full,reopened]).merchantFullAt,undefined)
+  assert.equal(read([full,{...reopened,at:full.at}]).merchantFullAt,undefined)
+  assert.equal(read([full,{...system,content:name+'：2026-12-15调整总库存为【5间】'}]).merchantFullAt,attributed.closureAt)
+  for (const patch of [quantity,{type:'钟点房'},{systemNote:true},{operator:'PRIVATE'},{at:'2026-12-15 10:21'},
+    {at:'2026-12-15 11:17:01'},{at:'2026-02-30 10:00:00'},{content:'别的'+change.content},
+    {content:name+'：2026-12-15至2026-12-14房态由【开房】调整为【关房】'}]) {
+    const result=read([{...change,...patch}])
+    assert.equal(result.closureCause,undefined)
+    assert.doesNotMatch(JSON.stringify(result),/PRIVATE/)
+  }
+  for (const later of [{...system,at:change.at},{...system,content:name+'：2026-12-15房态由【关房】调整为【开房】'},
+    {...system,content:name+'：2026-12-15未知变更'}]) assert.equal(read([change,later]).closureCause,undefined)
+})
+
+test('Meituan room log checks scope, current filter, actor, complete pagination and exact room identity',async()=>{
+  const binding={poiId:'111',partnerId:'222'}
+  const rooms=[{roomId:'555',code:'a',name:'测试大床房'},{roomId:'556',code:'b',name:'测试双床房'}]
+  const products=rooms.map(({code,name})=>({code,name,days:[{date:today,basis:'BASIC_ROOM',status:'CLOSED',updatedAt:null}]}))
+  const query={...binding,modifyStartDate:'20261116',modifyEndDate:'20261215',rsDateStart:'',rsDateEnd:'',
+    operateType:'1',roomId:'555',roomCategory:'3',currentPage:'1',login_type:'official',limit:'10',isSourceTrade:'false'}
+  const logPage=(room,patch={})=>({status:0,data:{pageInfo:{currentPage:1,pageSize:10,totalPage:1,totalRecord:1},
+    roomChangeLogModels:[{roomCategory:1,operateName:'商家',operateSource:'',operateTime:'2026-12-15 09:12:34',
+      content:room.name+'：2026-12-15房态由【开房】调整为【关房】',...patch}]}})
+  let first=logPage(rooms[0]),second=logPage(rooms[1],{operateName:'PRIVATE'}),calls=[]
+  const main={}
+  const frame={url:()=> 'https://eb.meituan.com/ebooking/roomstatus-record/index.html',parentFrame:()=>main,
+    frameElement:async()=>({isVisible:async()=>true,dispose:async()=>{}}),
+    evaluate:async(fn,submitted)=>{calls.push(submitted.query);return second}}
+  const response={url:()=> 'https://eb.meituan.com/api/v1/ebooking/group/roomStatus/changeLog?'+new URLSearchParams({...query,tracking:'discard'}),
+    request:()=>({method:()=> 'GET',frame:()=>frame}),status:()=>200,headers:()=>({'content-type':'application/json'}),
+    body:async()=>Buffer.from(JSON.stringify(first))}
+  const link={filter:()=>link,count:async()=>1,evaluate:async()=>true,click:async()=>{}}
+  const page={getByText:label=>{assert.equal(label,'房态日志');return link},
+    url:()=> 'https://me.meituan.com/ebooking/merchant/ebIframe',mainFrame:()=>main,
+    waitForResponse:async f=>{assert.ok(f(response));return response}}
+  const read=()=>readMeituanRoomLog({page,binding,rooms,calendarIds:['555','556'],products,calendarAt:time,today,assertActive:async()=>{}})
+  const result=await read()
+  assert.deepEqual(calls,[{...query,rsDateStart:'20261215',rsDateEnd:'20261229',roomId:'556'}])
+  assert.equal(result[0].days[0].closureCause,'MERCHANT')
+  assert.equal(result[1].days[0].closureCause,undefined)
+  assert.doesNotMatch(JSON.stringify(result),/PRIVATE|555|556/)
+  query.isSourceTrade='true'
+  assert.deepEqual(await read(),products)
+  query.isSourceTrade='false'
+  query.currentPage='2'
+  assert.deepEqual(await read(),products)
+  query.currentPage='1'
+  query.partnerId='333'
+  await assert.rejects(read(),/SCOPE_MISMATCH/)
+  query.partnerId=binding.partnerId
+  first.data.pageInfo.totalRecord=2
+  second=logPage(rooms[0])
+  assert.deepEqual(await read(),products)
+  first=logPage(rooms[0],{operateName:'商家（PRIVATE）',operateSource:'系统',
+    content:rooms[0].name+'：2026-12-15更新为【满房】'})
+  second={timedOut:true}
+  const audit=await read()
+  assert.deepEqual(audit.map(p => Boolean(p.roomLogChecked)),[true,false])
+  assert.equal(audit[0].days[0].merchantFullAt,'2026-12-15T01:12:34.000Z')
+  assert.equal(audit[0].days[0].closureCause,undefined)
+  assert.doesNotMatch(JSON.stringify(audit),/PRIVATE/)
+  first=logPage(rooms[0],{operateName:'商家（PRIVATE）',operateSource:'ME系统',
+    content:rooms[0].name+'：2026-12-08至2026-12-15调整总库存为【1间】2026-12-15更新为【满房】'})
+  assert.equal((await read())[0].days[0].closureCause,undefined)
+  products[0].days[0].roomSwitchClosed=true
+  const marked=(await read())[0].days[0]
+  assert.equal(marked.closureCause,'MERCHANT_FULL')
+  assert.equal(marked.closureAt,'2026-12-15T01:12:34.000Z')
+  assert.doesNotMatch(JSON.stringify(marked),/PRIVATE/)
+  first.data.roomChangeLogModels[0].roomCategory=2
+  assert.equal((await read())[0].days[0].closureCause,undefined)
+  first.data.roomChangeLogModels[0].roomCategory=4
+  assert.equal((await read())[0].roomLogChecked,undefined)
+  for (const empty of [{},[],undefined]) {
+    frame.evaluate=async(fn,{query:q})=>q.rsDateStart ? {status:0,data:empty} : logPage(rooms[1])
+    assert.equal((await read())[1].days[0].closureCause,'MERCHANT')
+  }
+  frame.evaluate=async()=>({status:0,data:{}})
+  assert.equal((await read())[1].roomLogChecked,undefined)
 })
 
 test('offline Meituan menu opens only the exact read-only calendar and ignores unverified switches',
@@ -185,6 +361,21 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
     assert.deepEqual(split.products[0].days.map(d=>d.status),['UNKNOWN','UNKNOWN','CLOSED','OPEN','UNKNOWN'])
     assert.deepEqual(await page.evaluate(()=>window.clicks),['产品管理','房价房量日历','工作台'])
     assert.equal(track,null)
+    await page.evaluate(()=>{
+      const body=document.querySelector('table.vxe-table--body').rows[0]
+      const entries=[
+        '<span class="room-status-switch lz-switch-active"></span>',
+        '<span class="room-status-switch" title="关房原因：手动关房"></span>',
+        '<span class="room-status" title="关房原因：酒店手动关房"><span class="room-status-switch" aria-label="当前房态：已关闭"></span></span>',
+        '<span class="room-status-switch" title="房态：系统已自动关房"></span>',
+        '<span class="room-status-switch" title="房态：已手动关房" aria-label="当前房态：可订"></span>',
+      ]
+      entries.forEach((html,i)=>{body.cells[i+1].innerHTML=html+'不限/10/0'})
+    })
+    const reasons=await read()
+    assert.deepEqual(reasons.products[0].days.map(d=>d.closureCause),[undefined,undefined,'MERCHANT','AUTOMATIC',undefined])
+    assert.deepEqual(reasons.products[0].days.map(d=>d.status),['UNKNOWN','UNKNOWN','CLOSED','CLOSED','UNKNOWN'])
+    assert.deepEqual(await page.evaluate(()=>window.clicks.slice(3)),['房价房量日历','工作台'])
     invalid=true
     afterRead=false
     await assert.rejects(read(),/LOGIN_OR_STORE_REQUIRED/)

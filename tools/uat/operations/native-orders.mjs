@@ -36,7 +36,7 @@ function luopanCalendar(s) {
 
 // Input is the time-ordered, post-cutover store history from pmsSources.
 // Keep the comparison in explanatory text, outside order totals and signals.
-export function luopanRoomChangeBasis(history, now) {
+export function luopanRoomChangeBasis(history, now, hasEvents=false) {
   const s = history.at(-1)
   const timeOf = row => typeof row?.observedAt === 'string'
     && /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|\+08:00)$/.test(row.observedAt)
@@ -68,7 +68,7 @@ export function luopanRoomChangeBasis(history, now) {
   const signed = n => (n > 0 ? '+' : '') + n + ' 间夜'
   return '罗盘近两小时已售房态净变化（'+clock(start)+'–'+clock(end)+'）'
     +'今日 '+signed(changes[0])+'，未来14天 '+signed(sum(changes.slice(1)))+'，合计 '+signed(sum(changes))
-    +'。改期也会影响房态，暂不能拆分新增与取消。'
+    +'。改期也会影响房态，'+(hasEvents?'与订单事件分列。':'暂不能拆分新增与取消。')
 }
 
 const channelSplit = (channels, field, total) => {

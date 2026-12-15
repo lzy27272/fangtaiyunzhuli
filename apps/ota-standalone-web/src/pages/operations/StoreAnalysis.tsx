@@ -69,6 +69,9 @@ function Signals({signals}:{signals:Signal[]}) {
 
 export function OrderChange({store}:{store:Store}) {
   const o=store.orders
+  if (o.events) return <section className="box padded"><h2>近两小时订单变动</h2>
+    <p>{o.events.summary}</p><p className="subtle">{o.basis}</p>
+  </section>
   return <section className="box padded"><h2>近两小时订单 · 间夜</h2>
     <Pair name="新增">{fmt(o.added)}</Pair><Pair name="取消">{fmt(o.cancelled)}</Pair>
     <Pair name="净增">{sign(o.net)}</Pair><p className="subtle">{o.basis}</p>
@@ -153,6 +156,7 @@ export function Coverage({stores,records}:{stores:Operations['stores'];records:(
     {stores.map(s=><details key={s.hotelId} open={stores.length===1}>
       <summary>{nameOf(s)} · PMS {valid(s.pms.revenue)?time(s.pms.observedAt):'待核验'}</summary>
       <p className="subtle">营业日 {s.pms.businessDate||'待核验'} · {s.pms.basis}</p>
+      {s.pms.roomNightNote && <p className="subtle">{s.pms.roomNightNote}</p>}
       {s.channels.map(c=><section key={c.platformCode}>
         <h3><ChannelName code={c.platformCode}/> · {stateLabel(c.status)} · 字段 {fmt(c.coverage?.success)} / {fmt(c.coverage?.expected)}</h3>
         {c.quality?.expected ? <div className="entry">

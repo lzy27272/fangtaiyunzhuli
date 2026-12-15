@@ -1,4 +1,5 @@
 import { createHmac, randomUUID } from 'node:crypto'
+import { reconcileRoomNights, sameDayRoomCounts } from './bieyanghong-night-audit.mjs'
 import {
   existsSync,
   mkdirSync,
@@ -857,6 +858,10 @@ const mergePhysicalInventory = (physicalRows, forecastRows) => {
         ? {
             ...current,
             ...forecast,
+            // The calendar counts occupied rooms. Same-day stays can earn
+            // revenue without consuming overnight stock.
+            forecastOccupationCount: forecast.estimatedRoomNights,
+            estimatedRoomNights: current.estimatedRoomNights ?? forecast.estimatedRoomNights,
             physicalRoomCount:
               forecast.physicalRoomCount ?? current.physicalRoomCount,
             primaryAvailableRooms: forecast.primaryAvailableRooms,
@@ -1371,7 +1376,8 @@ export const monitorFromSnapshot = (
     cutoffAt: snapshot.observedAt,
     completeness: snapshot.completeness,
     simulationMode: false,
-    sources: snapshot.sources.map((source) => ({
+    sources: snapshot.sources.filter(source => !(snapshot.sourceSystem === 'LUOPAN_CLOUD'
+      && source.sourceCode === 'LUOPAN_ORDER_EVENTS')).map((source) => ({
       sourceId: source.sourceId,
       sourceCode: source.sourceCode,
       reportType: source.reportType,
@@ -1494,6 +1500,8 @@ export const collectLiveReports = async ({
         return {
           source,
           sourceCode: sourceCodeFor(contract, source.sourceId),
+          ...(contract === 'ORDER_DETAIL'
+            ? {sameDay: sameDayRoomCounts(root.data.dataList, reportDate)} : {}),
           contract,
           completeness: 'COMPLETE',
           observedAt,
@@ -1554,6 +1562,11 @@ export const collectLiveReports = async ({
   const futureDaily = overviewReport?.parsed?.futureDaily?.length
     ? overviewReport.parsed.futureDaily
     : forecastReport?.parsed?.futureDaily ?? []
+  const roomNightReconciliation = successful.length === enabledSources.length && hasCore
+    && overviewReport.contract === 'BUSINESS_OVERVIEW' && forecastCurrentDaily?.roomCount === overview?.roomCount
+    && physicalTotals?.roomCount === overview?.roomCount
+    ? reconcileRoomNights({overview, physical:physicalReport.parsed.current,
+        forecast:forecastCurrent, sameDay:orderReport.sameDay}) : null
   const baseSnapshot = {
     schemaVersion: 1,
     sourceSystem: 'MEITUAN_BIEYANGHONG',
@@ -1595,6 +1608,7 @@ export const collectLiveReports = async ({
       forecastCurrent,
     ),
     roomForecast: forecastCurrent,
+    ...(roomNightReconciliation ? { roomNightReconciliation } : {}),
   }
   const snapshot = finalizeLiveSnapshot({
     snapshot: baseSnapshot,

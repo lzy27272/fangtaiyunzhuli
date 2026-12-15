@@ -70,6 +70,8 @@ export function storage(root) {
       const dates=rooms.dates.map(r=>({date:r.date,sold:r.sold,available:r.available,capacity:r.capacity,rooms:r.rooms.map(room=>({
         code:room.code,available:room.available,capacity:room.capacity,tags:room.tags,channels:room.channels.map(c=>({
           platform:c.platformCode,status:c.status,available:c.available,updatedAt:c.updatedAt,
+          ...(c.platformCode==='MEITUAN' && c.status==='CLOSED' && ['MERCHANT','AUTOMATIC','MERCHANT_FULL'].includes(c.closureCause)
+            && {closureCause:c.closureCause}),
           prices:(c.products??[]).filter(p=>p.status==='OPEN' && Number.isFinite(p.price) && p.price>0)
             .map(p=>({code:p.code,price:p.price,updatedAt:p.updatedAt??null,observedAt:p.observedAt??null}))
         }))}))}))

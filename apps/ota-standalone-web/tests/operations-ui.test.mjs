@@ -89,6 +89,23 @@ test('joint operations screens consume an offline response, keeping missing metr
   assert.doesNotMatch(limited.revenue,/核准夜审|成本核算/)
 })
 
+test('Luopan events show only window-local sequence numbers and distinguish unknown nights from zero',async()=>{
+  const data=await example()()
+  data.stores[0].orders={added:null,cancelled:null,net:null,basis:'验证时段',channels:[
+    {name:'携程',createdOrders:1,cancellationEvents:1,added:null,cancelled:null,net:null},
+  ],events:{summary:'新增 1 单，取消 1 次，间夜待核验',details:[
+    {sequence:1,occurredAt:'2026-12-15T06:23:12Z',timePrecision:'SECOND',kind:'CREATED',channel:'携程',roomNights:null},
+    {sequence:1,occurredAt:'2026-12-15T06:24:00Z',timePrecision:'MINUTE',kind:'CANCELLED',channel:'携程',roomNights:null},
+  ]}}
+  const {revenue}=render(data,false)
+  assert.match(revenue,/新增 1 单，取消 1 次，间夜待核验/)
+  assert.match(revenue,/近两小时新增与取消明细/)
+  assert.match(revenue,/14:23:12.*<td>1<\/td><td>新增<\/td><td>携程<\/td><td>—<\/td>/)
+  assert.match(revenue,/14:24<\/td><td>1<\/td><td>取消<\/td>/)
+  assert.doesNotMatch(revenue,/14:24:00/)
+  assert.doesNotMatch(revenue,/取消 0|undefined|NaN/)
+})
+
 test('quality, positive deficit, gain, deterioration and missing rank have separate meanings',async()=>{
   const data=await example()()
   const store=data.stores[0], ctr=store.channels[0]

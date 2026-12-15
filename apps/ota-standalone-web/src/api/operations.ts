@@ -8,6 +8,7 @@ export type Pms = Record<'revenue' | 'target' | 'gap' | 'completion' | 'rooms' |
   | 'adr' | 'occ' | 'revpar' | 'forecast' | 'remaining' | 'requiredAdr' | 'selloutAdr' | 'forecastGap'
   | 'forecastOcc' | 'forecastAdr' | 'forecastRevpar', N> & {
     businessDate: string; observedAt: string | null; basis: string; explanation: string; paired?:number
+    roomNightNote?: string | null
   }
 export type Traffic = ChannelSnapshot['metrics'][number] & {
   growth: N; peerGrowth: N; gap: N; peerGap: N; deterioration: N; positionDrop: N
@@ -70,7 +71,14 @@ export type Store = {
   scenarios: {label: string; nights: number; price: number; net: N}[]
   history: {at: string; action: string; summary: string}[]
   trend: {at: string; revenue: N; occ: N; forecast: N; forecastOcc: N}[]
-  orders: {added: N; cancelled: N; net: N; channels: {name: string; added:N; cancelled:N; net: N; revenue: N; adr: N}[]; basis: string}
+  orders: {
+    added: N; cancelled: N; net: N; basis: string
+    channels: {name: string; added:N; cancelled:N; net: N; revenue: N; adr: N; createdOrders?: N; cancellationEvents?: N}[]
+    events?: {
+      summary: string; createdOrders: N; cancellationEvents: N; cancelledOrders: N
+      details: {sequence:number; kind:'CREATED'|'CANCELLED'; occurredAt:string; timePrecision:'SECOND'|'MINUTE'; channel:string; roomNights:N}[]
+    }
+  }
 }
 export type Operations = {
   now: string; date: string; admin: boolean; deliveryEnabled: boolean; revision: number; stores: Store[]

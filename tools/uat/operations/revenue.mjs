@@ -1,6 +1,8 @@
 import { DAY,HOUR,MIN,at,iso,time,day,closest,mean,round,ratio,difference,sum,nonnegative,platformName } from './shared.mjs'
 import { validMetricDay } from '../ota-channel-metrics.mjs'
 import { luopanRoomChangeBasis } from './native-orders.mjs'
+import { luopanOrderActivity } from '../luopan-order-events.mjs'
+import { roomNightNote } from '../bieyanghong-night-audit.mjs'
 
 const names={CTRIP:'携程',MEITUAN:'美团',FLIGGY:'飞猪',FEIZHU:'飞猪',FRONT_DESK:'前台',DOUYIN:'抖音',QUNAR:'去哪儿',DIRECT:'直销',OTHER:'其他',UNKNOWN:'未归类'}
 const periodKey = (date,c) => c.holidays.includes(date) ? 'holiday' : new Date(date).getUTCDay()
@@ -36,10 +38,13 @@ function read(s) {
 }
 const pending = basis => ({added:null,cancelled:null,net:null,channels:[],basis})
 // Never count a room-order, a guest count or an occupied-room delta as a booked night.
-export function orderActivity(rows, now) {
+export function orderActivity(rows, now, changedAt=0) {
   const s=rows.at(-1)
   if (s?.sourceSystem==='LUOPAN_CLOUD') {
-    return pending(luopanRoomChangeBasis(rows,now) ?? '罗盘近两小时房态缺少可比快照，暂不能拆分新增与取消。')
+    const activity=luopanOrderActivity(rows,now,changedAt)
+    const stock=luopanRoomChangeBasis(rows,now,!!activity)
+    if (activity) return {...activity,basis:activity.basis+(stock??'')}
+    return pending(stock ?? '罗盘近两小时房态缺少可比快照，暂不能拆分新增与取消。')
   }
   if (!s || now-Date.parse(s.observedAt)>60*MIN || s.completeness!=='COMPLETE' ||
     !['MEITUAN_BIEYANGHONG','YILIAN_CLOUD'].includes(s.sourceSystem) || !Array.isArray(s.orders))
@@ -151,6 +156,7 @@ export function revenueView({hotel,snapshots,state,config,channels,now,save}) {
   const target=targetInfo.revenue, gap=difference(target,p.revenue)
   const forecast=project({...p,target,gap},series,state.audits??[],state.forecasts??[],config,channels,now)
   const pms={...p,observedAt:p.at,businessDate:d,target,gap,targetInfo,completion:ratio(p.revenue,target,100),
+    roomNightNote:roomNightNote(rows.at(-1)),
     selloutAdr:gap>0?ratio(gap,p.available):null,...forecast,basis:!latest?'缺少已核验营业日':
       (d!==day(now)?'跨日营业日，单列':now-Date.parse(p.at)>HOUR?'已过时，仅供参考':'当日预计房费')+
        (targetInfo.prorated?' · 按期间目标日均分摊':'')}
@@ -208,5 +214,5 @@ export function revenueView({hotel,snapshots,state,config,channels,now,save}) {
     } else review.push(platformName(e.platform)+' 调整前后缺少同一竞争圈的等长样本，暂不比较流量变化。')
   }
   if(!costs.length) review.push('佣金、补贴和推广成本未核验，暂停净收益判断。')
-  return {pms,orders:orderActivity(rows,now),scenarios,trend,review,costs}
+  return {pms,orders:orderActivity(rows,now,hotel.pmsChangedAt?Date.parse(hotel.pmsChangedAt):0),scenarios,trend,review,costs}
 }

@@ -15,7 +15,9 @@ const business = () => ({ status: 0, data: { rtDataUpdateTime: '数据更新时�
       { key: 'TEXT', name: '同行排名', values: ['5/20'] }, { key: 'TEXT', name: '同行均值', values: '7.00' }] }] } })
 
 test('Meituan discovery catalog contains only observed reads, not an order write or guessed collector', () => {
-  assert.equal(Object.keys(MEITUAN_DATA_RECIPES).length, 14)
+  assert.equal(Object.keys(MEITUAN_DATA_RECIPES).length, 15)
+  assert.equal(MEITUAN_DATA_RECIPES.roomChangeLog.method, 'GET')
+  assert.equal(MEITUAN_DATA_RECIPES.roomChangeLog.path, '/api/v1/ebooking/group/roomStatus/changeLog')
   for (const row of Object.values(MEITUAN_DATA_RECIPES)) {
     assert.equal(row.mode, 'READ_ONLY_DISCOVERY')
     assert.ok(['https://me.meituan.com', 'https://eb.meituan.com'].includes(row.origin))
@@ -113,6 +115,40 @@ test('inventory deduplicates identical room records but rejects conflicting dupl
   const foreign = inventoryRoot(); foreign.data[0].roomBaseInfo.roomId = 43
   assert.throws(() => normalizeMeituanInventory(foreign, inventoryQuery, scope), /SCOPE_MISMATCH/)
   assert.throws(() => normalizeMeituanInventory(inventoryRoot(), { ...inventoryQuery, endDate: '2026-09-19' }, scope), /DATES_INCOMPLETE/)
+})
+
+test('Meituan stock exhaustion and child-product unavailability do not prove a room switch closure',()=>{
+  const read=patch=>{
+    const root=inventoryRoot()
+    Object.assign(root.data[0].roomStatusMap['2026-09-18'],{roomStatus:0,invSwitch:0,
+      fullRoomCode:3,fullRoomDesc:'当前房型不可售卖，请调整房型房态开关。'},patch)
+    return normalizeMeituanInventory(root,inventoryQuery,scope).rooms[0].days[0]
+  }
+  assert.equal(read({}).roomSwitchClosed,true)
+  for (const patch of [{roomStatus:1},{invSwitch:1},{fullRoomDesc:''},{fullRoomCode:10},
+    {fullRoomDesc:'当前房型由于其下所有产品均满房导致不可售卖，请调整产品的房态开关或者补充产品库存。'}]) {
+    assert.equal(read(patch).roomSwitchClosed,undefined)
+  }
+})
+
+test('Meituan full-day and hourly switches must not override one another',()=>{
+  const base=inventoryRoot().data[0]
+  const full=structuredClone(base),hour=structuredClone(base)
+  full.roomBaseInfo.roomCategory=1
+  Object.assign(full.roomStatusMap['2026-09-18'],{roomStatus:0,invSwitch:0,fullRoomCode:3,
+    fullRoomDesc:'当前房型不可售卖，请调整房型房态开关。'})
+  hour.roomBaseInfo.roomCategory=2
+  const read=(...data)=>normalizeMeituanInventory({...inventoryRoot(),data},
+    {...inventoryQuery,roomIds:data.map(()=>42)},scope,{isolateConflicts:true}).rooms[0]
+  assert.equal(read(full,hour).days[0].roomSwitchClosed,true)
+  assert.equal(read(hour,full).days[0].roomSwitchClosed,true)
+  assert.equal(read(hour).conflict,true)
+  assert.equal(read(base,full).conflict,true)
+  const other=structuredClone(full)
+  other.roomStatusMap['2026-09-18'].invSwitch=1
+  assert.equal(read(hour,full,other).conflict,true)
+  hour.roomBaseInfo.roomName='别的房型'
+  assert.throws(()=>read(hour,full),/CONFLICTING_INVENTORY/)
 })
 
 test('business collection reuses a verified visible page and projects response before returning', async () => {

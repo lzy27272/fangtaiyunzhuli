@@ -13,6 +13,7 @@ import {
 import { isAuthenticationUrl } from './luopan-network-sanitizer.mjs'
 import { applyLuopanSessionState } from './luopan-session-state.mjs'
 import { collectLuopanStayedOrderSummary } from './luopan-stayed-order-collector.mjs'
+import { collectLuopanOrderEvents } from './luopan-order-event-collector.mjs'
 import { briefingCycleStart } from './report-schedule.mjs'
 
 const require = createRequire(import.meta.url)
@@ -196,8 +197,8 @@ export const launchLuopanBrowserContext = async (
   return { context, profileName, profileMode }
 }
 
-const readSingleHotelScope = async (page) => {
-  const raw = await page.evaluate(async () => {
+const readSingleHotelScope = async (page, timeout = null) => {
+  const raw = await page.evaluate(async (timeoutMs) => {
     const select = document.querySelector('select[name="hotel_id"]')
     if (!select) return null
     const options = [...select.options]
@@ -221,6 +222,7 @@ const readSingleHotelScope = async (page) => {
           {
             credentials: 'same-origin',
             headers: { Accept: 'application/json, text/plain, */*' },
+            ...(timeoutMs ? {signal: AbortSignal.timeout(timeoutMs)} : {}),
           },
         )
         if (response.ok) businessDateText = (await response.text()).slice(0, 500)
@@ -229,7 +231,7 @@ const readSingleHotelScope = async (page) => {
       }
     }
     return { options, selected, businessDateText }
-  })
+  }, timeout)
   if (!raw) throw new Error('LUOPAN_HOTEL_SCOPE_UNVERIFIED')
   if (raw.options.length !== 1 || raw.selected.length !== 1) {
     throw new Error('LUOPAN_HOTEL_SCOPE_AMBIGUOUS')
@@ -239,6 +241,7 @@ const readSingleHotelScope = async (page) => {
   return {
     optionCount: raw.options.length,
     fingerprint: selectedFingerprint(raw.selected[0]),
+    hotelValue: raw.selected[0].value,
     businessDate,
   }
 }
@@ -567,6 +570,7 @@ export const collectLuopanControlledBrowser = async ({
   target = null,
   hotSellingRoomTypeCodes = [],
   collectValidStayedOrders = false,
+  collectOrderEvents = false,
   now = new Date(),
   onSourceResponse = null,
 }) => {
@@ -659,6 +663,32 @@ export const collectLuopanControlledBrowser = async ({
           : 'LUOPAN_STAYED_ORDER_COLLECTION_FAILED'
       }
     }
+    // Auxiliary pilot data is isolated from the stayed-order and forecast contracts.
+    // No raw order data enters the analytics archive or the core delivery path.
+    const orderActivity = collectOrderEvents === true
+      ? await collectLuopanOrderEvents({
+          page,
+          tenantId: hotel.tenantId,
+          hotelId: hotel.hotelId,
+          sourceScopeFingerprint: scope.fingerprint,
+          businessDate: parsed.businessDate,
+          observedAt,
+          secretKey,
+          hotelValue: scope.hotelValue,
+          verifyScope: async deadline => {
+            if (deadline <= Date.now()) return false
+            await page.goto(homeUrl, {
+              waitUntil: 'domcontentloaded',
+              timeout: Math.max(1, Math.min(6000, deadline - Date.now())),
+            })
+            if (page.url() !== homeUrl || deadline <= Date.now()) return false
+            const confirmed = await readSingleHotelScope(page,
+              Math.max(1, Math.min(4000, deadline - Date.now())))
+            return confirmed.fingerprint === scope.fingerprint
+              && confirmed.businessDate === scope.businessDate
+          },
+        })
+      : null
     const stayedOrderState = resolveLuopanStayedOrderCollectionState({
       required: collectValidStayedOrders,
       summary: validStayedOrderSummary,
@@ -722,8 +752,20 @@ export const collectLuopanControlledBrowser = async ({
               errorCode: stayedOrderErrorCode,
             }]
           : []),
+        ...(orderActivity ? [{
+          sourceId: 'LUOPAN_ORDER_EVENTS',
+          sourceCode: 'LUOPAN_ORDER_EVENTS',
+          reportType: 'ORDER_EVENTS',
+          completeness: orderActivity.report
+            ? orderActivity.report.coveredKinds.length === 2 ? 'COMPLETE' : 'PARTIAL'
+            : 'UNAVAILABLE',
+          observedAt,
+          ingestedAt: localIso(new Date()),
+          errorCode: orderActivity.errorCode,
+        }] : []),
       ],
       orders: null,
+      ...(orderActivity ? { luopanOrderEvents: orderActivity.report } : {}),
       validStayedOrderSummary,
       overview: parsed.current,
       futureDaily,

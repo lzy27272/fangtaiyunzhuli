@@ -3,6 +3,7 @@
 const dc = '/api/shepherdGw/bizDatacenter/hotel/eb/dataCenter'
 export const MEITUAN_DATA_RECIPES = Object.freeze(Object.fromEntries(Object.entries({
   inventory: ['me', 'POST', '/api/gw/v1/product/goods/queryRoomStatusInfo'],
+  roomChangeLog: ['eb', 'GET', '/api/v1/ebooking/group/roomStatus/changeLog'],
   prices: ['me', 'POST', '/api/gw/v1/product/goods/queryPriceInventoryStatusInfo'],
   reviews: ['me', 'GET', '/api/gw/v1/base/comments/queryGeneralCommentInfo'],
   business: ['eb', 'GET', '/api/v1/ebooking/home/businessData'],
@@ -135,6 +136,18 @@ export const normalizeMeituanInventory = (root, query, expected, { isolateConfli
   // requests and receives duplicates; never count that inventory twice.
   const expectedRooms = [...new Set(array(query.roomIds, 100).map(id))]
   assert(expectedRooms.length > 0)
+  // Calendar and log distinguish full-day (1) from hourly (2). A physical
+  // room may have both in either order. Check the name across containers
+  // before separating them, never resolve conflicting full-day products.
+  const categories = new Map()
+  if (isolateConflicts) for (const row of array(root.data,100)) {
+    const roomId = id(row.roomBaseInfo?.roomId)
+    const { roomName, roomCategory } = row.roomBaseInfo
+    const entry = categories.get(roomId) ?? { name:roomName, types:new Set() }
+    assert(entry.name === roomName, 'MEITUAN_DATA_CONFLICTING_INVENTORY')
+    entry.types.add(roomCategory)
+    categories.set(roomId,entry)
+  }
   const seen = new Map()
   for (const row of array(root.data, 100)) {
     const roomId = id(row.roomBaseInfo?.roomId)
@@ -145,6 +158,11 @@ export const normalizeMeituanInventory = (root, query, expected, { isolateConfli
       assert(key === day && day >= start && day <= end, 'MEITUAN_DATA_DATE_MISMATCH')
       return { date: day, providerStatusCode: numeric(value.roomStatus),
         inventorySwitchCode: numeric(value.invSwitch), limitTypeCode: numeric(value.limitType),
+        // Code 10 refers to products/stock under the room. Only the exact
+        // room-level reason observed on the calendar may qualify for a join.
+        ...(value.fullRoomCode === 3 && value.roomStatus === 0 && value.invSwitch === 0
+          && value.fullRoomDesc === '当前房型不可售卖，请调整房型房态开关。'
+          && { roomSwitchClosed:true }),
         providerRemainCount: value.remainCount == null ? null : numeric(value.remainCount),
         providerLimitRemain: value.limitRemain == null ? null : numeric(value.limitRemain),
         providerUsedCount: value.usedCount == null ? null : numeric(value.usedCount),
@@ -154,6 +172,14 @@ export const normalizeMeituanInventory = (root, query, expected, { isolateConfli
     }).sort((a,b) => a.date.localeCompare(b.date))
     assert(days.length === (Date.parse(end) - Date.parse(start)) / 86400000 + 1, 'MEITUAN_DATA_DATES_INCOMPLETE')
     const room = { roomId, name: text(row.roomBaseInfo.roomName), days }
+    const types = categories.get(roomId)?.types
+    if (types && !(types.size === 1 && types.has(undefined))) {
+      if (!types.has(1) || [...types].some(t=>t !== 1 && t !== 2)) {
+        seen.set(roomId, {roomId,name:room.name,conflict:true,days:days.map(({date})=>({date}))})
+        continue
+      }
+      if (row.roomBaseInfo.roomCategory === 2) continue
+    }
     const previous = seen.get(roomId)
     if (previous && JSON.stringify(previous) !== JSON.stringify(room)) {
       // One physical room may appear under different sales containers.

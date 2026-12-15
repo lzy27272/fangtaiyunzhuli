@@ -99,12 +99,27 @@ export function Revenue(props:Props) {
         <p className="subtle">{p.explanation}</p>
       </section>
     </div>
-    <section className="box storeTable">
+    {s.orders.events ? <>
+      <section className="box storeTable">
+        <h2 className="boxhd">罗盘渠道订单变化</h2>
+        <Table headers={['渠道','新增单数','取消次数','新增间夜','取消间夜','净增间夜']} rows={s.orders.channels.map(c=>[
+          c.name,fmt(c.createdOrders),fmt(c.cancellationEvents),fmt(c.added),fmt(c.cancelled),sign(c.net),
+        ])} empty="已核验范围内没有订单变动"/>
+      </section>
+      <section className="box storeTable">
+        <h2 className="boxhd">近两小时新增与取消明细</h2>
+        <Table headers={['发生时间（北京）','本次订单序号','变动','渠道','间夜']} rows={s.orders.events.details.map(e=>[
+          e.timePrecision==='SECOND'?new Date(e.occurredAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hourCycle:'h23'}):time(e.occurredAt,true),
+          e.sequence,e.kind==='CREATED'?'新增':'取消',e.channel,fmt(e.roomNights),
+        ])} empty="已核验范围内没有订单变动"/>
+        <p className="note">相同序号代表本次统计中的同一订单。未核验的间夜和次数显示为 —。</p>
+      </section>
+    </> : <section className="box storeTable">
       <h2 className="boxhd">渠道订单变化 · 间夜</h2>
       <Table headers={['渠道','新增','取消','净增','房费','ADR']} rows={s.orders.channels.map(c=>[
         c.name,fmt(c.added),fmt(c.cancelled),sign(c.net),money(c.revenue),money(c.adr),
       ])}/>
-    </section>
+    </section>}
     <div className="panes">
       <section className="box padded"><h2>经营复盘</h2>
         {s.review.length ? s.review.map((r,i)=><p className="bare" key={i}>{r}</p>):<p className="empty">暂无复盘记录</p>}</section>

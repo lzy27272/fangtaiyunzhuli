@@ -56,7 +56,7 @@ export function validateRoomConfig(input = {}) {
   }
 }
 
-function channelRoom(room, platformCode, data, config, now, stayDate) {
+function channelRoom(room, platformCode, data, config, now, stayDate, pending) {
   const selected = config.mappings.filter(m => m.platformCode === platformCode && m.roomCode === room.code)
   const policy = selected[0]
   const products = selected.map(m => data.products.find(p => p.code === m.productCode)
@@ -78,9 +78,15 @@ function channelRoom(room, platformCode, data, config, now, stayDate) {
   const complete = valid && products.length > 0 && products.every(p => ['OPEN','CLOSED','SOLD_OUT','RESTRICTED'].includes(p.status))
   const updatedAt = complete && products.every(p => p.updatedAt)
     ? iso(Math.min(...products.map(p => Date.parse(p.updatedAt)))) : null
+  // A single closed offer cannot establish why a room is closed. Targeted
+  // rechecks may leave older plans in the cache, so require the same scan.
+  const cause = platformCode === 'MEITUAN' && !pending && status === 'CLOSED'
+    && ['MERCHANT','AUTOMATIC','MERCHANT_FULL'].includes(products[0].closureCause)
+    && products.every(p => p.observedAt === data.observedAt && p.closureCause === products[0].closureCause)
+    ? products[0].closureCause : null
   const control = config.controls.find(row => row.platformCode === platformCode && row.roomCode === room.code
     && row.stayDate === stayDate && Date.parse(row.expiresAt) > now && room.available > 0 && row.quantity >= room.available)
-  return { platformCode, status, available, products, complete, updatedAt,
+  return { platformCode, status, available, products, complete, updatedAt, ...(cause && { closureCause:cause }),
     observedAt: data.observedAt ?? null, mode: policy?.mode ?? null, quota: policy?.quota ?? null,
     bookable: valid && open.length > 0, packageClosed: valid && closed.length > 0 && open.length > 0,
     controlled: Boolean(control) }
@@ -98,6 +104,8 @@ function calendarTotals(snapshot, row, offset, inventory) {
   const projected = offset > 0 && (period?.occupiedRooms != null || period?.projectedOccupiedRooms != null
     || snapshot?.forecastBasis?.includes('NET_OCCUPIED'))
   const sold = projected ? count(period?.chargeableRoomNights)
+    : !offset && snapshot?.sourceSystem === 'MEITUAN_BIEYANGHONG'
+      ? count(period?.roomNights)
     : count(period?.soldRooms) ?? count(period?.roomNights) ?? (balanced ? total('sold') : null)
   const available = signed(period?.availableRooms) ?? (balanced ? total('available') : null)
   return { capacity, sold, available, adr: Number.isFinite(period?.adr) && period.adr >= 0 ? period.adr : null }
@@ -142,8 +150,9 @@ function monitor(state, signals, now, row, room, pmsStamp) {
     let prior = state.checks[key]
     if (!risk && !prior) return
     const products = productCodes(affected)
-    if (prior && JSON.stringify(products) !== JSON.stringify(prior.productCodes)) {
-      // A changed binding or a newly approved rate plan requires its own evidence.
+    const cause = ['ALL_CLOSED','CLOSED'].includes(kind) ? affected.find(c => c.platformCode === 'MEITUAN')?.closureCause : undefined
+    if (prior && (JSON.stringify(products) !== JSON.stringify(prior.productCodes) || risk && cause !== prior.closureCause)) {
+      // Changed mappings and newly attributed causes each need fresh evidence.
       delete state.checks[key]
       prior = null
       if (!risk) return
@@ -163,6 +172,7 @@ function monitor(state, signals, now, row, room, pmsStamp) {
     const schedule = prior ?? { platform, roomCode:room.code, stayDate:row.date, kind, intervalMinutes:interval,
       nextAt:iso(now + (kind === 'OVERSOLD' ? 3 : interval)*MIN) }
     schedule.productCodes = products
+    if (cause) schedule.closureCause = cause
     state.checks[key] = schedule
     if (risk && newer && (immediate || !prior?.stamps || now >= Date.parse(prior.firstAt) + (kind === 'OVERSOLD' ? 2 : 1)*MIN)) {
       const repeated = Boolean(prior?.stamps)
@@ -187,6 +197,39 @@ function monitor(state, signals, now, row, room, pmsStamp) {
 
 const oversoldAction = '立即核对新订单、保留和维修房、超售授权、库存方式与同步时间。由前台确认处理，系统不自动关房。'
 const closedAction = '核对其他套餐、房价和有效期、配额、连住和提前预订限制、控房、维修保留及同步时间。'
+const closureNote = channel => channel?.closureCause === 'MERCHANT' ? '美团各产品均标明主动关房，请先核对本店控房安排。'
+  : channel?.closureCause === 'MERCHANT_FULL' ? '美团商家端已标满，房型开关已关。请核对控房安排及实际可售库存。'
+  : channel?.closureCause === 'AUTOMATIC' ? '美团各产品均标明自动关房。' : ''
+// Observed product/date labels remain useful before room matching. They are
+// not counts of operator actions, room-level risks, or independent alerts.
+function meituanClosureSummary(cells) {
+  if (!cells.length) return ''
+  const labels = { MERCHANT:'标注主动关房', MERCHANT_FULL:'商家标满且开关已关', AUTOMATIC:'标注自动关房', CLOSED:'关房原因未明', UNKNOWN:'状态待核验' }
+  const counts = { MERCHANT:0, MERCHANT_FULL:0, AUTOMATIC:0, CLOSED:0, UNKNOWN:0 }
+  for (const cell of cells) {
+    if (cell.status === 'CLOSED') counts[['MERCHANT','MERCHANT_FULL','AUTOMATIC'].includes(cell.closureCause) ? cell.closureCause : 'CLOSED']++
+    else if (!['OPEN','SOLD_OUT','RESTRICTED'].includes(cell.status)) counts.UNKNOWN++
+  }
+  const parts = Object.entries(counts).filter(([,n]) => n > 0).map(([key,n]) => n + ' 条' + labels[key])
+  const checked = cells.filter(c => c.roomLogChecked).length
+  const confirmed = cells.filter(c => c.status === 'CLOSED' && c.closureCause === 'MERCHANT_FULL')
+  if (confirmed.length) {
+    const rooms = new Map()
+    for (const c of confirmed) {
+      if (!rooms.has(c.code)) rooms.set(c.code,{name:c.name,dates:[]})
+      rooms.get(c.code).dates.push(c.stayDate.slice(5))
+    }
+    parts.push(...[...rooms.values()].slice(0,3).map(r=>r.name+'（入住 '+r.dates.join('、')+'）'))
+  }
+  if (checked || counts.UNKNOWN) parts.unshift('房态日志已核对 ' + checked + '/' + cells.length + ' 条')
+  const historical = cells.filter(c => c.status === 'UNKNOWN' && c.lastClosure?.cause === 'MERCHANT').length
+  if (historical) parts.push('待核验中有 ' + historical + ' 条曾主动关房，当前开关状态未确认')
+  const full = cells.filter(c => c.merchantFullAt)
+  const note = full.length ? '其中 ' + full.length + ' 条曾被商家标记为满房，'
+    + full.slice(0,2).map(c => c.name + '（入住 ' + c.stayDate.slice(5) + '）').join('、')
+    + (full.length > 2 ? '等' : '') + '。请核对余房和当前开关，暂不判为主动关房。' : ''
+  return parts.length ? '美团按产品和日期统计，' + parts.join('，') + '。' + note : ''
+}
 function detect({ state, signals, row, room, now, pmsStamp, pending, config }) {
   const emit = monitor(state, signals, now, row, room, pmsStamp)
   const channels = room.channels
@@ -209,7 +252,8 @@ function detect({ state, signals, row, room, now, pmsStamp, pending, config }) {
   const allClosed = special && room.available > 0 && fullyCovered
     && channels.every(c => c.status === 'CLOSED' && !c.controlled && c.mode !== 'MANUAL')
   emit({ kind:'ALL_CLOSED', title:'重点房型所有已接入渠道关闭', level:'P1',
-    evidence:'PMS 余 ' + quantity + '，' + channels.map(c => platformName(c.platformCode)).join('、') + '均显示已关闭。',
+    evidence:'PMS 余 ' + quantity + '，' + channels.map(c => platformName(c.platformCode)).join('、') + '均显示已关闭。'
+      + closureNote(channels.find(c => c.platformCode === 'MEITUAN')),
     action:closedAction, affected:channels, complete:fullyCovered, interval:5,
     risk:allClosed, clear:channels.some(c => c.bookable) || room.available === 0 })
   const independent = channels.filter(c => c.mode === 'QUOTA')
@@ -227,7 +271,7 @@ function detect({ state, signals, row, room, now, pmsStamp, pending, config }) {
       evidence:'PMS 可售 ' + quantity + '，' + platformName(platform) + '显示可订' + allowance(platform), action:oversoldAction,
       affected:[c], interval:5, risk:mismatch, clear:pmsKnown && (room.available > 0 || c.complete && !c.bookable) })
     emit({ platform, kind:'CLOSED', level:hot ? 'P1' : 'P2', title:hot ? '重点房型渠道关闭' : '房型渠道关闭',
-      evidence:'PMS 余 ' + quantity + '，' + platformName(platform) + '已映射产品均关闭。', action:closedAction,
+      evidence:'PMS 余 ' + quantity + '，' + platformName(platform) + '已映射产品均关闭。' + closureNote(c), action:closedAction,
       affected:[c], complete:matched, risk:!allClosed && room.available > 0 && c.status === 'CLOSED'
         && !c.controlled && c.mode !== 'MANUAL', clear })
     const overQuota = c.mode === 'QUOTA' && Number.isFinite(c.available) && c.available > c.quota
@@ -323,14 +367,19 @@ export function analyzeRooms({ hotel, snapshots, views, scopes, roomConfig = {},
         .map(data => data.observedAt).filter(Boolean).sort().at(-1) || iso(now) })
   }
   let verified = 0, possible = 0, missingClock = false
+  const meituanCells = []
   const dates = inventoryDates(now, config).map(row => {
     const inventory = !row.offset ? mainRooms : roomRows(latest?.roomInventoryByDate,row.date)
     const period = { ...row, ...calendarTotals(latest,row,row.offset,inventory), rooms:[] }
     const daily = Object.entries(sources).map(([platform,source]) => [platform,roomDay(source,platform,row,now)])
+    const mt = daily.find(([platform]) => platform === 'MEITUAN')?.[1]
+    if (['COMPLETE','PARTIAL'].includes(mt?.status)) {
+      for (const cell of mt.products) meituanCells.push({ ...cell, stayDate:row.date })
+    }
     const codes = unique([...mainRooms.keys(),...inventory.keys()])
     for (const code of codes) {
       const room = publicRoom(inventory.get(code) ?? { code, name:mainRooms.get(code).name, available:null, capacity:null }, rank.get(code))
-      room.channels = daily.map(([platform,data]) => channelRoom(room,platform,data,config,now,row.date))
+      room.channels = daily.map(([platform,data]) => channelRoom(room,platform,data,config,now,row.date,pending.has(platform)))
       possible += room.channels.length
       for (const channel of room.channels) {
         if (!channel.complete || !Number.isFinite(room.available)) continue
@@ -352,5 +401,5 @@ export function analyzeRooms({ hotel, snapshots, views, scopes, roomConfig = {},
           + (pending.size ? '请确认新增产品映射。' : '')
           + (missingClock ? '部分渠道仅有采集时间，暂不据此确认关房。' : '')
           + (sources.CTRIP ? '携程第 14 天未覆盖。' : '')
-  return { dates,suggestions,alerts,signals,checks,summary,observedAt:latest?.observedAt ?? null }
+  return { dates,suggestions,alerts,signals,checks,summary:summary + meituanClosureSummary(meituanCells),observedAt:latest?.observedAt ?? null }
 }

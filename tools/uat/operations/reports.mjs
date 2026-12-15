@@ -23,7 +23,7 @@ function options(store,now) {
     const check=room?(s.urgent?'5 分钟':'15 分钟')+'后复查库存和可订状态':s.kind==='AUTH'?'修复后复核必要报表':next(now)+'复查与同行的差距'
     add(priority(s),s.platform+'-'+s.key.split('.')[0],s.level+' '+s.title+'。'+role+'请'+s.action+check+'。')
   }
-  if(orders.cancelled>0 && orders.net<=0) add(4,'cancel','前台核对取消条款、释放的入住日与库存回补，两小时后复核净增及再售情况。')
+  if(orders.cancelled>0 && orders.net!=null && orders.net<=0) add(4,'cancel','前台核对取消条款、释放的入住日与库存回补，两小时后复核净增及再售情况。')
   if (pms.observedAt && pms.businessDate===day(now) && now-Date.parse(pms.observedAt)<=HOUR && pms.rooms && pms.available!=null) {
     const few=pms.available/pms.rooms<=0.1
     if(few && pms.occ>=85 && visits.some(m=>m.peerGrowth>0)) add(4,'price','需求增长且余房少，收益负责人评估收紧低价产品或减少投放，下一轮核对新增房费。')
@@ -92,9 +92,12 @@ export function storeBrief(s,now) {
       (p.target>0?' · 完成 '+value(p.completion,'%')+' · 目标差额 '+value(p.gap,' 元'):''),
     '实体 '+value(p.rooms)+' · 已售 '+value(p.sold,' 间夜')+' · 可售 '+value(p.available)+' · 出租率 '+value(p.occ,'%'),
     'ADR '+value(p.adr,' 元')+' · RevPAR '+value(p.revpar,' 元')]
+  if(p.roomNightNote) lines.push(p.roomNightNote)
   if(p.forecast!=null) lines.push('预计再售 '+p.remaining+' 间夜，预计最终 '+p.forecast+' 元'+(p.forecastGap>0?'，预计缺口 '+p.forecastGap+' 元':'')+
     (p.requiredAdr!=null?'。按预计销量，达标所需均价 '+p.requiredAdr+' 元。':''))
-  if(o.net!=null) lines.push('近两小时间夜 · 新增 '+o.added+' · 取消或减少 '+o.cancelled+' · 净增 '+o.net+'（含未来入住）',
+  if(o.events) lines.push(o.basis,o.events.summary,
+    o.channels.map(x=>x.name+' 新增 '+num(x.createdOrders,' 单')+'、取消 '+num(x.cancellationEvents,' 次')).join('，'))
+  else if(o.net!=null) lines.push('近两小时间夜 · 新增 '+o.added+' · 取消或减少 '+o.cancelled+' · 净增 '+o.net+'（含未来入住）',
     o.channels.map(x=>x.name+' '+x.net).join('，'))
   else lines.push(o.basis)
   lines.push(...(o.notes??[]))

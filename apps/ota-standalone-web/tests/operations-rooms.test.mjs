@@ -40,6 +40,17 @@ const review = (state, time, available=2, options={})=>analyzeRooms({hotel,scope
 const main = result=>result.dates[0].rooms[0]
 const risks = r=>r.alerts.filter(s=>s.level!=='P3')
 
+test('Bieyanghong calendar keeps the business night count separate from saleNum and occupied stock',()=>{
+  const current={...hotel,pmsSystemCode:'MEITUAN_BIEYANGHONG'}
+  const snapshot=pms(now,61,{sourceSystem:current.pmsSystemCode,
+    overview:{roomCount:71,availableRooms:61,soldRooms:61,roomNights:11,adr:78.54}})
+  const result=()=>review({},now,61,{hotel:current,snapshots:[snapshot]}).dates[0]
+  assert.equal(result().sold,11)
+  assert.equal(result().available,61)
+  snapshot.overview.roomNights=null
+  assert.equal(result().sold,null)
+})
+
 test('15 day calendar uses PMS per-day capacity and never manufactures sold or ADR from room balances',()=>{
   const snapshot=pms(now,2,{futureDaily:[
     {stayDate:tomorrow,availableRooms:1,roomCount:5},
@@ -167,6 +178,86 @@ test('closure requires fresh evidence on both sides, respects scoped controls, a
   assert.ok(!review(state,now+17*MIN,2,{config:hot}).signals.some(s=>s.status==='OK'))
   stage(state,ctrip,now+31*MIN,[['1','OPEN',2]])
   assert.ok(review(state,now+31*MIN,2,{config:hot}).signals.some(s=>s.status==='OK'))
+})
+
+test('Meituan closure cause is scoped to mapped plans in the same scan and never recovered from stale evidence',async()=>{
+  const settings={mappings:[mapping(meituan),mapping(meituan,'2')]}
+  const state={}
+  const view=(t=now,cfg=settings)=>review(state,t,2,{config:cfg,scopes:[meituan]})
+  const channel=r=>main(r).channels[0]
+  const manual=id=>[id,'CLOSED',null,{closureCause:'MERCHANT'}]
+  const scan=async rows=>{
+    const s={}
+    await refreshRoomInventory({hotel,scopes:[meituan],state:s,now,request:async()=>raw(meituan,now,rows)})
+    Object.assign(state,s)
+  }
+  await scan([manual('1'),['2','CLOSED',null,{closureCause:'AUTOMATIC'}],['3','CLOSED',null],['4','UNKNOWN',null],['5','SOLD_OUT',0]])
+  const mixed=view()
+  assert.match(mixed.summary,/1 条标注主动关房，1 条标注自动关房，1 条关房原因未明，1 条状态待核验/)
+  assert.equal(channel(mixed).closureCause,undefined)
+  assert.equal(risks(mixed).length,0)
+  await scan([['1','UNKNOWN',null,{lastClosure:{at:iso(now-MIN),cause:'MERCHANT',operator:'PRIVATE'}}],
+    ['2','UNKNOWN',null,{lastClosure:{at:iso(now+MIN),cause:'MERCHANT'}}]])
+  assert.match(view().summary,/1 条曾主动关房，当前开关状态未确认/)
+  assert.equal(channel(view()).status,'UNKNOWN')
+  assert.equal(risks(view()).length,0)
+  assert.doesNotMatch(JSON.stringify(state),/PRIVATE/)
+  assert.doesNotMatch(view(now+31*MIN).summary,/曾主动关房/)
+  await scan([['1','UNKNOWN',null,{merchantFullAt:iso(now-MIN)}],['2','SOLD_OUT',0]])
+  const marked=view()
+  assert.match(marked.summary,/1 条曾被商家标记为满房，景观大床房.*入住 12-15/)
+  assert.equal(channel(marked).closureCause,undefined)
+  assert.equal(risks(marked).length,0)
+  assert.doesNotMatch(view(now+31*MIN).summary,/曾被商家标记/)
+  const markedClosure={closureCause:'MERCHANT_FULL',roomSwitchClosed:true,basis:'BASIC_ROOM',closureAt:iso(now-MIN)}
+  const mt=raw(meituan,now,[['1','CLOSED',null,markedClosure],['2','CLOSED',null,markedClosure]])
+  for (const checked of [false,true]) {
+    mt.products.forEach(p=>{p.roomLogChecked=checked})
+    const s={}
+    await refreshRoomInventory({hotel,scopes:[meituan],state:s,now,request:async()=>mt})
+    Object.assign(state,s)
+    assert.equal(channel(view()).closureCause,checked?'MERCHANT_FULL':undefined)
+    if(checked) assert.match(view().summary,/2 条商家标满且开关已关.*入住 12-15/)
+    assert.doesNotMatch(view(now+31*MIN).summary,/商家标满且开关已关/)
+  }
+  await scan([manual('1'),manual('2')])
+  assert.equal(channel(view()).closureCause,'MERCHANT')
+  assert.equal(channel(view(now,{mappings:[mapping(meituan)]})).closureCause,undefined)
+  assert.equal(channel(view(now+31*MIN)).closureCause,undefined)
+  assert.doesNotMatch(view(now+31*MIN).summary,/标注主动关房/)
+  assert.ok(channel(view(now+31*MIN)).products.every(p=>!p.closureCause))
+  state.inventory.MEITUAN.dates[today].products[1].observedAt=iso(now-MIN)
+  assert.equal(channel(view()).closureCause,undefined)
+  for (const second of [['2','CLOSED',null],['2','CLOSED',null,{closureCause:'AUTOMATIC'}],
+    ['2','CLOSED',null,{closureCause:'unsafe reason'}],['2','SOLD_OUT',0,{closureCause:'MERCHANT'}],
+    ['2','OPEN',1],['2','UNKNOWN',null]]) {
+    await scan([manual('1'),second])
+    assert.equal(channel(view()).closureCause,undefined)
+    assert.doesNotMatch(JSON.stringify(state),/unsafe reason/)
+  }
+  await scan([manual('1'),manual('2')])
+  await refreshRoomInventory({hotel,scopes:[meituan],state,now:now+31*MIN,request:async()=>{throw Error('LOGIN_REQUIRED')}})
+  assert.ok(state.inventory.MEITUAN.dates[today].products.every(p=>!p.closureCause))
+  await scan([...Array.from({length:100},(_,i)=>manual(String(i+1))),['101','OPEN',1]])
+  assert.equal(state.inventory.MEITUAN.dates[today].status,'UNKNOWN')
+  assert.equal(channel(view()).closureCause,undefined)
+})
+
+test('changing generic closure to merchant closure requires a separate fresh second sample; no provider clock means no alert',()=>{
+  const state={}
+  const sample=(t,extra)=>{
+    stage(state,meituan,t,[['1','CLOSED',null,extra]])
+    return review(state,t)
+  }
+  const active={closureCause:'MERCHANT'}
+  assert.equal(risks(sample(now,{})).length,0)
+  assert.equal(risks(sample(now+2*MIN,active)).length,0)
+  assert.equal(risks(sample(now+3*MIN,{...active,updatedAt:null})).length,0)
+  const second=risks(sample(now+5*MIN,active))
+  assert.equal(second.length,1)
+  assert.match(second[0].evidence,/主动关房/)
+  assert.equal(risks(sample(now+7*MIN,{closureCause:'AUTOMATIC'})).length,0)
+  assert.match(risks(sample(now+9*MIN,{closureCause:'AUTOMATIC'}))[0].evidence,/自动关房/)
 })
 
 test('only all verified closures of an entry room qualify as ALL_CLOSED, never simple sellouts or unavailable counters',()=>{

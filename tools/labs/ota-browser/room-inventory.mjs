@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { CTRIP_DATA_RECIPES, inventoryQuery, normalizeCtripCatalog, normalizeCtripInventory, shiftDay } from './ctrip-data-contract.mjs'
 import { fetchCtripData, rediscoverCtripData } from './ctrip-data-engine.mjs'
 import { MEITUAN_DATA_RECIPES, assertMeituanScope, normalizeMeituanInventory } from './meituan-data-contract.mjs'
+import { readMeituanRoomLog } from './meituan-room-log.mjs'
 
 // Only names and scoped opaque codes leave the account. A Ctrip master room
 // calendar covers its products collectively. Never clone its quantity onto
@@ -70,11 +71,20 @@ async function readCtrip({ page, profileId, binding, dates, today, productCodes,
   return { products: ctripRoomProducts(rooms, profileId, binding, dates), partial }
 }
 
-// Meituan numeric status/switch flags are deliberately not assigned meanings.
-// Interpret only an explicit, uniquely dated, visible room cell of a verified
-// room in the matching API response. Missing quantity is distinct from zero.
+// A current state and the reason for it are separate facts. In particular,
+// “手动关房” alone may be the name of a command. Only attribute a closure
+// when the dated cell explicitly states the outcome or labels the reason.
+const closureCause = reason => /^(?:商家|酒店|门店)?(?:手动|人工|主动)关房$/.test(reason) ? 'MERCHANT'
+  : /^(?:系统|平台)?自动关房$/.test(reason) ? 'AUTOMATIC' : null
+const closedCell = cause => ({ status:'CLOSED', available:null, price:null, ...(cause && { closureCause:cause }) })
 export const readVisibleRoomCell = text => {
-  const line = String(text ?? '').trim().replace(/\s+/gu, ' ')
+  const label = String(text ?? '').trim().replace(/\s+/gu, ' ')
+  const line = label.replace(/^(?:当前)?房态[：:]\s*/u, '')
+  const outcome = /^(商家|酒店|门店|系统|平台)?已((?:手动|人工|主动|自动)关房)$/.exec(line)
+  const reason = /^(?:已关房|已关闭|已停售)(?:\s+关房原因[：:]\s*(.+)|[（(]([^）)]+)[）)])$/u.exec(line)
+  const cause = closureCause(outcome ? (outcome[1] ?? '') + outcome[2]
+    : reason?.[1] ?? reason?.[2] ?? (label !== line ? line : ''))
+  if (cause) return closedCell(cause)
   const status = /^(?:已关房|关房中|已关闭|已停售)$/.test(line) ? 'CLOSED'
     : /^(?:售罄|已售罄|满房|已满房)$/.test(line) ? 'SOLD_OUT'
     : /^(?:限售|无有效价格|限连住|限制预订)$/.test(line) ? 'RESTRICTED'
@@ -107,23 +117,33 @@ function calendarDay(label, days, today) {
 function calendarCell(cell) {
   if (typeof cell === 'string') return readVisibleRoomCell(cell)
   const unknown = readVisibleRoomCell('')
-  // A bare toggle has no verified polarity. Accept only explicit state text
-  // on one visible switch, never a colour, checked flag or inventory triplet.
-  if (!cell?.state) return readVisibleRoomCell(cell?.text)
-  const state = readVisibleRoomCell(cell.state)
-  if (state.status === 'UNKNOWN' || state.available != null || state.price != null) return unknown
-  const visible = readVisibleRoomCell(cell.text)
-  if (visible.status !== 'UNKNOWN') return visible.status === state.status ? visible : unknown
-  return !cell.text || /^(?:不限|\d+)\s*\/\s*\d+\s*\/\s*\d+$/.test(cell.text) ? state : unknown
+  // Never use a switch's colour, checked flag or quantity triplet as state.
+  const visible = readVisibleRoomCell(cell?.text)
+  if (!cell?.state && !cell?.reason) return visible
+  let result = visible
+  if (cell.state) {
+    const state = readVisibleRoomCell(cell.state)
+    if (state.status === 'UNKNOWN' || state.available != null || state.price != null) return unknown
+    if (visible.status !== 'UNKNOWN') {
+      if (visible.status !== state.status
+        || (state.closureCause && visible.closureCause && state.closureCause !== visible.closureCause)) return unknown
+      if (state.closureCause) result = state
+    } else if (!cell.text || /^(?:不限|\d+)\s*\/\s*\d+\s*\/\s*\d+$/.test(cell.text)) result = state
+    else return unknown
+  }
+  if (!cell.reason) return result
+  const cause = closureCause(cell.reason)
+  if (result.status !== 'CLOSED' || !cause || (result.closureCause && result.closureCause !== cause)) return unknown
+  return closedCell(cause)
 }
 
-export const meituanRoomProducts = (inventory, tables, profileId, binding, dates, today) => {
+export const meituanRoomProducts = (inventory, tables, profileId, binding, dates, today, logRooms = []) => {
   const products = []
   for (const room of inventory.rooms) {
     const name = clean(room.name)
     if (!name) continue
-    const uniqueRoom = !room.conflict && inventory.rooms.filter(r => clean(r.name) === name).length === 1
-    const matched = tables.filter(table => uniqueRoom && (/^(房型|房型名称|销售房型)$/.test(table.header[0])
+    const uniqueName = inventory.rooms.filter(r => clean(r.name) === name).length === 1
+    const matched = tables.filter(table => uniqueName && (/^(房型|房型名称|销售房型)$/.test(table.header[0])
       || (table.header[0] === '' && table.header.at(-1) === '操作'))
       && table.rows.some(row => row[0] === name)
       && table.header.some(label => calendarDay(label, room.days, today)))
@@ -133,19 +153,28 @@ export const meituanRoomProducts = (inventory, tables, profileId, binding, dates
     const plans = /^(套餐|套餐名称|销售产品|产品名称)$/.test(table?.header[1])
     // A product row must carry its own room identity. Merged cells, truncated
     // tables and duplicate plans cannot prove all products are closed.
-    const valid = candidates.length > 0 && !table.incomplete && table.rows.every(r=>r.length === table.header.length)
+    const aligned = candidates.length > 0 && !table.incomplete && table.rows.every(r=>r.length === table.header.length)
+    const valid = !room.conflict && aligned
       && (plans ? candidates.every(row => clean(row[1]) && clean(name + ' · ' + row[1]))
         && new Set(candidates.map(r=>r[1])).size === candidates.length : candidates.length === 1)
     for (const line of valid ? candidates : [null]) {
       const product = Boolean(line && plans)
-      const days = room.days.filter(day => dates.includes(day.date)).map(({ date }) => {
+      const days = room.days.filter(day => dates.includes(day.date)).map(({ date,roomSwitchClosed }) => {
         const col = columns.indexOf(date)
-        const value = line && col > (product ? 1 : 0) && col === columns.lastIndexOf(date)
-          ? calendarCell(line[col]) : { status:'UNKNOWN',available:null }
+        const cell = line && col > (product ? 1 : 0) && col === columns.lastIndexOf(date) ? line[col] : null
+        let value = calendarCell(cell)
+        if (!product && roomSwitchClosed && cell?.switchOff && !cell.reason && !cell.state
+          && /^(?:不限|\d+)\/\d+\/\d+$/u.test(cell.text) && value.status === 'UNKNOWN')
+          value = { ...closedCell(), roomSwitchClosed:true }
         return { date,basis:product?'PRODUCT':'BASIC_ROOM',...value,updatedAt:line && table.updatedAt || null }
       })
       const id = product ? room.roomId + '\0' + line[1] : room.roomId
-      products.push({ code:roomProductCode(profileId,binding.poiId,id),name:product ? name + ' · ' + line[1] : name,days })
+      const code = roomProductCode(profileId,binding.poiId,id)
+      products.push({ code,name:product ? name + ' · ' + line[1] : name,days })
+      // The log is keyed by physical room ID. Duplicate sales containers
+      // block current stock attribution but not a verified historical action.
+      if (aligned && !plans && days.length && days.every(({date}) => columns.indexOf(date) > 0
+        && columns.lastIndexOf(date) === columns.indexOf(date))) logRooms.push({ roomId:room.roomId, name, code })
     }
   }
   return products
@@ -159,15 +188,27 @@ async function visibleTables(page) {
       const shown = node => node.getClientRects().length && getComputedStyle(node).visibility === 'visible'
       const text = node => node.innerText.trim().slice(0, 120)
       const readCell = cell => {
-        const toggles = [cell, ...cell.querySelectorAll('[role="switch"]')]
-          .filter(node => node.getAttribute('role') === 'switch' && shown(node))
+        const selector = '[role="switch"], .room-status-switch'
+        const toggles = [cell, ...cell.querySelectorAll(selector)].filter(node => node.matches(selector) && shown(node))
         if (!toggles.length) return text(cell)
         if (toggles.length !== 1) return null
         const toggle = toggles[0]
-        const label = toggle.getAttribute('aria-label')?.trim().match(/^(?:当前)?房态[：:]\s*(.+)$/u)?.[1]
+        const wrapper = toggle.closest('.room-status')
+        const labels = [toggle, ...(wrapper && cell.contains(wrapper) ? [wrapper] : [])]
+          .flatMap(node => [node.getAttribute('aria-label'), node.getAttribute('title')]).map(s => s?.trim())
+        const states = [...new Set(labels.filter(s => /^(?:当前)?房态[：:]/u.test(s))
+          .map(s => s.replace(/^(?:当前)?房态[：:]\s*/u, '房态：')))]
+        const reasons = [...new Set(labels.map(s => s?.match(/^关房原因[：:]\s*(.+)$/u)?.[1]).filter(Boolean))]
+        if (states.length > 1 || reasons.length > 1) return null
+        const label = states[0]
         const value = toggle.getAttribute('aria-valuetext')?.trim()
-        if (value && label && value !== label) return null
-        return { text: text(cell), state: (value || label || '').slice(0, 80) }
+        if (value && label && '房态：' + value !== label) return null
+        if ((label || value || '').length > 80 || reasons[0]?.length > 80) return null
+        // The visual switch is only corroboration for the native room-level
+        // closure reason. Require the exact known, enabled control.
+        const switchOff = toggle.className === 'lz-switch lz-switch-small room-status-switch'
+          && !toggle.matches(':disabled,[disabled],[aria-disabled="true"],[aria-checked],[aria-busy="true"]')
+        return { text: text(cell), state: label || value || '', reason: reasons[0], switchOff }
       }
       return [...document.querySelectorAll('table')].filter(shown).slice(0, 12).flatMap(table => {
         // The merchant calendar renders the dates and the rooms in two
@@ -200,7 +241,7 @@ async function visibleTables(page) {
   return tables
 }
 
-async function readMeituan({ page, binding, profileId, dates, today, assertScope, assertActive }) {
+async function readMeituan({ page, binding, profileId, dates, today, assertScope, assertActive, productCodes, now = Date.now }) {
   const recipe = MEITUAN_DATA_RECIPES.inventory
   const matches = response => {
     const url = new URL(response.url())
@@ -260,9 +301,15 @@ async function readMeituan({ page, binding, profileId, dates, today, assertScope
       }
     }
     await verifyPage()
-    const products = await readCalendar({ response, page, binding, profileId, dates, today })
+    const calendarAt = now()
+    const result = await readCalendar({ response, page, binding, profileId, dates, today })
+    let products = result.products
     await verifyPage()
     if (merchant) {
+      const rooms = result.logRooms.filter(room => !productCodes || productCodes.includes(room.code))
+      if (rooms.length) products = await readMeituanRoomLog({
+        page,binding,rooms,calendarIds:result.calendarIds,products,calendarAt,today,assertActive,
+      })
       const home = entry('工作台')
       if (await home.count() !== 1 || !await home.evaluate(n => !!n.closest('li.lz-menu-item > a.lz-menu-item-title')
         && !n.closest('table, [role="grid"], [role="switch"], [aria-checked], input, label'))) {
@@ -294,13 +341,16 @@ async function readCalendar({ response, page, binding, profileId, dates, today }
   const raw = await response.body()
   if (raw.length > 4 * 1024 * 1024) throw new Error('MEITUAN_DATA_READ_FAILED')
   const inventory = normalizeMeituanInventory(JSON.parse(raw.toString('utf8')), scoped, binding, { isolateConflicts: true })
-  let products = []
+  let products = [], logRooms = []
   for (let attempt = 0; attempt < 8; attempt++) {
-    products = meituanRoomProducts(inventory, await visibleTables(page), profileId, binding, dates, today)
+    logRooms = []
+    products = meituanRoomProducts(inventory, await visibleTables(page), profileId, binding, dates, today, logRooms)
     if (products.some(p => p.days.some(day => day.status !== 'UNKNOWN'))) break
     await delay(250)
   }
-  return products
+  // normalizeMeituanInventory rejects conflicting names for the same ID.
+  const calendarIds = [...new Set(scoped.roomIds.map(String))]
+  return { products, calendarIds, logRooms }
 }
 
 export async function collectRoomInventory(options) {
@@ -314,5 +364,6 @@ export async function collectRoomInventory(options) {
   const partial = result.partial || productCodes?.some(code => !products.some(p => p.code === code))
     || products.some(p => p.days.length < selected.length || p.days.some(day => day.status === 'UNKNOWN'))
   return { observedAt: new Date(now()).toISOString(), covered, products,
+    ...(platformCode === 'MEITUAN' && { roomLog:{ checked:products.filter(p=>p.roomLogChecked).length, total:products.length } }),
     status: !selected.length ? 'NOT_COVERED' : !covered.length ? 'UNKNOWN' : partial ? 'PARTIAL' : 'COMPLETE' }
 }
