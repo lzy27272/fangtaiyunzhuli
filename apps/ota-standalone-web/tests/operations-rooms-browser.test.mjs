@@ -73,6 +73,7 @@ test('Meituan needs explicit visible semantics plus unique room/date, never tran
   assert.equal(read([table]).available,null)
   for(const text of ['关房','打开库存 0','可订 0间','0','--','不可预订'])assert.equal(readVisibleRoomCell(text).status,'UNKNOWN')
   assert.deepEqual(readVisibleRoomCell('可订 2间 ￥137.50'),{status:'OPEN',available:2,price:137.5})
+  assert.deepEqual(readVisibleRoomCell('可订 0间 ￥137.50'),{status:'UNKNOWN',available:null,price:null})
   assert.equal(readVisibleRoomCell('已售罄').status,'SOLD_OUT')
   assert.equal(readVisibleRoomCell('限连住').status,'RESTRICTED')
   const offers={header:['房型','套餐名称',today],rows:[['测试大床房','无早','已关闭'],['测试大床房','双早','可订 2间']]}
@@ -120,6 +121,7 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
     // Keep the real Playwright DOM, all page content and the simulated response in memory.
     let url=origin,track,afterRead=false,invalid=false,ambiguous=false
     const offline={getByText:page.getByText.bind(page),url:()=>url,mainFrame:()=>page.mainFrame(),
+      viewportSize:()=>page.viewportSize(),setViewportSize:size=>page.setViewportSize(size),
       on:(event,listener)=>{assert.equal(event,'response');track=listener},
       off:(event,listener)=>{assert.equal(listener,track);track=null},
       frames:()=>[{url:()=>origin,evaluate:page.evaluate.bind(page)}],
@@ -144,6 +146,7 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
     for(const entries of [['房价房量日历'],['房态管理'],['房价房量日历','房态管理']]){
       await render(entries.map(name=>'<button>'+name+'</button>').join(''))
       const result=await read()
+      assert.equal(page.viewportSize().width,2660)
       assert.deepEqual(await page.evaluate(()=>window.clicks),['产品管理',entries[0]])
       assert.equal(result.status,'PARTIAL')
       assert.deepEqual(result.covered,dates)
@@ -190,6 +193,24 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
     await assert.rejects(read(),/SCOPE_MISMATCH/)
     assert.equal(track,null)
     ambiguous=false
+    // A wide calendar may return more than 15 days. Keep D14 even for a
+    // sparse recheck, never treat extra dates or bare switches as evidence.
+    const extended=Array.from({length:19},(_,n)=>day(time+n*DAY))
+    for (const date of extended.slice(5)) roomStatusMap[date]={...roomStatusMap[today],date}
+    query.endDate=extended.at(-1)
+    const wideRead=dates=>collectRoomInventory({platformCode:'MEITUAN',profileId,binding:scope,dates,
+      today,now:()=>time,page:offline,assertActive:async()=>{},assertScope:async()=>{}})
+    const wide=await wideRead(extended)
+    assert.deepEqual(wide.covered,extended.slice(0,15))
+    assert.equal(wide.products[0].days.length,15)
+    assert.equal(wide.products[0].days.at(-1).status,'UNKNOWN')
+    await page.setViewportSize({width:1280,height:800})
+    const tail=await wideRead([extended[14]])
+    assert.deepEqual(tail.covered,[extended[14]])
+    assert.equal(page.viewportSize().width,2660)
+    await page.setViewportSize({width:1280,height:800})
+    await wideRead([today])
+    assert.equal(page.viewportSize().width,1280)
     query.roomIds.push('556','556')
     const extra=structuredClone(raw.data[0])
     extra.roomBaseInfo={roomId:'556',roomName:'多个套餐'}

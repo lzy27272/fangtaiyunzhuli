@@ -1,7 +1,7 @@
 import { DAILY_ORDER_CHANNELS, normalizeDailyOrderSummary } from '../daily-order-summary.mjs'
 import { cloudProfileId } from '../ota-cloud-browser-policy.mjs'
 import { validMetricDay } from '../ota-channel-metrics.mjs'
-import { DAY, HOUR, clock, day, local, round, sum } from './shared.mjs'
+import { DAY, HOUR, MIN, at, clock, day, local, round, sum } from './shared.mjs'
 
 const rows = value => Array.isArray(value) ? value : []
 const count = v => Number.isSafeInteger(v) && v >= 0 && v <= 10_000_000
@@ -12,6 +12,65 @@ const fresh = (t, now) => t <= now && now - t <= HOUR
 const object = x => !!x && typeof x === 'object' && !Array.isArray(x)
 const label = (s, observedAt=s.observedAt) => fmt(s.businessDate)+' '+clock(Date.parse(observedAt))
 const completeSource = (s, code) => rows(s.sources).some(x => x.sourceCode === code && x.completeness === 'COMPLETE' && !x.errorCode)
+
+// The aggregate 已售房 row is one stock count per stay date. Neither
+// 预抵 nor 在住 identifies a new booking or a cancellation.
+function luopanCalendar(s) {
+  if (s.completeness !== 'COMPLETE' || s.businessDateBasis !== 'PMS_CONFIRMED'
+    || s.overview?.stayDate !== s.businessDate || rows(s.futureDaily).length !== 14) return null
+  for (const code of ['LUOPAN_BUSINESS_DATE','LUOPAN_ROOM_FORECAST','LUOPAN_PHYSICAL_INVENTORY']) {
+    const matches = rows(s.sources).filter(x => x?.sourceCode === code)
+    if (matches.length !== 1 || matches[0].completeness !== 'COMPLETE' || matches[0].errorCode
+      || matches[0].observedAt !== s.observedAt) return null
+  }
+  const calendar = new Map()
+  for (const row of [s.overview, ...s.futureDaily]) {
+    if (!row || calendar.has(row.stayDate) || !count(row.soldRooms) || row.roomNights !== row.soldRooms
+      || !count(row.roomCount) || !row.roomCount || !count(row.availableRooms)
+      || ![row.maintainingRooms,row.ownUseRooms].every(n => n == null || count(n))
+      || row.soldRooms + row.availableRooms + (row.maintainingRooms ?? 0) + (row.ownUseRooms ?? 0) !== row.roomCount) return null
+    calendar.set(row.stayDate, row)
+  }
+  return calendar
+}
+
+// Input is the time-ordered, post-cutover store history from pmsSources.
+// Keep the comparison in explanatory text, outside order totals and signals.
+export function luopanRoomChangeBasis(history, now) {
+  const s = history.at(-1)
+  const timeOf = row => typeof row?.observedAt === 'string'
+    && /^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|\+08:00)$/.test(row.observedAt)
+    && validMetricDay(row.observedAt.slice(0,10)) ? Date.parse(row.observedAt) : NaN
+  const end = timeOf(s)
+  if (!Number.isFinite(now) || !fresh(end,now) || !s.tenantId || !s.hotelId
+    || s.businessDate !== day(now) || day(end) !== s.businessDate
+    || typeof s.sourceScopeFingerprint !== 'string' || !/^[a-f0-9]{16}$/.test(s.sourceScopeFingerprint)) return null
+  const target = end - 2*HOUR
+  const samples = history.map(row => ({ row, time:timeOf(row) }))
+  const distance = sample => Math.abs(sample.time-target)
+  const candidates = samples.filter(x => distance(x) <= 15*MIN).sort((a,b) => distance(a)-distance(b))
+  if (!candidates.length || day(candidates[0].time) !== s.businessDate
+    || (candidates[1] && distance(candidates[1]) === distance(candidates[0]))) return null
+  const { row:from, time:start } = candidates[0]
+  const window = samples.filter(x => x.time >= start && x.time <= end)
+  if (window.filter(x => x.time === end).length !== 1 || window.some(({row:x}) => x.forecastVerificationOnly
+    || x.sourceSystem !== 'LUOPAN_CLOUD' || x.hotelId !== s.hotelId || x.tenantId !== s.tenantId
+    || x.businessDate !== s.businessDate || x.sourceScopeFingerprint !== s.sourceScopeFingerprint)) return null
+  const before = luopanCalendar(from), after = luopanCalendar(s)
+  if (!before || !after) return null
+  const changes = []
+  for (let i=0; i<=14; i++) {
+    const date = day(at(s.businessDate) + i*DAY)
+    const a = before.get(date), b = after.get(date)
+    if (!a || !b || a.roomCount !== b.roomCount) return null
+    changes.push(b.soldRooms - a.soldRooms)
+  }
+  const signed = n => (n > 0 ? '+' : '') + n + ' 间夜'
+  return '罗盘近两小时已售房态净变化（'+clock(start)+'–'+clock(end)+'）'
+    +'今日 '+signed(changes[0])+'，未来14天 '+signed(sum(changes.slice(1)))+'，合计 '+signed(sum(changes))
+    +'。改期也会影响房态，暂不能拆分新增与取消。'
+}
+
 const channelSplit = (channels, field, total) => {
   if (!object(channels) || !positive(total) || !Object.values(channels).every(x => positive(x?.[field]))
     || sum(Object.values(channels).map(x => x[field])) !== total) return ''

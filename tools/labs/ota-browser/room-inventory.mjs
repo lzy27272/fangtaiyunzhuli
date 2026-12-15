@@ -82,7 +82,8 @@ export const readVisibleRoomCell = text => {
   const quantity = line.match(/(\d{1,5})\s*间/)
   const price = line.match(/[¥￥](\d+(?:\.\d{1,2})?)$/)
   const available = status === 'OPEN' && quantity ? Number(quantity[1]) : null
-  return { status: available === 0 ? 'UNKNOWN' : status, available,
+  if (available === 0) return { status: 'UNKNOWN', available: null, price: null }
+  return { status, available,
     price: status === 'OPEN' && Number(price?.[1]) > 0 ? Number(price[1]) : null }
 }
 
@@ -206,6 +207,17 @@ async function readMeituan({ page, binding, profileId, dates, today, assertScope
     return url.origin === recipe.origin && url.pathname === recipe.path && response.request().method() === recipe.method
   }
   await assertScope(true)
+  // The merchant calendar chooses its server window from the initial viewport.
+  // At 1280px it requests only five days. Size this background page before
+  // opening the calendar, so a resize never triggers a second inventory request.
+  // Keep the user's selected dates as the only dates returned to the caller.
+  if (dates.some(date => date > shiftDay(today, 4))) {
+    const viewport = page.viewportSize()
+    if (viewport && viewport.width < 2660) {
+      await page.setViewportSize({ width: 2660, height: Math.max(1000, viewport.height) })
+      await assertScope(true)
+    }
+  }
   // Only exact, visible navigation entries. Never interact with the calendar.
   const entry = label => page.getByText(label, { exact: true }).filter({ visible: true })
   const checkMenu = async locator => {

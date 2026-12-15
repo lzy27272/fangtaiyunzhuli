@@ -1,5 +1,6 @@
 import { DAY,HOUR,MIN,at,iso,time,day,closest,mean,round,ratio,difference,sum,nonnegative,platformName } from './shared.mjs'
 import { validMetricDay } from '../ota-channel-metrics.mjs'
+import { luopanRoomChangeBasis } from './native-orders.mjs'
 
 const names={CTRIP:'携程',MEITUAN:'美团',FLIGGY:'飞猪',FEIZHU:'飞猪',FRONT_DESK:'前台',DOUYIN:'抖音',QUNAR:'去哪儿',DIRECT:'直销',OTHER:'其他',UNKNOWN:'未归类'}
 const periodKey = (date,c) => c.holidays.includes(date) ? 'holiday' : new Date(date).getUTCDay()
@@ -37,6 +38,9 @@ const pending = basis => ({added:null,cancelled:null,net:null,channels:[],basis}
 // Never count a room-order, a guest count or an occupied-room delta as a booked night.
 export function orderActivity(rows, now) {
   const s=rows.at(-1)
+  if (s?.sourceSystem==='LUOPAN_CLOUD') {
+    return pending(luopanRoomChangeBasis(rows,now) ?? '罗盘近两小时房态缺少可比快照，暂不能拆分新增与取消。')
+  }
   if (!s || now-Date.parse(s.observedAt)>60*MIN || s.completeness!=='COMPLETE' ||
     !['MEITUAN_BIEYANGHONG','YILIAN_CLOUD'].includes(s.sourceSystem) || !Array.isArray(s.orders))
     return pending('缺少可对账的订单间夜变更，渠道支付量另列')
