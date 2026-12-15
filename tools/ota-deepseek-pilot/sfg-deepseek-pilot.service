@@ -1,0 +1,28 @@
+[Unit]
+Description=Four Corners isolated DeepSeek trial
+After=network-online.target sifangguan-joint-pilot.service
+ConditionPathExists=/etc/sfg-deepseek-pilot/trial.json
+[Service]
+Type=oneshot
+User=sifangguan-ota
+WorkingDirectory=/opt/sfg-deepseek-pilot
+ExecStart=/opt/sifangguan-ota/runtime/node/bin/node /opt/sfg-deepseek-pilot/runner.mjs scheduled
+LoadCredential=trial.json:/etc/sfg-deepseek-pilot/trial.json
+StateDirectory=sfg-deepseek-pilot
+StateDirectoryMode=0700
+TimeoutStartSec=85
+UMask=0077
+LimitCORE=0
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+InaccessiblePaths=-/etc/sifangguan-ota -/etc/sfg-deepseek-pilot
+CapabilityBoundingSet=

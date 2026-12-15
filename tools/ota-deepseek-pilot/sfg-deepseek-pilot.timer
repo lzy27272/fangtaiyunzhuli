@@ -1,0 +1,9 @@
+[Unit]
+Description=Four Corners isolated two-hour review trial
+[Timer]
+OnCalendar=*-*-* 09,11,13,15,17,19,21:08,25:00 Asia/Shanghai
+AccuracySec=5s
+Persistent=false
+Unit=sfg-deepseek-pilot.service
+[Install]
+WantedBy=timers.target
