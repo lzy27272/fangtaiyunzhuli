@@ -125,7 +125,7 @@ export const normalizeMeituanReviewPage = (root, query, expected) => {
     goodReviewConversionPercent: null }
 }
 
-export const normalizeMeituanInventory = (root, query, expected) => {
+export const normalizeMeituanInventory = (root, query, expected, { isolateConflicts = false } = {}) => {
   const scope = assertMeituanScope(query, expected)
   providerSuccess(root, 'merchant')
   assert(root.success === true, 'MEITUAN_DATA_PROVIDER_REJECTED')
@@ -155,7 +155,13 @@ export const normalizeMeituanInventory = (root, query, expected) => {
     assert(days.length === (Date.parse(end) - Date.parse(start)) / 86400000 + 1, 'MEITUAN_DATA_DATES_INCOMPLETE')
     const room = { roomId, name: text(row.roomBaseInfo.roomName), days }
     const previous = seen.get(roomId)
-    assert(!previous || JSON.stringify(previous) === JSON.stringify(room), 'MEITUAN_DATA_CONFLICTING_INVENTORY')
+    if (previous && JSON.stringify(previous) !== JSON.stringify(room)) {
+      // One physical room may appear under different sales containers.
+      // The calendar can retain its identity, but cannot choose either stock.
+      assert(isolateConflicts && previous.name === room.name, 'MEITUAN_DATA_CONFLICTING_INVENTORY')
+      seen.set(roomId, { roomId, name: room.name, conflict: true, days: days.map(({ date }) => ({ date })) })
+      continue
+    }
     seen.set(roomId, room)
   }
   assert(seen.size === expectedRooms.length, 'MEITUAN_DATA_ROOMS_INCOMPLETE')

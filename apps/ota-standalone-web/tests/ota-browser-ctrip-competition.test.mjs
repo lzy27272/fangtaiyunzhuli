@@ -43,7 +43,7 @@ test('Ctrip APP conversion, visitor rank and yesterday exposure remain separate 
     observedAt: observed.toISOString(), date: window.today, sourceUpdatedAt: null })
   assert.deepEqual(yesterdayExposure, { value: 1366, peer: 906, rank: 6,
     observedAt: observed.toISOString(), date: window.endDate, sourceUpdatedAt: null,
-    conversionPercent: 15.3, peerConversionPercent: 15.67 })
+    conversionPercent: 15.3, peerConversionPercent: 15.67, conversionRank: 13 })
   assert.deepEqual(competitionStatus, { detailConversion: 'COMPLETE', yesterdayExposure: 'COMPLETE' })
 
   const changed = await collect({ read: async () => ({ ...visitor, visitorRank: 17 }) })
@@ -84,6 +84,27 @@ test('real-time 携程APP转化率 uses its own percentage, average and rank, in
   assert.throws(() => project({ ...report, rows: [...report.rows, detail.rows[1]] }), /SCHEMA_CHANGED/)
   assert.throws(() => project({ ...report, period: '上周' }), /DATE_MISMATCH/)
   assert.throws(() => project({ ...report, hotelId: '1111111' }), /SCOPE_MISMATCH/)
+})
+
+test('yesterday uses separate Ctrip list exposure and conversion cards, never APP visitor rank or another platform', () => {
+  const rows = [
+    { label: '列表页曝光', own: '1,661', peer: '1,071', rank: '6' },
+    { label: 'APP详情页访客', own: '259', peer: '170', rank: '5' },
+    { label: '列表页曝光转化', own: '15.59 %', peer: '15.87 %', rank: '16' },
+  ]
+  const report = patch => project({ ...daily, platform: '携程', rows, ...patch }, 'yesterdayExposure')
+  assert.deepEqual(report(), { value: 1661, peer: 1071, rank: 6, date: window.endDate,
+    conversionPercent: 15.59, peerConversionPercent: 15.87, conversionRank: 16,
+    observedAt: observed.toISOString(), sourceUpdatedAt: null })
+  for (const platform of ['去哪儿', undefined, '全部平台']) assert.throws(() => report({ platform }), /SCHEMA_CHANGED/)
+  assert.throws(() => report({ period: '上周' }), /DATE_MISMATCH/)
+  assert.throws(() => report({ rows: rows.slice(1) }), /SCHEMA_CHANGED/)
+  assert.equal(report({ rows: rows.slice(0, 2) }).conversionRank, null)
+  assert.equal(report({ rows: [...rows, rows[2]] }).conversionPercent, null)
+  const noRank = report({ rows: [rows[0], { ...rows[2], rank: '—' }] })
+  assert.equal(noRank.rank, 6)
+  assert.equal(noRank.conversionRank, null)
+  assert.equal(noRank.conversionRankUnavailable, true)
 })
 
 test('a missing rank, peer or value never borrows another row or unit; genuine zeros are preserved', () => {

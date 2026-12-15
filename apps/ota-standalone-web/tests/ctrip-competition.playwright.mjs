@@ -117,3 +117,54 @@ test('002 collapsed navigation, recurring audio notice and 上周 → 实时 thr
   hotel = '7654321'
   await assert.rejects(run(), /CTRIP_DATA_SCOPE_MISMATCH/)
 })
+
+test('002 overview verifies the yesterday Ctrip tab and reads list exposure and conversion without the comparison decimals', async t => {
+  const browser = await chromium.launch({ executablePath: process.env.OTA_CLOUD_CHROME_PATH, headless: true })
+  t.after(() => browser.close())
+  const context = await browser.newContext({ locale: 'zh-CN', timezoneId: 'Asia/Shanghai', serviceWorkers: 'block' })
+  const page = await context.newPage()
+  const clicks = []
+  page.on('console', message => clicks.push(message.text()))
+  const metric = (label, own, delta, peer, rank, unit = '') => '<section><h4>' + label + '</h4>'
+    + '<div style="display:flex"><div><span>您的酒店</span><div><b>' + own + '</b><span>' + unit + '</span>'
+    + '<small>' + delta + '</small></div></div><div><span>竞争圈平均</span><div>' + peer + unit + '</div></div>'
+    + '<div><span>竞争圈排名 ﹥</span><div>' + rank + '</div></div></div></section>'
+  const yesterday = metric('列表页曝光', '1,661', '0.76', '1,071', 6)
+    + metric('APP详情页访客', '259', '0.21', '170', 5)
+    + metric('列表页曝光转化', '15.59', '1.72%', '15.87', 16, '%')
+  const previousWeek = metric('列表页曝光', '9,833', '0.13', '8,271', 8)
+    + metric('列表页曝光转化', '24.93', '2.78%', '21.56', 12, '%')
+  const path = '/ebkgrowth/datacenter/competition/competitionprofile'
+  let ctrip = true
+  await context.route('**/*', route => route.fulfill({ contentType: 'text/html;charset=UTF-8',
+    body: '<main>' + header('1234567')
+      + '<nav><button role="tab" aria-selected="true" onclick="console.log(999)"><span>竞争圈概览</span></button></nav>'
+      + cards + '<section><header><h3>APP 流量转化对比</h3><button aria-selected="' + ctrip + '">携程</button>'
+      + '<button aria-selected="' + !ctrip + '">去哪儿</button><button id="yday" aria-pressed="false">昨日</button>'
+      + '<button id="week" aria-pressed="true">上周</button><button>上月</button><button>自定义</button></header>'
+      + '<div id="stats">' + previousWeek + '</div></section>'
+      + '<script>history.replaceState(null,"","' + path + '");yday.onclick=()=>{console.log(1);'
+      + 'yday.setAttribute("aria-pressed","true");week.setAttribute("aria-pressed","false");'
+      + 'setTimeout(()=>{stats.innerHTML=' + JSON.stringify(yesterday) + '},600)}</script></main>' }))
+  const run = async () => {
+    await page.goto('https://ebooking.ctrip.com/home')
+    const result = await collectCtripData({ page, hotelId: '1234567', profileId: 'test', liveOnly: true,
+      now: () => new Date('2026-12-14T12:52:00Z'), assertScope: async () => {
+        if (new URL(page.url()).pathname !== path) throw new Error('CTRIP_DATA_SCOPE_MISMATCH')
+      },
+      read: async () => ({ visitorTotal: 32, competitorAvgNumber: 33, visitorRank: 10, lastVisitorTotal: 45 }) })
+    return result.datasets.traffic.data
+  }
+  const data = await run()
+  assert.deepEqual(clicks, ['1'])
+  assert.deepEqual(data.competitionStatus, { yesterdayExposure: 'COMPLETE', detailConversion: 'COMPLETE' })
+  assert.deepEqual(data.yesterdayExposure, { date: '2026-12-13', value: 1661, peer: 1071, rank: 6,
+    conversionPercent: 15.59, peerConversionPercent: 15.87, conversionRank: 16,
+    observedAt: '2026-12-14T12:52:00.000Z', sourceUpdatedAt: null })
+  ctrip = false
+  const other = await run()
+  assert.equal(other.competitionStatus.yesterdayExposure, 'READ_FAILED')
+  assert.equal(other.yesterdayExposure, undefined)
+  assert.equal(other.live.rank, 10)
+  assert.equal(other.live.detailConversion.value, 3.91)
+})

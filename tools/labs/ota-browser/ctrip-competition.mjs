@@ -10,9 +10,9 @@ const reports = {
   // 预订订单量 has different exclusions and cannot supply the numerator.
   detailConversion: { title: '经营对比', periods: ['实时', '今日实时'], labels: ['APP详情页转化率', '携程APP转化率'] },
   yesterdayExposure: { title: 'APP流量转化对比', periods: ['昨日', '昨天'],
-    labels: ['列表曝光', '列表曝光人数', 'APP列表曝光', 'APP列表曝光人数'] },
+    labels: ['列表页曝光', '列表曝光', '列表曝光人数', 'APP列表曝光', 'APP列表曝光人数'] },
 }
-const exposureRate = ['曝光转化率', '列表曝光转化率', '曝光至详情页转化率']
+const exposureRate = ['列表页曝光转化', '曝光转化率', '列表曝光转化率', '曝光至详情页转化率']
 const columns = {
   own: ['本店', '本店数据', '本酒店', '我的酒店', '您的酒店'],
   peer: ['竞争圈均值', '竞争圈平均值', '竞争圈平均', '同行均值', '同行平均'],
@@ -55,6 +55,7 @@ export const normalizeCtripCompetition = (report, { metric, hotelId, window, obs
   const matching = report.rows.filter(row => spec.labels.includes(row.label))
   dataAssert(matching.length === 1)
   const [row] = matching
+  if (!live && (row.label === '列表页曝光' || report.platform != null)) dataAssert(report.platform === '携程')
   if (blank(row.own)) return null
   const value = scalar(row.own, live, !live)
   dataAssert(value != null)
@@ -67,8 +68,10 @@ export const normalizeCtripCompetition = (report, { metric, hotelId, window, obs
     const rate = rates.length === 1 ? rates[0] : null
     result.conversionPercent = scalar(rate?.own, true)
     result.peerConversionPercent = scalar(rate?.peer, true)
+    result.conversionRank = position(rate?.rank)
     if (blank(rate?.own)) result.conversionUnavailable = true
     if (blank(rate?.peer)) result.peerConversionUnavailable = true
+    if (blank(rate?.rank)) result.conversionRankUnavailable = true
   }
   return result
 }
@@ -80,7 +83,8 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
   const compact = node => (node.innerText?.replace(/\s+/gu, '') || '')
     .replace(/^竞争圈排名[>﹥＞›〉]$/, '竞争圈排名')
   const all = (node, css) => [...node.querySelectorAll(css)].filter(visible)
-  if (location.origin !== origin || !location.pathname.startsWith('/datacenter/') || compact(heading) !== title) return null
+  if (location.origin !== origin || !(location.pathname.startsWith('/datacenter/')
+    || location.pathname === '/ebkgrowth/datacenter/competition/competitionprofile') || compact(heading) !== title) return null
   const hotels = all(document, 'a.he-ctrip-hotel-title-link')
   const hotelId = hotels.length === 1 && /^https:\/\/hotels\.ctrip\.com\/hotels\/([1-9]\d{0,14})\.html(?:[?#]|$)/.exec(hotels[0].href)?.[1]
   if (!hotelId) return null
@@ -128,6 +132,19 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
   }
   if (all(region, '[aria-busy=true],[role=progressbar]').length
     || named(region, ['去哪儿', '同程', '合计', '全部平台']).some(active)) return null
+  let platform
+  if (rates.length) {
+    const platforms = named(region, ['携程', '去哪儿', '同程', '合计', '全部平台'])
+    // The overview can switch between 携程 and 去哪儿. An unmarked tab
+    // cannot prove which dataset is visible. Old single-platform flow
+    // tables have no platform selector and no 列表页曝光 card.
+    if (platforms.length || location.pathname === '/ebkgrowth/datacenter/competition/competitionprofile') {
+      let current = platforms.filter(active)
+      if (!current.length) current = platforms.filter(highlighted)
+      if (current.length !== 1 || compact(current[0]) !== '携程') return null
+      platform = '携程'
+    }
+  }
   const dates = all(region, 'input[type=date],input[type=text],input[readonly]').flatMap(n =>
     (n.value.match(/20\d\d[-/]\d\d[-/]\d\d/g) || []).map(d => d.replaceAll('/', '-')))
   const stamps = [...region.innerText.matchAll(/(?:数据更新至|更新时间|更新于|数据截至)[：:\s]*((?:20\d\d-\d\d-\d\d )?\d\d:\d\d(?::\d\d)?)/gu)]
@@ -160,7 +177,7 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
   }
   // Card variant: require one metric and explicitly labelled values within
   // the same card. Unlabelled positions are never assumed to be ranks.
-  const columnValue = (card, aliases) => {
+  const columnValue = (card, aliases, field, metric) => {
     const headers = named(card, aliases)
     if (headers.length !== 1) return null
     const [header] = headers
@@ -175,16 +192,34 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
     const raw = col.innerText.replace(/\s+/gu, '')
     const prefix = label.innerText.replace(/\s+/gu, '')
     if (!raw.startsWith(prefix)) return null
+    // In the daily cards a second, smaller comparison figure can follow
+    // the hotel's main value in the same column. Keep the text boundary
+    // between the two numbers, including when the % has its own element.
+    if (field === 'own' && rates.length) {
+      const walker = document.createTreeWalker(col, NodeFilter.SHOW_TEXT)
+      const parts = []
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        if (!label.contains(node) && visible(node.parentElement)) {
+          parts.push(...node.textContent.split(/\s+/gu).filter(Boolean))
+        }
+      }
+      if (parts[0] === '：' || parts[0] === ':') parts.shift()
+      let primary = parts.shift() ?? ''
+      if (parts[0] === '%' || parts[0] === '人') primary += parts.shift()
+      const unit = rates.includes(metric) ? /^\d+(?:\.\d+)?%$/ : /^(?:\d{1,3}(?:,\d{3})+|\d+)人?$/
+      if (unit.test(primary) && /^[+\-−↑↓]?\d+\.\d+%?$/.test(parts.join(''))) return primary
+    }
     return clean(raw.slice(prefix.length).replace(/^[:：]/u, ''))
   }
   for (const name of named(region, accepted)) {
     if (name.closest('table,[role=table],[role=grid]')) continue
     for (let card = name.parentElement; card && region.contains(card); card = card.parentElement) {
-      if (named(card, accepted).length !== 1 || named(card, ['携程APP访客', 'APP访客', '预订订单量']).length) break
+      if (named(card, accepted).length !== 1 || named(card, ['携程APP访客', 'APP访客', 'APP详情页访客', '预订订单量']).length) break
       const row = { label: compact(name) }
       const parts = card.innerText.split(/[\n\t：:]+/).map(s => s.replace(/\s+/gu, '')).filter(Boolean)
       for (const [field, aliases] of Object.entries(columns)) {
-        const column = columnValue(card, aliases)
+        const column = columnValue(card, aliases, field, row.label)
         if (column) { row[field] = column; continue }
         const matches = parts.flatMap((text, i) => {
           if (aliases.includes(text)) return [clean(parts[i + 1])]
@@ -196,7 +231,7 @@ function inspectReport(heading, { title, periods, labels, rates, columns, select
       if (row.own && (row.peer || row.rank)) { rows.push(row); break }
     }
   }
-  return { hotelId, title, period: selected ? compact(period) : null, rows, dates, updated: stamps[0]?.[1] || null }
+  return { hotelId, title, platform, period: selected ? compact(period) : null, rows, dates, updated: stamps[0]?.[1] || null }
 }
 
 const timeout = 4000
@@ -247,7 +282,10 @@ const competitionMenu = async (page, assertScope, name) => {
     await selectReportControl(page, group)
     await waitForHotel(page, assertScope)
   }
-  await selectReportControl(page, menu)
+  await menu.first().waitFor({state:'visible',timeout})
+  const selected = await menu.count() === 1 && await menu.evaluate(n =>
+    !!n.closest('[role="tab"][aria-selected="true"],.he-trip-ui-tabs-tab-active'))
+  if (!selected) await selectReportControl(page, menu)
   await waitForHotel(page, assertScope)
 }
 

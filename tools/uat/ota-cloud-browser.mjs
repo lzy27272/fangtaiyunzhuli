@@ -529,7 +529,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             })
             if (roomInventory) {
               const inventory = await Promise.race([readRoomInventory({ page, binding, platformCode: pilot.platformCode,
-                profileId: key, dates: body.dates, productCodes: body.productCodes, today, assertScope, now }), deadline])
+                profileId: key, dates: body.dates, productCodes: body.productCodes, today, assertScope,
+                assertActive: async () => {
+                  if (closing) throw new Error('OTA_CLOUD_SESSION_EXPIRED')
+                  await assertHotelActive(pilot, key)
+                }, now }), deadline])
               await assertScope(true)
               if (today !== shanghaiDay(now())) throw new Error('OTA_CLOUD_ROOM_DATE_MISMATCH')
               return { ...inventory, profileId: key, platformCode: pilot.platformCode,

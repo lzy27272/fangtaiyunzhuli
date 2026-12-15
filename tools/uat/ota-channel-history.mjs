@@ -140,15 +140,17 @@ export function createChannelHistory(root) {
       const values = metrics.filter(m => m.period === period)
       const date = localDay(now - (period === 'YESTERDAY' ? DAY : 0))
       const snapshots = readPeriod(dir, scope, date, period)
-      // Re-reading an identical daily report is not a new version. Changes
-      // to a rank, peer average or value are recorded as actual revisions.
+      const coverage = channelCoverage(scope.platformCode, values, { result, competitionEnabled, yesterday: period === 'YESTERDAY' })
+      // A missing rank and a verified dash both have a null value. Retain
+      // changes to the verification status as well as numeric revisions.
       if (values.length && period === 'YESTERDAY') {
         const comparable = rows => JSON.stringify(rows.map(({ collectedAt, ...rest }) => rest))
-        if (comparable(snapshots.at(-1)?.metrics ?? []) === comparable(values)) continue
+        const previous = snapshots.at(-1)
+        if (previous && comparable(previous.metrics) === comparable(values)
+          && previous.coverage.fields.every((f, index) => f.status === coverage.fields[index].status)) continue
       }
       const collectedAt = values.map(m => m.collectedAt).sort().at(-1) ?? new Date(now).toISOString()
       if (snapshots.some(s => s.collectedAt === collectedAt)) continue
-      const coverage = channelCoverage(scope.platformCode, values, { result, competitionEnabled, yesterday: period === 'YESTERDAY' })
       snapshots.push(safeSnapshot({ collectedAt, slotKey, metrics: values, coverage }, scope.platformCode, date, period))
       writePeriod(dir, scope, date, period, snapshots)
     }

@@ -115,16 +115,20 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
     const raw={code:10000,success:true,data:[{roomBaseInfo:{roomId:'555',roomName:'测试大床房'},roomStatusMap}]}
     const origin='https://me.meituan.com'
     const response={url:()=>origin+'/api/gw/v1/product/goods/queryRoomStatusInfo',
-      request:()=>({method:()=> 'POST',postDataJSON:()=>query}),status:()=>200,
+      request:()=>({method:()=> 'POST',postDataJSON:()=>query,frame:()=>page.mainFrame()}),status:()=>200,
       headers:()=>({'content-type':'application/json'}),body:async()=>Buffer.from(JSON.stringify(raw))}
     // Keep the real Playwright DOM, all page content and the simulated response in memory.
-    const offline={getByText:page.getByText.bind(page),url:()=>origin,
+    let url=origin,track,afterRead=false,invalid=false,ambiguous=false
+    const offline={getByText:page.getByText.bind(page),url:()=>url,mainFrame:()=>page.mainFrame(),
+      on:(event,listener)=>{assert.equal(event,'response');track=listener},
+      off:(event,listener)=>{assert.equal(listener,track);track=null},
       frames:()=>[{url:()=>origin,evaluate:page.evaluate.bind(page)}],
-      waitForResponse:async match=>{assert.ok(match(response));return response}}
+      waitForResponse:async match=>{assert.ok(match(response));track(response);if(ambiguous)track({...response});return response}}
     const read=()=>collectRoomInventory({platformCode:'MEITUAN',profileId,binding:scope,dates:[...dates,day(time+5*DAY)],
-      today,now:()=>time,page:offline,assertScope:async()=>{}})
+      today,now:()=>time,page:offline,assertActive:async()=>{afterRead=true},
+      assertScope:async()=>{if(invalid&&afterRead)throw Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')}})
     const render=async links=>page.setContent(`
-      <button onclick="document.querySelector('nav').hidden=false">产品管理</button>
+      <div class="lz-submenu-title" style="position:relative;width:148px" onclick="document.querySelector('nav').hidden=false"><span>产品管理</span><i class="vina-sub-menu__hot" style="position:absolute;inset:0"></i></div>
       <nav hidden>${links}</nav><button hidden>房价房量日历</button>
       <button>房价房量日历设置</button>
       <table><tr><th>房型</th><th>今天<br>12.15</th><th>周三 12.16</th><th>周四 12.17</th>
@@ -136,7 +140,7 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
           <td><button role="switch" aria-valuetext="可售"></button>不限/8/2</td>
           <td><button role="switch" aria-label="房态：已关房" aria-valuetext="可售"></button></td>
           <td><button>已关闭</button></td></tr></table>
-      <script>window.clicks=[];document.onclick=e=>clicks.push(e.target.innerText)</script>`)
+      <script>window.clicks=[];document.onclick=e=>clicks.push(e.target.closest('.lz-submenu-title')?.innerText??e.target.innerText)</script>`)
     for(const entries of [['房价房量日历'],['房态管理'],['房价房量日历','房态管理']]){
       await render(entries.map(name=>'<button>'+name+'</button>').join(''))
       const result=await read()
@@ -159,6 +163,45 @@ test('offline Meituan menu opens only the exact read-only calendar and ignores u
     await render('<button>房价房量日历</button>')
     query.partnerId='2222'
     await assert.rejects(read(),/SCOPE_MISMATCH/)
+    query.partnerId=scope.partnerId
+    url=origin+'/ebooking/merchant/product#/index'
+    await render('<button>房价房量日历</button>')
+    await page.evaluate(()=>{
+      const table=document.querySelector('table'),head=document.createElement('table')
+      head.className='vxe-table--header'
+      head.appendChild(table.rows[0])
+      head.rows[0].cells[0].innerText='展开全部房型 房型排序'
+      table.className='vxe-table--body'
+      const grid=document.createElement('div')
+      grid.className='vxe-table'
+      table.before(grid)
+      grid.append(head,table)
+      document.body.insertAdjacentHTML('beforeend','<li class="lz-menu-item"><a class="lz-menu-item-title">工作台</a></li>')
+    })
+    const split=await read()
+    assert.deepEqual(split.products[0].days.map(d=>d.status),['UNKNOWN','UNKNOWN','CLOSED','OPEN','UNKNOWN'])
+    assert.deepEqual(await page.evaluate(()=>window.clicks),['产品管理','房价房量日历','工作台'])
+    assert.equal(track,null)
+    invalid=true
+    afterRead=false
+    await assert.rejects(read(),/LOGIN_OR_STORE_REQUIRED/)
+    invalid=false
+    ambiguous=true
+    await assert.rejects(read(),/SCOPE_MISMATCH/)
+    assert.equal(track,null)
+    ambiguous=false
+    query.roomIds.push('556','556')
+    const extra=structuredClone(raw.data[0])
+    extra.roomBaseInfo={roomId:'556',roomName:'多个套餐'}
+    raw.data.push(extra,structuredClone(extra))
+    raw.data[2].roomStatusMap[today].remainCount=9
+    const conflict=await read()
+    assert.equal(conflict.status,'PARTIAL')
+    assert.equal(conflict.products.length,2)
+    assert.equal(conflict.products[0].days[2].status,'CLOSED')
+    assert.ok(conflict.products[1].days.every(d=>d.status==='UNKNOWN'))
+    raw.data[2].roomBaseInfo.roomName='不同房型'
+    await assert.rejects(read(),/CONFLICTING_INVENTORY/)
   })
 
 async function fixture(t,extra={}) {

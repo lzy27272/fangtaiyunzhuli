@@ -57,7 +57,7 @@ const competition = () => {
     detailConversion: { date: '2026-12-09', value: 3.91, peer: 4.67, rank: 16,
       observedAt: '2026-12-08T16:13:00Z', sourceUpdatedAt: null } })
   data.yesterdayExposure = { date: '2026-12-08', value: 1366, peer: 906, rank: 9,
-    conversionPercent: 15.3, peerConversionPercent: 15.67,
+    conversionPercent: 15.3, peerConversionPercent: 15.67, conversionRank: 12,
     observedAt: '2026-12-08T16:05:00Z', sourceUpdatedAt: null }
   return view
 }
@@ -70,6 +70,10 @@ test('Ctrip displays independent visitor, detail-conversion and dated list-expos
   assert.match(conversion, /平台更新时间未提供/u)
   assert.match(exposure, /2026-12-08.*1,366人.*906人.*列表曝光排名<\/dt><dd>9<\/dd>.*15\.30%.*15\.67%/u)
   assert.match(exposure, /不用于实时曝光预警/u)
+  assert.match(exposure, /曝光至详情页转化率排名<\/dt><dd>12<\/dd>/u)
+  const old = competition()
+  delete old.latest.datasets.traffic.data.yesterdayExposure.conversionRank
+  assert.match(render(old), /曝光至详情页转化率排名<\/dt><dd>待核验<\/dd>/u)
   assert.doesNotMatch(live + conversion, /1,366人|15\.30%/u)
   assert.doesNotMatch(conversion + exposure, /<dd>6<\/dd>|第\d+\/|支付订单数/u)
 })

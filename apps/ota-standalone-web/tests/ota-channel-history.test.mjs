@@ -31,7 +31,7 @@ const report = (at = clock, daily = true) => {
         detailConversion: { date: today, observedAt, value: 3.91, peer: 4.67, rank: 16, sourceUpdatedAt: iso(at - 120000) } },
       competitionStatus: { detailConversion: 'COMPLETE', yesterdayExposure: daily ? 'COMPLETE' : 'NOT_REQUESTED' },
       ...(daily ? { yesterdayExposure: { date: yesterday, observedAt, value: 1366, rank: 9, peer: 906,
-        conversionPercent: 15.30, peerConversionPercent: 15.67 } } : {}),
+        conversionPercent: 15.30, peerConversionPercent: 15.67, conversionRank: 13 } } : {}),
     } } } }
 }
 const mtReport = () => {
@@ -80,7 +80,7 @@ test('002 separates dates and source clocks, refuses stale payloads, missing val
   const result = report(), values = project(ctrip, result)
   assert.deepEqual(values.map(m => [m.businessDate, m.rank, m.rankTotal, metricFreshness(m, clock)]), [
     [today, 6, null, 'COLLECTION_TIME_ONLY'], [today, 16, null, 'FRESH'],
-    [yesterday, 9, null, 'HISTORICAL'], [yesterday, null, null, 'HISTORICAL']])
+    [yesterday, 9, null, 'HISTORICAL'], [yesterday, 13, null, 'HISTORICAL']])
   const conversion = values[1]
   for (const [minutes, status] of [[28, 'FRESH'], [29, 'DELAYED'], [58, 'DELAYED'], [59, 'STALE']]) {
     assert.equal(metricFreshness(conversion, clock + minutes * 60000), status)
@@ -98,6 +98,39 @@ test('002 separates dates and source clocks, refuses stale payloads, missing val
   }
   data.live.observedAt = '2026-12-13T23:59:59+08:00'
   assert.deepEqual(project(ctrip, result), [])
+})
+
+test('002 daily rank keeps legacy gaps, distinguishes explicit dashes and archives conversion-only revisions', t => {
+  const root = rootFor(t), history = createChannelHistory(root)
+  const write = (minute, patch) => {
+    const now = clock + minute * 60000, result = report(now)
+    const data = result.datasets.traffic.data.yesterdayExposure
+    delete data.conversionRank
+    Object.assign(data, patch)
+    history.record({ scope: ctrip, binding: binding(ctrip), result, now })
+  }
+  // The v1 record for a platform dash has the same representation as
+  // pre-support archives: a null rank and a NOT_PROVIDED coverage field.
+  write(0, { conversionRankUnavailable: true })
+  write(1, {})
+  write(2, { conversionRank: 16 })
+  write(3, { conversionRank: 16 })
+  write(4, { conversionRank: 12 })
+  write(5, { conversionRank: 12, conversionRankUnavailable: true })
+  const rows = createChannelHistory(root).view(ctrip, yesterday, clock + 5 * 60000).daily
+  const conversion = row => item(row.metrics, 'APP_EXPOSURE_CONVERSION')
+  const status = row => row.coverage.fields.find(f => f.id === 'APP_EXPOSURE_CONVERSION' && f.field === 'rank').status
+  assert.deepEqual(rows.map(row => [conversion(row).rank, status(row), row.coverage.success, row.coverage.expected]), [
+    [null, 'NOT_PROVIDED', 5, 5], [null, 'READ_FAILED', 5, 6],
+    [16, 'SUCCESS', 6, 6], [12, 'SUCCESS', 6, 6], [null, 'NOT_PROVIDED', 5, 5],
+  ])
+  assert.ok(rows.every(row => item(row.metrics, 'APP_LIST_EXPOSURE').rank === 9 && conversion(row).rankTotal === null))
+  const result = report()
+  Object.assign(result.datasets.traffic.data.yesterdayExposure, { conversionRank: 0, peerConversionUnavailable: true })
+  const invalid = item(project(ctrip, result), 'APP_EXPOSURE_CONVERSION')
+  assert.deepEqual([invalid.rank, invalid.peer], [null, null])
+  result.datasets.traffic.data.yesterdayExposure.conversionUnavailable = true
+  assert.equal(item(project(ctrip, result), 'APP_EXPOSURE_CONVERSION'), undefined)
 })
 
 test('historical summaries survive restart, reject mixed profiles and omit unrelated fields', t => {
@@ -242,7 +275,7 @@ test('a pending full startup round is not lost when the joint live pilot runs fi
     const result = report(at, includeYesterdayExposure)
     if (!liveOnly) {
       for (const name of ['inventory', 'reviews', 'ordersByBooking', 'ordersByArrival']) result.datasets[name] = { status: 'COMPLETE' }
-      if (calls.length === 2) result.datasets.traffic.data.yesterdayExposure.rank = null
+      if (calls.length === 2) delete result.datasets.traffic.data.yesterdayExposure.conversionRank
     }
     return result
   } })
@@ -258,9 +291,10 @@ test('a pending full startup round is not lost when the joint live pilot runs fi
   assert.deepEqual(calls.slice(2), [[false, true], [false, false]])
   const last = await f.execute('status')
   assert.equal(last.latest.datasets.traffic.data.yesterdayExposure.rank, 9)
+  assert.equal(last.latest.datasets.traffic.data.yesterdayExposure.conversionRank, 13)
   const prior = await f.execute('metric-history', { businessDate: yesterday })
   assert.equal(prior.daily.length, 2)
-  assert.deepEqual(prior.daily.map(row => row.coverage.success), [4, 5])
+  assert.deepEqual(prior.daily.map(row => row.coverage.success), [5, 6])
   assert.equal(prior.daily[1].collectedAt, last.latest.datasets.traffic.data.yesterdayExposure.observedAt)
 })
 

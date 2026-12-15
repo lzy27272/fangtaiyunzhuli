@@ -14,7 +14,8 @@ type TrafficData = {
   platform?: string
   live?: { scope?: string; date?: string; observedAt?: string; sourceUpdatedAt?: string | null; visitors?: number; competitorVisitors?: number
     rank?: number; previousVisitors?: number; detailConversion?: CompetitionMetric }
-  yesterdayExposure?: CompetitionMetric & { conversionPercent?: number | null; peerConversionPercent?: number | null }
+  yesterdayExposure?: CompetitionMetric & { conversionPercent?: number | null; peerConversionPercent?: number | null
+    conversionRank?: number | null; conversionRankUnavailable?: boolean }
   competitionStatus?: { detailConversion?: CompetitionRead; yesterdayExposure?: CompetitionRead }
   endDate?: string; own?: unknown; competitorAverage?: unknown
 }
@@ -73,6 +74,8 @@ function CtripCompetition({ data, completedAt }: { data: TrafficData; completedA
           <div><dt>列表曝光排名</dt><dd>{position(exposure.rank)}</dd></div>
           <div><dt>曝光至详情页转化率</dt><dd>{percentage(exposure.conversionPercent)}</dd>
             <p><small>竞争圈 {percentage(exposure.peerConversionPercent)}</small></p></div>
+          <div><dt>曝光至详情页转化率排名</dt><dd>{exposure.conversionRankUnavailable ? '未提供'
+            : validPercent(exposure.conversionPercent) ? position(exposure.conversionRank, '待核验') : '待核验'}</dd></div>
         </dl>{timing(exposure.observedAt, exposure.sourceUpdatedAt)}</> : <p>列表曝光 · {issue(competitionStatus?.yesterdayExposure)}</p>}
       <p><small>列表曝光按日更新，不用于实时曝光预警。</small></p>
     </section>

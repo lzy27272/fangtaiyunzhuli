@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { CTRIP_DATA_RECIPES, inventoryQuery, normalizeCtripCatalog, normalizeCtripInventory, shiftDay } from './ctrip-data-contract.mjs'
 import { fetchCtripData, rediscoverCtripData } from './ctrip-data-engine.mjs'
-import { MEITUAN_DATA_RECIPES, normalizeMeituanInventory } from './meituan-data-contract.mjs'
+import { MEITUAN_DATA_RECIPES, assertMeituanScope, normalizeMeituanInventory } from './meituan-data-contract.mjs'
 
 // Only names and scoped opaque codes leave the account. A Ctrip master room
 // calendar covers its products collectively. Never clone its quantity onto
@@ -121,7 +121,7 @@ export const meituanRoomProducts = (inventory, tables, profileId, binding, dates
   for (const room of inventory.rooms) {
     const name = clean(room.name)
     if (!name) continue
-    const uniqueRoom = inventory.rooms.filter(r => clean(r.name) === name).length === 1
+    const uniqueRoom = !room.conflict && inventory.rooms.filter(r => clean(r.name) === name).length === 1
     const matched = tables.filter(table => uniqueRoom && (/^(房型|房型名称|销售房型)$/.test(table.header[0])
       || (table.header[0] === '' && table.header.at(-1) === '操作'))
       && table.rows.some(row => row[0] === name)
@@ -169,14 +169,25 @@ async function visibleTables(page) {
         return { text: text(cell), state: (value || label || '').slice(0, 80) }
       }
       return [...document.querySelectorAll('table')].filter(shown).slice(0, 12).flatMap(table => {
+        // The merchant calendar renders the dates and the rooms in two
+        // tables. Only join one visible pair within the same grid.
+        if (table.matches('.vxe-table--body')) return []
         const rows = [...table.rows].filter(shown)
+        const grid = table.closest('.vxe-table')
+        if (table.matches('.vxe-table--header')) {
+          if (!grid || rows.length !== 1 || grid.closest('[aria-busy=true]')) return []
+          const pair = [...grid.querySelectorAll('table')].filter(shown)
+          if (pair.length !== 2 || pair[0] !== table || !pair[1].matches('.vxe-table--body')) return []
+          rows.push(...[...pair[1].rows].filter(shown))
+        }
         if (!rows.length || rows.length > 201 || !rows[0].cells[0] || rows.some(row => row.cells.length > 93)) return []
         const header = [...rows[0].cells].filter(shown).map(text)
+        if (grid && header.at(-1) === '操作' && /^展开(?:全部|所有)房型\s+房型排序$/.test(header[0])) header[0] = '房型'
         if (!/^(房型|房型名称|销售房型)$/.test(header[0])
           && !(header[0] === '' && header.at(-1) === '操作')) return []
         const incomplete = rows.some(row => [...row.cells].some(cell => !shown(cell) || cell.rowSpan !== 1 || cell.colSpan !== 1))
           || Boolean(table.closest('[aria-busy=true]'))
-          || Boolean(table.parentElement?.querySelector('[aria-label="下一页"]:not([disabled]):not([aria-disabled=true])'))
+          || Boolean((grid ?? table.parentElement)?.querySelector('[aria-label="下一页"]:not([disabled]):not([aria-disabled=true])'))
         const cells = rows.slice(1).map(row => [...row.cells].filter(shown).map((cell, col) =>
           header[col] === '操作' ? '' : col === 0 ? text(cell) : readCell(cell)))
         const stamp = table.caption?.innerText.match(/(?:房态|数据)更新时间[：: ]+(\d{4}-\d\d-\d\d) (\d\d:\d\d:\d\d)/)
@@ -188,7 +199,7 @@ async function visibleTables(page) {
   return tables
 }
 
-async function readMeituan({ page, binding, profileId, dates, today, assertScope }) {
+async function readMeituan({ page, binding, profileId, dates, today, assertScope, assertActive }) {
   const recipe = MEITUAN_DATA_RECIPES.inventory
   const matches = response => {
     const url = new URL(response.url())
@@ -209,13 +220,53 @@ async function readMeituan({ page, binding, profileId, dates, today, assertScope
   await productsMenu.or(roomLinks).first().waitFor({ state: 'visible', timeout: 8000 })
   if (!await roomLinks.count()) {
     await checkMenu(productsMenu)
-    await productsMenu.click({ timeout: 3000 })
+    // The red dot can cover the label. Click the exact enclosing navigation
+    // title so Playwright can still enforce visibility and hit testing.
+    const title = productsMenu.locator('xpath=ancestor::div[contains(concat(" ",normalize-space(@class)," ")," lz-submenu-title ")][1]')
+    if (await title.count() === 1 && await title.evaluate(n => n.innerText.trim() === '产品管理')) {
+      await checkMenu(title)
+      await title.click({ timeout: 3000 })
+    } else await productsMenu.click({ timeout: 3000 })
   }
   await roomLinks.first().waitFor({ state: 'visible', timeout: 8000 })
   const roomLink = await calendar.count() ? calendar : legacy
   await checkMenu(roomLink)
-  const [response] = await Promise.all([page.waitForResponse(matches, { timeout: 15000 }), roomLink.click({ timeout: 3000 })])
-  await assertScope(true)
+  const responses = new Set()
+  const track = r => { if (matches(r)) responses.add(r) }
+  page.on('response', track)
+  try {
+    const [response] = await Promise.all([page.waitForResponse(matches, { timeout: 15000 }), roomLink.click({ timeout: 3000 })])
+    // The standalone product page replaces the workbench iframe. Require
+    // its own scoped response and re-check the original workbench both sides.
+    const merchant = page.url() === recipe.origin + '/ebooking/merchant/product#/index'
+    const verifyPage = async () => {
+      if (!merchant) return assertScope(true)
+      await assertActive()
+      if (page.url() !== recipe.origin + '/ebooking/merchant/product#/index'
+        || response.request().frame() !== page.mainFrame() || responses.size !== 1 || !responses.has(response)) {
+        throw new Error('MEITUAN_DATA_SCOPE_MISMATCH')
+      }
+    }
+    await verifyPage()
+    const products = await readCalendar({ response, page, binding, profileId, dates, today })
+    await verifyPage()
+    if (merchant) {
+      const home = entry('工作台')
+      if (await home.count() !== 1 || !await home.evaluate(n => !!n.closest('li.lz-menu-item > a.lz-menu-item-title')
+        && !n.closest('table, [role="grid"], [role="switch"], [aria-checked], input, label'))) {
+        throw new Error('MEITUAN_DATA_ROOM_MENU_UNVERIFIED')
+      }
+      await home.click({ timeout: 3000 })
+      await assertScope(true)
+      if (responses.size !== 1) throw new Error('MEITUAN_DATA_SCOPE_MISMATCH')
+    }
+    return { products }
+  } finally {
+    page.off('response', track)
+  }
+}
+
+async function readCalendar({ response, page, binding, profileId, dates, today }) {
   if (response.status() === 401 || response.status() === 403) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
   if (response.status() !== 200 || !/json/i.test(response.headers()['content-type'] ?? '')
     || Number(response.headers()['content-length']) > 4 * 1024 * 1024) throw new Error('MEITUAN_DATA_READ_FAILED')
@@ -226,19 +277,18 @@ async function readMeituan({ page, binding, profileId, dates, today, assertScope
       throw new Error('MEITUAN_DATA_SCOPE_MISMATCH')
     }
   }
+  const scoped = { ...query, poiId: query.poiId ?? params.get('poiId'), partnerId: query.partnerId ?? params.get('partnerId') }
+  assertMeituanScope(scoped, binding)
   const raw = await response.body()
   if (raw.length > 4 * 1024 * 1024) throw new Error('MEITUAN_DATA_READ_FAILED')
-  const inventory = normalizeMeituanInventory(JSON.parse(raw.toString('utf8')), {
-    ...query, poiId: query.poiId ?? params.get('poiId'), partnerId: query.partnerId ?? params.get('partnerId'),
-  }, binding)
+  const inventory = normalizeMeituanInventory(JSON.parse(raw.toString('utf8')), scoped, binding, { isolateConflicts: true })
   let products = []
   for (let attempt = 0; attempt < 8; attempt++) {
     products = meituanRoomProducts(inventory, await visibleTables(page), profileId, binding, dates, today)
     if (products.some(p => p.days.some(day => day.status !== 'UNKNOWN'))) break
     await delay(250)
   }
-  await assertScope(true)
-  return { products }
+  return products
 }
 
 export async function collectRoomInventory(options) {

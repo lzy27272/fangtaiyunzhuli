@@ -124,9 +124,12 @@ function ctripMetrics(data, today, now) {
   }
   if (exposure?.date === day(now - 86400_000) && data.competitionStatus?.yesterdayExposure === 'COMPLETE') {
     items.push(metric('APP_LIST_EXPOSURE', 'PEOPLE', 'CTRIP_APP_FUNNEL', { ...exposure, period: 'YESTERDAY', rankTotal: null }, now))
-    items.push(metric('APP_EXPOSURE_CONVERSION', 'PERCENT', 'CTRIP_APP_FUNNEL', {
+    // Only the separate conversion card supplies this rank. A previous
+    // snapshot with just an exposure rank must not fill the gap.
+    if (exposure.conversionUnavailable !== true) items.push(metric('APP_EXPOSURE_CONVERSION', 'PERCENT', 'CTRIP_APP_FUNNEL', {
       observedAt: exposure.observedAt, sourceUpdatedAt: exposure.sourceUpdatedAt, date: exposure.date,
-      value: exposure.conversionPercent, peer: exposure.peerConversionPercent, period: 'YESTERDAY' }, now))
+      value: exposure.conversionPercent, peer: exposure.peerConversionUnavailable === true ? null : exposure.peerConversionPercent,
+      rank: exposure.conversionRankUnavailable === true ? null : exposure.conversionRank, period: 'YESTERDAY' }, now))
   }
   return items.filter(Boolean)
 }
@@ -152,6 +155,7 @@ function explicitGap(result, id, field) {
   const traffic = result?.datasets?.traffic?.data
   if (id === 'APP_EXPOSURE_CONVERSION') return traffic?.yesterdayExposure?.conversionUnavailable === true
     || (field === 'peer' && traffic?.yesterdayExposure?.peerConversionUnavailable === true)
+    || (field === 'rank' && traffic?.yesterdayExposure?.conversionRankUnavailable === true)
   if (field === 'value') return false
   if (id === 'APP_DETAIL_CONVERSION') return traffic?.live?.detailConversion?.notProvided?.includes(field)
   if (id === 'APP_LIST_EXPOSURE') return traffic?.yesterdayExposure?.notProvided?.includes(field)
@@ -179,9 +183,8 @@ export function channelCoverage(platformCode, metrics, { enabled = true, result,
       || (yesterday && availability?.yesterdayExposure === 'NOT_PROVIDED')
       || (id === 'EXPOSURE_TO_BROWSE' && metrics.some(m => m.id === 'EXPOSURE_UV' && m.value === 0))
       || (id === 'PAY_ORDER_CNT_UV' && metrics.some(m => m.id === 'BROWSE_UV' && m.value === 0))
-    const peerUnsupported = id === 'EXPOSURE_TO_BROWSE'
     for (const field of ['value', 'peer', 'rank']) {
-      const unsupported = field !== 'value' && (peerUnsupported || (field === 'rank' && id === 'APP_EXPOSURE_CONVERSION'))
+      const unsupported = field !== 'value' && id === 'EXPOSURE_TO_BROWSE'
       const disabled = !enabled || (!competitionEnabled && (id === 'APP_DETAIL_CONVERSION' || yesterday))
       const status = disabled ? 'DISABLED' : unsupported ? 'NOT_PROVIDED' : row?.[field] != null ? 'SUCCESS'
         : unavailable || (row || id === 'APP_EXPOSURE_CONVERSION') && explicitGap(result, id, field) ? 'NOT_PROVIDED' : 'READ_FAILED'
