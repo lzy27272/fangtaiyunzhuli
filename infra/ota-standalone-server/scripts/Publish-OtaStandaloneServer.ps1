@@ -189,6 +189,11 @@ $runtimeSourcePaths = @(
     'tools/uat/luopan-order-event-collector.mjs',
     'tools/uat/luopan-cancellation-report.mjs',
     'tools/uat/luopan-order-events.mjs',
+    'tools/ota-brief3/enrich.mjs',
+    'tools/ota-brief3/orders.mjs',
+    'tools/ota-brief3/rooms.mjs',
+    'tools/ota-brief3/prepare.mjs',
+    'tools/ota-brief3/dispatch.mjs',
     'tools/uat/luopan-assisted-login.mjs',
     'tools/uat/luopan-forecast-parser.mjs',
     'tools/uat/luopan-network-sanitizer.mjs',
@@ -859,7 +864,7 @@ if ($SkipTests) {
     Write-Warning 'SkipTests bypasses release verification and should be used only for controlled recovery.'
 }
 elseif (-not $testCacheHit) {
-    $testRoots = @((Join-Path $webRoot 'tests'))
+    $testRoots = @((Join-Path $webRoot 'tests'), (Join-Path $repoRoot 'tools\ota-brief3'))
     if ($changePlan.TestProfile -eq 'Full') {
         $testRoots += Join-Path $repoRoot 'tools\uat\wecom\tests'
     }

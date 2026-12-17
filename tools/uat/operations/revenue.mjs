@@ -26,7 +26,29 @@ export function pmsSources(hotel, snapshots, now) {
     Date.parse(s.observedAt)>=Math.max(since,at(s.businessDate)) && Date.parse(s.observedAt)<=now)
     .sort((a,b)=>Date.parse(a.observedAt)-Date.parse(b.observedAt))
 }
-function read(s) {
+// LuoPan reports simple occupancy against operating rooms. Reconcile the
+// room counts before using that denominator. RevPAR still uses physical rooms.
+export function operatingRooms(s) {
+  const o=s?.overview
+  if (s?.sourceSystem!=='LUOPAN_CLOUD' || s.completeness!=='COMPLETE' ||
+      s.businessDateBasis!=='PMS_CONFIRMED' || !o || o.stayDate!==s.businessDate ||
+      ![o.roomCount,o.roomNights,o.availableRooms,o.maintainingRooms,o.ownUseRooms]
+        .every(x=>Number.isSafeInteger(x) && x>=0) || o.ownUseRooms!==0 ||
+      o.soldRooms!==o.roomNights) return null
+  const capacity=o.availableRooms+o.roomNights
+  return capacity>0 && capacity+o.maintainingRooms===o.roomCount &&
+    ratio(o.roomNights,capacity,100)===o.occupancyRate ? capacity : null
+}
+// Only an exact half-cent tie can have two valid nearest-cent prices.
+// Check with integer cents, without widening the seven-field audit tolerance.
+function verifiedAdr(revenue,sold,reported) {
+  const cents=n=>Number.isFinite(n)&&n>=0&&n===Math.round(n*100)/100?Math.round(n*100):NaN
+  const fee=cents(revenue), price=cents(reported)
+  if (Number.isSafeInteger(sold) && sold>0 && Number.isSafeInteger(fee*2) &&
+      Number.isSafeInteger(price*sold*2) && 2*Math.abs(fee-price*sold)===sold) return reported
+  return ratio(revenue,sold)
+}
+export function readPmsMetrics(s) {
   const z=s.source==='ZHUZHE_016_REALTIME', row=s.overview
   const amount=v=>v!=null && v!=='' ? nonnegative(Number(v)):null
   const revenue=z?amount(s.metrics?.estimatedRoomRevenue):nonnegative(row.roomFee)
@@ -34,7 +56,8 @@ function read(s) {
   const available=nonnegative(z?s.roomstate?.sellableRooms:row.availableRooms)
   const sold=z?amount(s.metrics?.estimatedRoomNights):nonnegative(row.roomNights??(s.vendorKey==='OTHER:金天鹅'?row.soldRooms:null))
   return {at:s.observedAt,businessDate:s.businessDate,revenue,rooms,sold,
-    available:rooms && available>rooms ? null : available,occ:ratio(sold,rooms,100),adr:ratio(revenue,sold),revpar:ratio(revenue,rooms)}
+    available:rooms && available>rooms ? null : available,occ:ratio(sold,operatingRooms(s)??rooms,100),
+    adr:s.sourceSystem==='LUOPAN_CLOUD'?verifiedAdr(revenue,sold,row.adr):ratio(revenue,sold),revpar:ratio(revenue,rooms)}
 }
 const pending = basis => ({added:null,cancelled:null,net:null,channels:[],basis})
 // Never count a room-order, a guest count or an occupied-room delta as a booked night.
@@ -142,13 +165,14 @@ function project(p, points, audits, predictions, config, channels, now) {
 }
 export function revenueView({hotel,snapshots,state,config,channels,now,save}) {
   const rows=pmsSources(hotel,snapshots,now)
-  const readings=rows.map(read)
+  const readings=rows.map(readPmsMetrics)
   const latest=readings.at(-1)
   const points = new Map((state.points??[]).map(x=>[x.at.slice(0,13),x]))
   for (const x of readings) {
     const key=iso(Date.parse(x.at)).slice(0,13)
     const old=points.get(key)
     if (!old || Date.parse(old.at)<Date.parse(x.at)) points.set(key,{...x,at:iso(Date.parse(x.at))})
+    else if (Date.parse(old.at)===Date.parse(x.at)) Object.assign(old,{occ:x.occ,adr:x.adr})
   }
   const series=[...points.values()].filter(x=>Date.parse(x.at)>=now-365*DAY).sort((a,b)=>a.at.localeCompare(b.at))
   const d=latest?.businessDate??day(now), targetInfo=targetsFor(d,config)

@@ -1,0 +1,13 @@
+[Unit]
+Description=Beijing three-store trial, six deliveries daily until the approved expiry
+[Timer]
+OnCalendar=2026-12-16..28 07,10,13,16,19,22:59:00 Asia/Shanghai
+OnCalendar=2026-12-16..28 08,11,14,17,20,23:00:00 Asia/Shanghai
+OnCalendar=2026-12-29 07,10:59:00 Asia/Shanghai
+OnCalendar=2026-12-29 08,11:00:00 Asia/Shanghai
+AccuracySec=1s
+RandomizedDelaySec=0
+Persistent=false
+Unit=sfg-brief3-wecom.service
+[Install]
+WantedBy=timers.target

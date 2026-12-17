@@ -98,7 +98,7 @@ const show = (count,nights,unit) => count==null?'待核验':count+unit+(nights==
 
 // Each report is self-contained. Never add overlapping snapshots, compare
 // disappeared reservations, or leak stable identifiers to the console or brief.
-export function luopanOrderActivity(history,now,changedAt=0) {
+export function luopanOrderActivity(history,now,changedAt=0,periodStart) {
   const s=history.at(-1), r=s?.luopanOrderEvents
   if (!r || s.sourceSystem!=='LUOPAN_CLOUD' || s.businessDateBasis!=='PMS_CONFIRMED'
     || !['COMPLETE','PARTIAL'].includes(s.completeness) || s.forecastVerificationOnly
@@ -106,12 +106,14 @@ export function luopanOrderActivity(history,now,changedAt=0) {
     || ['tenantId','hotelId','sourceScopeFingerprint','businessDate','observedAt'].some(k=>r[k]!==s[k])) return null
   let events
   try { events=checkedEvents(r) } catch { return null }
-  // Both sources use the same 120 complete minutes [start, end). Older
-  // second-precision reports retain their original rolling (start, end] cut.
-  const minute=r.timePrecision==='MINUTE'
+  // A scheduled brief begins at the previous snapshot's last incomplete
+  // minute, even when only creations were available then. The default remains
+  // 120 complete minutes, or (start, end] for older second-precision reports.
+  const scheduled=periodStart!==undefined
+  const minute=scheduled || r.timePrecision==='MINUTE'
   const through=timestamp(r.through),end=minute?Math.floor(through/MIN)*MIN:through
-  const start=end-2*HOUR, stamp=timestamp(s.observedAt)
-  if (!(timestamp(r.from)<=start && changedAt<=start && stamp<=now && now-end<=HOUR)
+  const start=scheduled?Math.floor(timestamp(periodStart)/MIN)*MIN:end-2*HOUR, stamp=timestamp(s.observedAt)
+  if (!(timestamp(r.from)<=start && start<end && changedAt<=start && stamp<=now && now-end<=HOUR)
     || !Array.isArray(s.sources)) return null
   const sources=s.sources.filter(x=>x?.sourceCode==='LUOPAN_ORDER_EVENTS')
   const source=sources[0], kinds=r.coveredKinds
@@ -149,7 +151,7 @@ export function luopanOrderActivity(history,now,changedAt=0) {
     }
   })
   const range=minute?clock(start)+' 起至 '+clock(end)+' 前，按完整分钟':label(start)+'–'+label(end)
-  const basis='罗盘近两小时（'+range+'）按新增、取消的实际发生时间统计。'
+  const basis=(scheduled?'罗盘本时段':'罗盘近两小时')+'（'+range+'）按新增、取消的实际发生时间统计。'
     +(unknown.size?'部分渠道待核验，未归类订单计入全店统计。':'')
   const summary='新增 '+show(created,total.added,' 单')+'，取消 '+show(cancelled,total.cancelled,' 次')
     +(affected?'，涉及 '+affected+' 单':'')+(total.net!=null?'，新增减取消 '+total.net+' 间夜':'')
