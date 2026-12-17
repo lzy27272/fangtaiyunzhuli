@@ -25,6 +25,9 @@ param(
 
     [switch]$SkipGitPush,
 
+    [ValidatePattern('^[a-f0-9]{40}$')]
+    [string]$ReleaseBaseCommit,
+
     [switch]$SkipTests,
 
     [ValidateSet('Auto', 'Full')]
@@ -397,7 +400,7 @@ function Get-ReleaseChangePlan {
         }
         if (
             $path -match '^tools/uat/' -or $path -match '^tools/trusted-device/' -or
-            ($path -match '^tools/labs/ota-browser/' -and $runtimeSourcePaths -contains $path)
+            ($path -match '^tools/(labs/ota-browser|ota-brief3)/' -and $runtimeSourcePaths -contains $path)
         ) {
             if ($path -notmatch '/tests?/' -and $path -notmatch '\.test\.mjs$') {
                 $null = $components.Add('api')
@@ -748,7 +751,17 @@ $parentCommit = (& $gitPath @gitCommonArguments rev-parse "${commit}^").Trim()
 if ($LASTEXITCODE -ne 0 -or $parentCommit -notmatch '^[0-9a-f]{40}$') {
     throw 'GIT_PARENT_COMMIT_INVALID'
 }
-$baseCommit = if (
+# A pilot can include several local commits. Compare to the verified running
+# revision. The server independently verifies the base before switching.
+$baseCommit = if ($ReleaseBaseCommit) {
+    if ($Mode -eq 'Publish' -and -not $SkipGitPush) {
+        throw 'RELEASE_BASE_REQUIRES_LOCAL_ARTIFACT'
+    }
+    & $gitPath @gitCommonArguments merge-base --is-ancestor $ReleaseBaseCommit $commit
+    if ($LASTEXITCODE -ne 0) { throw 'INVALID_RELEASE_BASE' }
+    $ReleaseBaseCommit
+}
+elseif (
     $remoteCommit -and
     $remoteCommit -ne $commit
 ) {
@@ -905,7 +918,7 @@ elseif (-not $testCacheHit) {
         ) -join [IO.Path]::PathSeparator
         Invoke-CheckedCommand `
             -FilePath $nodePath `
-            -Arguments (@('--test') + $testFiles) `
+            -Arguments (@('--test','--test-concurrency=5') + $testFiles) `
             -WorkingDirectory $webRoot
     }
     finally {
