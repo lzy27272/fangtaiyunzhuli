@@ -89,7 +89,7 @@ export default function CompetitionPage({ hotels, initialHotelCode }: {
       </div>
     </div>
     {hotel && comparison && result
-      ? <CompetitionResults key={key} data={comparison} code={hotel.hotelCode} date={date} collectedAt={result.collectedAt} />
+      ? <CompetitionResults key={key} data={comparison} code={hotel.hotelCode} date={date} collectedAt={result.collectedAt} historical={result.historical} />
       : <div className="cb-panel cb-empty" role="status"><strong>{reason}</strong>
         <div>每天北京时间 08:00 采集前一营业日。已授权门店的历史日报可按日期查询。</div>
       </div>}

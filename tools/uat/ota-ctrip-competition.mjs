@@ -12,6 +12,11 @@ export const latestCircleDay = ms => new Date(ms - day).toISOString().slice(0, 1
 export const emptyCircle = (businessDate, status, hotelId = null) => ({
   businessDate, status, hotelId, collectedAt: null, rows: [],
 })
+export const hasQunarTraffic = rows => rows.some(r => r.qunarDetailVisitors > 0)
+export const circleReceipt = entry => ({
+  status: entry.status === 'SUCCESS' && !hasQunarTraffic(entry.rows) ? 'QUNAR_PENDING' : entry.status,
+  count: entry.rows.length,
+})
 const noReport = code => {
   if (/LOGIN|AUTH/.test(code)) return 'NEEDS_LOGIN'
   if (/NOT_READY|DATE_MISMATCH/.test(code)) return 'NOT_READY'
@@ -49,18 +54,23 @@ export function createCircleArchive(root, privateDirectory) {
       throw new Error('OTA_CLOUD_SNAPSHOT_INVALID')
     }
     if (v.status !== 'SUCCESS') return emptyCircle(businessDate, v.status, hotelId)
-    return { businessDate, hotelId, status: 'SUCCESS', collectedAt: v.at, rows: normalizeCtripCircleRows(v.rows, hotelId) }
+    return { businessDate, hotelId, status: 'SUCCESS', collectedAt: v.at, rows: normalizeCtripCircleRows(v.rows, hotelId),
+      ...(v.historical === true ? { historical: true } : {}) }
   }
   function save(scope, hotelId, businessDate, ms, result, error) {
     const previous = read(scope, hotelId, businessDate)
-    if (previous.status === 'SUCCESS') return previous
+    // Some daily reports initially carry all-zero Qunar placeholders. Keep
+    // the first Ctrip snapshot unless the whole verified report improves.
+    if (previous.status === 'SUCCESS' && (error || hasQunarTraffic(previous.rows))) return previous
     const { file, key } = location(scope, hotelId, businessDate)
     if (!error && (result?.businessDate !== businessDate || result?.hotelId !== hotelId)) {
       throw new Error('CTRIP_DATA_SCOPE_MISMATCH')
     }
     const status = error ? noReport(cloudError(error)) : 'SUCCESS'
     const rows = error ? [] : normalizeCtripCircleRows(result.rows, hotelId)
+    if (previous.status === 'SUCCESS' && !hasQunarTraffic(rows)) return previous
     const next = { version: 1, profile: key, hotelId, businessDate, status, rows, at: new Date(ms).toISOString() }
+    if (!error && result.historical === true) next.historical = true
     const temp = file + '.' + randomUUID() + '.tmp'
     writeFileSync(temp, JSON.stringify(next), { flag: 'wx', mode: 0o600 })
     renameSync(temp, file)
@@ -98,7 +108,7 @@ export function createCircleSchedule({ targets, request, now = Date.now, paused 
         }
         const attempt = status === 'BUSY' ? prior?.attempt ?? 0 : (prior?.attempt ?? 0) + 1
         const wait = status === 'SUCCESS' ? Infinity : status === 'BUSY' ? 1
-          : ['UNBOUND','DISABLED'].includes(status) ? 5 : status === 'NEEDS_LOGIN' ? 60
+          : ['UNBOUND','DISABLED'].includes(status) ? 5 : ['NEEDS_LOGIN','QUNAR_PENDING'].includes(status) ? 60
             : [10, 20, 30][attempt - 1] ?? 60
         due.set(id, { at: now() + wait * minute, attempt, status })
         if (status !== prior?.status || !['UNBOUND','BUSY','DISABLED'].includes(status)) {

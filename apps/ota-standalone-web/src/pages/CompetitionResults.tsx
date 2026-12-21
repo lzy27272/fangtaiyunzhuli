@@ -124,8 +124,8 @@ const labels: Record<Tab, string> = {
 }
 const titlesWithChannel = (k: Metric, tab: Tab) => (tab === 'dual' ? channel(k) : '') + titles[k]
 
-export function CompetitionResults({ data, code, date, collectedAt }: {
-  data: Comparison; code: string; date: string; collectedAt: string | null
+export function CompetitionResults({ data, code, date, collectedAt, historical }: {
+  data: Comparison; code: string; date: string; collectedAt: string | null; historical?: boolean
 }) {
   const [tab, setTab] = useState<Tab>('overall')
   const [sort, setSort] = useState<Metric>('amount')
@@ -208,6 +208,7 @@ export function CompetitionResults({ data, code, date, collectedAt }: {
       </div>
     </section>
     <div className="cb-source">携程经营日报 · {date} 营业日
+      {historical && ' · 已导入历史日报'}
       {collectedAt && Number.isFinite(Date.parse(collectedAt)) && ' · 采集于 ' + new Date(collectedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}
       。排名含本店，同行均值不含本店。{qunarPending && '去哪儿访客与转化率待核验，暂不参与比较。'}
     </div>

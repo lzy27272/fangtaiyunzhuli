@@ -364,15 +364,33 @@ const checkOutline = page => {
   dataAssert(url.pathname.replace(/\/$/u, '') === outline, 'CTRIP_DATA_SCOPE_MISMATCH')
 }
 
-// Listen only for the two automatic requests from this new page load. Do not
-// copy the request payload, cookies, or any other page data.
+// During the Shanghai day rollover these requests can select different days.
+// Retain only whether both date bounds match, never the request payload.
+const matchesOutlineDay = (request, businessDate) => {
+  try {
+    const body = request.postData()
+    if (!body) return false
+    if (body.trimStart().startsWith('{')) {
+      const { startDate, endDate } = JSON.parse(body)
+      return startDate === businessDate && (endDate === undefined || endDate === businessDate)
+    }
+    const form = new URLSearchParams(body)
+    const start = form.getAll('startDate'), end = form.getAll('endDate')
+    return start.length === 1 && start[0] === businessDate &&
+      (!end.length || (end.length === 1 && end[0] === businessDate))
+  } catch { return false }
+}
+
+// Listen only for the two automatic requests from this new page load.
 const readOutline = async (page, hotelId, businessDate, assertScope) => {
   const pending = new WeakMap()
   const evidence = new Map()
+  let dayMismatch = false
   const onRequest = request => {
     const url = new URL(request.url())
-    if (request.method() === 'POST' && url.origin === origin &&
-      [marketPath, flowPath].includes(url.pathname)) pending.set(request, url.pathname)
+    if (request.method() !== 'POST' || url.origin !== origin || ![marketPath, flowPath].includes(url.pathname)) return
+    if (!matchesOutlineDay(request, businessDate)) dayMismatch = true
+    else pending.set(request, url.pathname)
   }
   const onResponse = response => {
     const path = pending.get(response.request())
@@ -389,8 +407,9 @@ const readOutline = async (page, hotelId, businessDate, assertScope) => {
     checkOutline(page)
     await page.locator('a.he-ctrip-hotel-title-link:visible').first().waitFor({ state: 'visible', timeout: 10000 })
     await assertScope(page)
-    for (let i = 0; i < 40 && evidence.size < 2; i++) await delay(250)
+    for (let i = 0; i < 40 && !dayMismatch && evidence.size < 2; i++) await delay(250)
     checkOutline(page)
+    dataAssert(!dayMismatch && evidence.size === 2, 'CTRIP_DATA_NOT_READY')
     const market = await evidence.get(marketPath)
     const flow = await evidence.get(flowPath)
     const dates = await page.evaluate(() => Array.from((document.body?.innerText || '')
@@ -401,9 +420,10 @@ const readOutline = async (page, hotelId, businessDate, assertScope) => {
       for (const row of observations) {
         dataAssert(String(row?.hotelId) === hotelId || String(row?.hotelId) === '-1', 'CTRIP_DATA_SCOPE_MISMATCH')
         if (String(row.hotelId) === hotelId) dates.push(row.date)
+        else if (row.date != null) dataAssert(row.date === businessDate, 'CTRIP_DATA_NOT_READY')
       }
     }
-    dataAssert(dates.length && dates.every(date => date === businessDate), 'CTRIP_DATA_NOT_READY')
+    dataAssert(!dayMismatch && dates.length && dates.every(date => date === businessDate), 'CTRIP_DATA_NOT_READY')
     dataAssert(market?.rcode === 0 && market.data && !market.data.isNotReady, 'CTRIP_DATA_NOT_READY')
     return market.data
   } finally {
@@ -481,6 +501,9 @@ const normalizeDailyRows = (root, hotelId, market) => {
   // The complete single-page response can report totalRecords = totalPage = 0.
   dataAssert(!(root.totalPage > 1) && (!root.totalRecords || root.totalRecords === count))
   const rows = normalizeCtripCircleRows(root.data, hotelId)
+  // An unpopulated Ctrip traffic feed can coincide with a ready sales feed.
+  // Qunar alone may be all-zero even in a published report.
+  dataAssert(rows.some(row => row.totalDetailNum > 0), 'CTRIP_DATA_NOT_READY')
   const own = rows.find(row => String(row.hotelId) === hotelId)
   dataAssert(Number.isFinite(market.amount) && own.amount !== null &&
     Math.round(market.amount * 100) === Math.round(own.amount * 100) &&

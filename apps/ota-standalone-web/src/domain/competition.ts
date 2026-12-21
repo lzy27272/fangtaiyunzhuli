@@ -15,6 +15,7 @@ export type CompetitionRecord = { hotelId: number; hotelName: string }
   & Record<SourceMetric | `${SourceMetric}Rank`, number | null>
 export type Report = {
   businessDate: string; hotelId: string | null; collectedAt: string | null
+  historical?: boolean
   status: 'SUCCESS' | 'PENDING' | 'NOT_READY' | 'NEEDS_LOGIN' | 'UNBOUND' | 'FAILED' | 'NOT_CONFIGURED' | 'DISABLED'
   rows: CompetitionRecord[]
 }

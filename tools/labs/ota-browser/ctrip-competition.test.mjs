@@ -20,6 +20,8 @@ function fixture() {
   const page = new EventEmitter()
   const fixture = {
     market: { rcode: 0, data: { amount: 345.01, bookAmount: 90, quantity: 2, stayInQuantity: 13, bookOrderNum: 3, competitorNumber: 2 } },
+    marketQuery: 'startDate=2026-04-08&unused=private',
+    flowQuery: JSON.stringify({ startDate: businessDate, endDate: businessDate, unused: 'private' }),
     flow: [{ hotelId: 1234, date: businessDate }, { hotelId: -1, date: businessDate }],
     text: '昨日数据 2026/4/8 的数据',
     report: { rcode: 0, totalRecords: 0, totalPage: 0, data: sample() },
@@ -28,11 +30,11 @@ function fixture() {
   page.url = () => fixture.href
   page.goto = async url => {
     fixture.href = url
-    for (const [endpoint, body] of [
-      ['/datacenter/api/dataCenter/sale/fetchMarketOverViewV2', fixture.market],
-      ['/datacenter/api/inland/marketanalysis/flowanalysis/queryFlowTransforNewV1', fixture.flow],
+    for (const [endpoint, body, query] of [
+      ['/datacenter/api/dataCenter/sale/fetchMarketOverViewV2', fixture.market, fixture.marketQuery],
+      ['/datacenter/api/inland/marketanalysis/flowanalysis/queryFlowTransforNewV1', fixture.flow, fixture.flowQuery],
     ]) {
-      const request = { method: () => 'POST', url: () => origin + endpoint }
+      const request = { method: () => 'POST', url: () => origin + endpoint, postData: () => query }
       page.emit('request', request)
       page.emit('response', { request: () => request, status: () => 200,
         headers: () => ({ 'content-type': 'application/json' }), body: async () => Buffer.from(JSON.stringify(body)) })
@@ -83,6 +85,35 @@ test('same-origin form and matching sales total, departure nights, booked orders
   assert.equal(result.rows[1].commentScore, null)
   assert.equal(JSON.stringify(result).includes('private'), false)
   assert.deepEqual(normalizeCtripCircleRows(result.rows, Number(hotelId)), result.rows)
+})
+
+test('both automatic requests must independently select the target day before the daily POST', async () => {
+  const reversed = fixture()
+  reversed.marketQuery = JSON.stringify({ startDate: businessDate })
+  reversed.flowQuery = 'startDate=2026-04-08&endDate=2026-04-08'
+  await reversed.collect()
+  for (const key of ['marketQuery', 'flowQuery']) {
+    for (const query of ['startDate=2026-04-09', 'startDate=2026-04-08&endDate=2026-04-09',
+      'startDate=2026-04-07&startDate=2026-04-08', null, 'endDate=2026-04-08', '{broken',
+      JSON.stringify({ startDate: '2026-04-07' }), JSON.stringify({ startDate: businessDate, endDate: '2026-04-07' })]) {
+      const f = fixture()
+      f[key] = query
+      await assert.rejects(f.collect(), { code: 'CTRIP_DATA_NOT_READY' })
+      assert.equal(f.queryCount, 0)
+    }
+  }
+})
+
+test('an empty Ctrip traffic feed must retry, individual zero counts and empty Qunar traffic remain valid', async () => {
+  for (const values of [[0, 0], [null, undefined], [0, null]]) {
+    const f = fixture()
+    f.report.data.forEach((row, i) => { row.totalDetailNum = values[i]; row.qunarDetailVisitors = 10 })
+    await assert.rejects(f.collect(), { code: 'CTRIP_DATA_NOT_READY' })
+  }
+  const f = fixture()
+  f.report.data[0].totalDetailNum = 0
+  f.report.data[1].totalDetailNum = 1
+  assert.equal((await f.collect()).rows[0].totalDetailNum, 0)
 })
 
 test('page or same-hotel flow may provide the date, never a conflicting date, incomplete circle or stale result', async () => {

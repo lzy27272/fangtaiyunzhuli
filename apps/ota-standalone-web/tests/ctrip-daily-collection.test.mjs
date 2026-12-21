@@ -14,7 +14,7 @@ const dayStart = Date.parse('2027-01-01T08:00:00+08:00')
 const actorId = '95000000-0000-4000-8000-000000000011'
 const request = { ...scope, action: 'circle-collect', actorId: CLOUD_SOURCE_ACTOR_ID, businessDate }
 const view = { ...scope, action: 'circle-view', actorId, businessDate }
-const records = [{ hotelId: 123, hotelName: '我的酒店', amount: 77, amountRank: 2, extra:'unapproved' },
+const records = [{ hotelId: 123, hotelName: '我的酒店', amount: 77, amountRank: 2, totalDetailNum: 11, qunarDetailVisitors: 4, extra:'unapproved' },
   { hotelId: 234, hotelName: '同行', amount: 99, amountRank: 1 }]
 
 test('all enabled Ctrip stores at 08:00 Beijing, no duplicate work, delayed day, busy and new hotel isolated', async () => {
@@ -104,6 +104,27 @@ test('uses the bound hotel, never touches interactive windows, persists verified
   await restart.closeAll()
   assert.equal(f.reads(),1)
 })
+test('late Qunar data upgrades an intact Ctrip report once, never replaces it with an error', async t => {
+  let count = 0
+  const f = fixture(t, { readCircle: async () => {
+    count++
+    if (count === 2) throw new Error('CTRIP_DATA_NOT_READY')
+    const rows = count === 1 ? records.map(row => ({...row, qunarDetailVisitors: 0})) : records
+    return { hotelId:'123', businessDate, rows }
+  } })
+  await f.bind()
+  const send = () => f.manager.execute(request)
+  assert.equal((await send()).status,'QUNAR_PENDING')
+  assert.equal((await send()).status,'QUNAR_PENDING')
+  const prior = await f.manager.execute(view)
+  assert.equal(prior.status,'SUCCESS')
+  assert.equal(prior.rows[0].totalDetailNum,11)
+  assert.equal((await send()).status,'SUCCESS')
+  assert.equal((await f.manager.execute(view)).rows[0].qunarDetailVisitors,4)
+  assert.equal((await send()).status,'SUCCESS')
+  assert.equal(count,3)
+})
+
 test('wrong day, expired session and stale data stay empty until the verified read', async t => {
   let failure
   const f = fixture(t, { readCircle: async () => { throw new Error(failure) } })

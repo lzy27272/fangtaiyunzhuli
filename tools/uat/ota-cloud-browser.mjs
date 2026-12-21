@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createChannelHistory } from './ota-channel-history.mjs'
 import { createPeerHistory } from './ota-peer-history.mjs'
-import { createCircleArchive, emptyCircle, latestCircleDay } from './ota-ctrip-competition.mjs'
+import { createCircleArchive, circleReceipt, emptyCircle, hasQunarTraffic, latestCircleDay } from './ota-ctrip-competition.mjs'
 import { collectCtripCompetition } from '../labs/ota-browser/ctrip-competition.mjs'
 import { channelCoverage, jointMetricSlot, metricFreshness, projectChannelMetrics } from './ota-channel-metrics.mjs'
 import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs'
@@ -462,7 +462,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       if (circle && body.businessDate !== latestCircleDay(now())) throw new Error('CTRIP_DATA_DATE_MISMATCH')
       const past = circleArchive.read(pilot, binding.hotelId, body.businessDate)
       if (!circle) return past
-      if (past.status === 'SUCCESS') return { status: past.status, count: past.rows.length }
+      if (past.status === 'SUCCESS' && hasQunarTraffic(past.rows)) return circleReceipt(past)
       if (!automaticCollection) return { status: 'DISABLED' }
       if (sessions.size + opening >= 2 || background.size >= 2) throw new Error('OTA_CLOUD_BUSY')
     }
@@ -550,7 +550,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
               await assertScope(true)
               if (body.businessDate !== latestCircleDay(now())) throw new Error('CTRIP_DATA_DATE_MISMATCH')
               const saved = circleArchive.save(pilot, binding.hotelId, body.businessDate, now(), result)
-              return { status: saved.status, count: saved.rows.length }
+              return circleReceipt(saved)
             }
             if (roomInventory) {
               const inventory = await Promise.race([readRoomInventory({ page, binding, platformCode: pilot.platformCode,
@@ -599,7 +599,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           const code = cloudError(error)
           if (!circle || closing || /IN_USE|BUSY|CAPACITY|HOTEL_INACTIVE|SESSION_EXPIRED/.test(code)) throw error
           const entry = circleArchive.save(pilot, binding.hotelId, body.businessDate, now(), null, error)
-          return { status: entry.status, code }
+          return { ...circleReceipt(entry), code }
         } finally {
           clearTimeout(reviewTimeout)
           if (temporary) {
