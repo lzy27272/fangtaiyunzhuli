@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createChannelHistory } from './ota-channel-history.mjs'
+import { createPeerHistory } from './ota-peer-history.mjs'
 import { channelCoverage, jointMetricSlot, metricFreshness, projectChannelMetrics } from './ota-channel-metrics.mjs'
 import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -322,7 +323,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
   automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true,
   jointProfiles = new Set(), competitionProfiles = new Set(CLOUD_PILOTS.filter(p => p.platformCode === 'CTRIP').map(cloudProfileId)),
-  history = createChannelHistory(root) } = {}) => {
+  history = createChannelHistory(root), peerHistory = createPeerHistory(root) } = {}) => {
   privateDirectory(root)
   const profiles = join(root, 'profiles'); privateDirectory(profiles)
   const states = join(root, 'snapshots'); privateDirectory(states)
@@ -454,7 +455,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       const saved = snapshots.get(key)
       if (!saved?.binding) return { platformCode: pilot.platformCode, businessDate: body.businessDate,
         status: 'NOT_BOUND', live: [], daily: [] }
-      return { ...history.view(pilot, body.businessDate, now()), status: historyErrors.has(key) ? 'WRITE_FAILED' : 'AVAILABLE' }
+      return { ...history.view(pilot, body.businessDate, now()), status: historyErrors.has(key) ? 'WRITE_FAILED' : 'AVAILABLE',
+        ...(pilot.platformCode === 'MEITUAN' ? peerHistory.view(pilot,saved.binding,body.businessDate) : {}) }
     }
     if (locks.has(key)) throw new Error('OTA_CLOUD_BUSY')
     if (body.action === 'metric-recheck') {
@@ -820,6 +822,17 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           await delay(500)
         }
         if (!verified) throw new Error('OTA_CLOUD_LOGIN_OR_STORE_REQUIRED')
+        const capturePeers = async today => {
+          if (!today || ctrip || recheck || !slotKey || !peerHistory.enabled(pilot,saved.binding)) return
+          try {
+            const frame = await meituanDataCenter(temporary.page)
+            await peerHistory.capture({ pilot,binding:saved.binding,slotKey,joint:Boolean(jointSlot),today,
+              page:temporary.page,frame,assertScope,now })
+          } catch {
+            // Preserve the official report and its existing retry state if the add-on fails.
+            process.stderr.write('MEITUAN_DATA_PEER_CAPTURE_UNAVAILABLE\n')
+          }
+        }
         // Read only the live channel metrics ahead of an hourly PMS report.
         // Do not replace the full report, its collection clock or its status.
         if (jointSlot) {
@@ -829,6 +842,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             : await readTemplateMetrics({ page: temporary.page, binding: saved.binding, assertScope,
               includeBooking: false, allowRetry: false })
           await assertScope()
+          await capturePeers(jointResult?.datasets?.TODAY)
           return
         }
         if (ctrip) {
@@ -890,6 +904,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           await saveLatest(result.datasets)
           archive(pilot, saved.binding, result, slotKey)
           recorded = true
+          await capturePeers(result.datasets.TODAY)
         } catch (error) {
           if (expired || error?.message === 'OTA_CLOUD_HOTEL_INACTIVE') throw error
           sources.TODAY = { status: 'FAILED', errorCode: cloudError(error) }

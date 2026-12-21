@@ -8,7 +8,9 @@ import { Analysis, Coverage, Inventory } from './StoreAnalysis'
 import { TaskDetail, TaskList } from './Tasks'
 import { Policy } from './Policy'
 import { Revenue } from './Revenue'
+import { PeerMonitor } from './PeerMonitor'
 import './operations.css'
+import './peerMonitor.css'
 
 type Props={
   hotels:SimulationHotelView[]; platformAdmin:boolean; initialTarget:{ code:string;taskId?:string }|null
@@ -152,7 +154,9 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
           <div key={store.hotelId}>
             <div className="tabs">{tabs.map((label,i)=><button className={i===tab?'on':''} key={i} onClick={()=>{setTab(i);setMappings(false)}}>{label}</button>)}</div>
             {tab===0&&<><Summary p={store.pms} day={data.date}/><div className="space">
-              <Analysis store={store} inspect={inspect} explain={explain} tasks={tasks} open={open}/></div></>}
+              <Analysis store={store} inspect={inspect} explain={explain} tasks={tasks} open={open}
+                monitor={hotel && <PeerMonitor key={hotel.tenantId+':'+hotel.hotelId} context={hotel}
+                  storeName={nameOf(store)} today={data.date} refresh={refresh}/>}/></div></>}
             {tab===1&&<Inventory store={store} date={data.date} open={open} configure={admin?()=>{setTab(3);setMappings(true)}:undefined}/>}
             {tab===2&&<Revenue store={store} admin={admin} update={update} busy={busy} date={data.date}/>}
             {tab===3&&admin&&<section className="box padded"><h2>本店经营策略</h2>

@@ -47,6 +47,7 @@ function example() {
 const built=await build({stdin:{contents:[
   "import {renderToStaticMarkup as html} from 'react-dom/server'",
   "import {Analysis,Inventory,Coverage} from './StoreAnalysis'",
+  "export {roundsFor,participants,median,labelsFor} from './peerSeries'",
   "import {Overview} from './Overview'",
   "import {Revenue} from './Revenue'",
   "import {TaskDetail} from './Tasks'",
@@ -63,6 +64,40 @@ loaded.filename=resolve(app,'tests/operations-render.cjs')
 loaded.paths=Module._nodeModulePaths(app)
 loaded._compile(built.outputFiles[0].text,loaded.filename)
 const {render}=loaded.exports
+
+function monitorFixture() {
+  return [10,12,14,16,18,9,11].map(hour=>({
+    day:date,hour,series:hour%2?'joint':'regular',capturedAt:date+'T'+String(hour).padStart(2,'0')+':30:00+08:00',
+    rows:Array.from({length:21},(_,i)=>{
+      const value=20+i
+      const metric={value:value*hour,delta:2*value,growth:200/(hour-2)}
+      return {poiId:'hotel-'+i,own:i===0,name:i?'同行'+i:'本店',ranks:[1,1,20,5],totals:[21,21,21,17],
+        exposure:metric,browse:i===1?{value:20,delta:-2,growth:-9.09}:metric,
+        paid:i===2?{value:null,range:[2,3],delta:null,deltaRange:[-1,1],growth:null}:metric}
+    }),
+  }))
+}
+
+test('peer comparison excludes other series and days, missing slots and changed owners',()=>{
+  const {roundsFor,participants,median,labelsFor}=loaded.exports
+  const sample=monitorFixture()
+  const rows=roundsFor(sample,date,'regular')
+  assert.deepEqual(rows.map(s=>s.hour),[10,12,14,16,18])
+  assert.equal(roundsFor(sample,'2026-12-14','regular').length,0)
+  assert.equal(rows[0].rows[1].browse.delta,null)
+  assert.equal(rows[1].rows[1].browse.delta,-2)
+  assert.equal(participants(rows,'001')[0].name,'001')
+  assert.equal(median(rows[1].rows.slice(1),'paid').n,19)
+  assert.equal(roundsFor([sample[0],sample[2]],date,'regular')[1].rows[1].browse.delta,null)
+  sample[1].rows[0].poiId='changed'
+  sample[0].rows[2].name=sample[0].rows[1].name
+  assert.equal(participants(rows,'001').length,21)
+  const names=['酒店品牌（火车站店）','酒店品牌（购物中心店）','酒店品牌（会展中心店）']
+  assert.equal(new Set(labelsFor(names.map(name=>({name})))).size,3)
+  const reBound=roundsFor(sample,date,'regular')
+  assert.equal(reBound[0].hour,14)
+  assert.equal(reBound[0].rows[1].exposure.delta,null)
+})
 
 test('joint operations screens consume an offline response, keeping missing metrics and ranks distinct',async()=>{
   const data=await example()()
@@ -141,7 +176,10 @@ test('authorized and restricted mobile flows use only the mock transport', {skip
   ].join('\n'),resolveDir:resolve(app,'src'),loader:'tsx'},bundle:true,write:false,outdir:'unused',jsx:'automatic',
     plugins:[{name:'offline',setup(b){
       b.onResolve({filter:/\/business$/},a=>({path:a.path,namespace:'offline'}))
-      b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:'export const authenticatedRequest=(path,init)=>window.request(path,init?.body)'}))
+      b.onLoad({filter:/.*/,namespace:'offline'},()=>({contents:[
+        'export const authenticatedRequest=(path,init)=>window.request(path,init?.body)',
+        'export const scopedPath=(hotel,suffix)=>"/"+hotel.tenantId+"/"+hotel.hotelId+suffix',
+      ].join('\n')}))
     }}]})
   const browser=await chromium.launch({executablePath:process.env.OPS_BROWSER_EXECUTABLE,headless:true})
   try {
@@ -155,6 +193,10 @@ test('authorized and restricted mobile flows use only the mock transport', {skip
     await page.route('https://offline.test/',route=>route.fulfill({contentType:'text/html',body:'<!doctype html><body></body>'}))
     await page.goto('https://offline.test/')
     await page.exposeFunction('request',async(path,body)=>{
+      if(path==='/test/test-1/ota-channel-history?date='+date) return [{
+        platformCode:'MEITUAN',businessDate:date,status:'AVAILABLE',live:[],daily:[],
+        peerMonitor:{enabled:true,snapshots:monitorFixture()},
+      }]
       assert.equal(path,'/ota/operations')
       const command=body&&JSON.parse(body)
       if(command)requests.push(command)
@@ -187,7 +229,28 @@ test('authorized and restricted mobile flows use only the mock transport', {skip
     await click('关闭')
     await page.locator('.cardsMobile .action').first().click()
     await widths()
-    await click('美团');await click('核对数据');await click('关闭')
+    await click('美团')
+    const monitor=page.getByRole('region',{name:'竞对分时监测'})
+    await monitor.getByText('已选 20 / 20 家').waitFor()
+    assert.equal(await monitor.locator('svg.pm-plot').getAttribute('aria-label'),'21 家酒店 4 个时段的浏览人数净增')
+    await widths()
+    await click('清空竞对')
+    await monitor.getByLabel('搜索竞对').fill('同行2')
+    await monitor.getByLabel('同行2',{exact:true}).check()
+    await monitor.getByLabel('搜索竞对').fill('')
+    await monitor.getByLabel('同行1',{exact:true}).check()
+    await click('按时段');await click('支付')
+    assert.match(await monitor.innerText(),/已选 2 \/ 20 家/)
+    assert.match(await monitor.locator('svg.pm-plot').textContent(),/-1至1/)
+    await click('联合采集')
+    assert.equal(await monitor.locator('svg.pm-plot').getAttribute('aria-label'),'3 家酒店 1 个时段的支付订单数净增')
+    await click('常规采集');await click('全选');await click('查看分时明细 ›')
+    await widths()
+    await click('同行1 详情')
+    assert.match(await monitor.innerText(),/支付转化率\s*5 \/ 17/)
+    await widths()
+    await click('‹ 返回竞对列表');await click('‹ 返回多店对比')
+    await click('核对数据');await click('关闭')
     await click('房型与未来 14 天');await widths()
     await click('配置房型映射');await widths()
     await click('＋ 添加映射')

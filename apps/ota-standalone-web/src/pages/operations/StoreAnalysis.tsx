@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { Channel, Operations, Ota, Signal, Store, Task, Traffic } from '../../api/operations'
 import { Badge, ChannelName, dateAt, fmt, labels, levelColor, metricValue, money, nameOf, Note, openTasks, Pair, platforms, rank, Segments, sign, stateLabel, Table, time, valid } from './common'
 import { byUrgency, Tasks } from './Tasks'
@@ -78,8 +78,9 @@ export function OrderChange({store}:{store:Store}) {
   </section>
 }
 
-export function Analysis({store:s, inspect, explain, open, tasks}: {
+export function Analysis({store:s, inspect, explain, open, tasks, monitor}: {
   store:Store; inspect:()=>void; explain:()=>void; open:(t:Task)=>void; tasks:()=>void
+  monitor?:ReactNode
 }) {
   const [channel,setChannel]=useState(0)
   const selected=s.channels[channel]??s.channels[0]
@@ -88,6 +89,7 @@ export function Analysis({store:s, inspect, explain, open, tasks}: {
       <div className="spread wrap"><h2>OTA 渠道表现</h2>
         <Segments options={s.channels.map(c=>platforms[c.platformCode])} value={Math.max(0,s.channels.indexOf(selected))} select={setChannel}/>
       </div>
+      {selected.platformCode==='MEITUAN' && selected.status!=='DISABLED' && monitor}
       <Comparison channel={selected} inspect={inspect}/>
     </> : <Note>{s.config.enabled?'尚无授权渠道数据。':'本店尚未开启经营分析，可由管理员在经营策略中启用。'}<button className="text" onClick={inspect}>核对数据覆盖</button></Note>}
     <div className="split">

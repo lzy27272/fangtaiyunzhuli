@@ -16,12 +16,40 @@ export interface ChannelSnapshot {
     freshness: 'FRESH' | 'DELAYED' | 'STALE' | 'HISTORICAL' | 'INVALID' | 'COLLECTION_TIME_ONLY'
   }[]
 }
+export interface PeerValue {
+  value: number | null
+  range?: [number, number]
+  delta: number | null
+  deltaRange?: [number, number]
+  growth: number | null
+  reason?: string
+}
+export interface PeerRow {
+  poiId: string
+  name: string
+  own: boolean
+  exposure: PeerValue
+  browse: PeerValue
+  paid: PeerValue
+  ranks: (number | null)[]
+  totals: number[]
+}
+export interface PeerSnapshot {
+  day: string
+  series: 'regular' | 'joint'
+  hour: number
+  capturedAt: string
+  sourceUpdatedAt?: string | null
+  issue?: string
+  rows: PeerRow[]
+}
 export interface ChannelHistory {
   platformCode: HistoryPlatform
   businessDate: string
   status: 'AVAILABLE' | 'WRITE_FAILED' | 'NOT_BOUND' | 'UNAVAILABLE'
   live: ChannelSnapshot[]
   daily: ChannelSnapshot[]
+  peerMonitor?: { enabled: boolean; snapshots: PeerSnapshot[]; issue?: string }
 }
 
 export async function loadChannelHistory(context: HotelContext, platform: HistoryPlatform, date: string, signal: AbortSignal) {
