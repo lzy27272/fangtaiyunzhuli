@@ -31,6 +31,13 @@ function operationsLink() {
 const REPAIR_HOTEL_QUERY_PARAM = 'repairHotel'
 const FORECAST_PILOT_QUERY_PARAM = 'forecastPilot'
 
+function competitionLink() {
+  const query = new URLSearchParams(window.location.search)
+  if (query.get('competition') !== '1') return null
+  const code = query.get('competitionHotel') ?? ''
+  return { code: /^\d{3,12}$/.test(code) ? code : '' }
+}
+
 const forecastPilotFromLocation = () => {
   const values = new URLSearchParams(window.location.search).getAll(FORECAST_PILOT_QUERY_PARAM)
   return values.length === 1 && values[0] === '009'
@@ -92,7 +99,9 @@ function LoginPanel({ expired, repairHotelCode, forecastPilot, onAuthenticated }
 function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, onSessionChange, onSignedOut }: { session: AuthSession; initialRepairHotelCode: string | null; initialForecastPilot: boolean; onSessionChange: (session: AuthSession) => void; onSignedOut: () => void }) {
   const [operationsTarget, setOperationsTarget] = useState(() =>
     initialRepairHotelCode || initialForecastPilot ? null : operationsLink())
-  const [page, setPage] = useState<AppPage>(operationsTarget ? 'operations' : 'stores')
+  const [competitionTarget] = useState(() =>
+    initialRepairHotelCode || initialForecastPilot || operationsTarget ? null : competitionLink())
+  const [page, setPage] = useState<AppPage>(operationsTarget ? 'operations' : competitionTarget ? 'collection' : 'stores')
   useEffect(() => {
     if (!operationsTarget) return
     const url = new URL(window.location.href)
@@ -100,7 +109,14 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     url.searchParams.delete('operationsTask')
     window.history.replaceState({}, '', url.pathname + url.search + url.hash)
   }, [operationsTarget])
-  const [collectionTab, setCollectionTab] = useState<CollectionTab>('overview')
+  useEffect(() => {
+    if (!competitionTarget) return
+    const url = new URL(window.location.href)
+    url.searchParams.delete('competition')
+    url.searchParams.delete('competitionHotel')
+    window.history.replaceState({}, '', url.pathname + url.search + url.hash)
+  }, [competitionTarget])
+  const [collectionTab, setCollectionTab] = useState<CollectionTab>(competitionTarget ? 'competition' : 'overview')
   const [peopleTab, setPeopleTab] = useState<PeopleTab>('accounts')
   const [hotels, setHotels] = useState<SimulationHotelView[]>([])
   const [selectedHotel, setSelectedHotel] = useState<SimulationHotelView | null>(null)
@@ -231,7 +247,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     <main className="console-main">
       {loadingDirectory && page !== 'security' ? <LoadingState label="正在载入授权门店…" /> : null}
       {page === 'stores' ? <StoreOverviewPage hotels={hotels} loadingDirectory={loadingDirectory} directoryError={directoryError} canCreate={platformAdmin} onCreate={() => navigate('new-store')} onOpen={openHotel} onOpenException={() => navigate('exceptions')} onRefreshDirectory={() => void refreshHotels()} /> : null}
-      {page === 'collection' && !loadingDirectory ? <CloudCollectionPage hotels={hotels} canConfigure={canConfigure} tab={collectionTab} onTabChange={setCollectionTab} /> : null}
+      {page === 'collection' && !loadingDirectory ? <CloudCollectionPage hotels={hotels} canConfigure={canConfigure} tab={collectionTab} onTabChange={setCollectionTab} competitionHotel={competitionTarget?.code} /> : null}
       {page === 'operations' && !loadingDirectory ? <Suspense fallback={<LoadingState label="正在打开经营分析…" />}>
         <OperationsPage key={session.account.id + ':' + JSON.stringify(session.account.hotelIds)}
           hotels={hotels} platformAdmin={platformAdmin} initialTarget={operationsTarget}

@@ -3,7 +3,8 @@ import type { CollectionTab } from '../pages/CloudCollectionPage'
 
 export function CollectionNavigation({ active, onOpen }: { active: boolean; onOpen: (tab: CollectionTab) => void }) {
   const sections: { tab: CollectionTab; label: string }[] = [
-    { tab: 'overview', label: '采集总览' }, { tab: 'config', label: '采集配置' },
+    { tab: 'overview', label: '采集总览' }, { tab: 'competition', label: '竞争圈分析' },
+    { tab: 'config', label: '采集配置' },
     { tab: 'records', label: '采集记录' }, { tab: 'settings', label: '采集设置' },
   ]
   return (

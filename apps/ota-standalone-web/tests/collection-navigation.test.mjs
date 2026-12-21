@@ -25,11 +25,11 @@ const { CollectionNavigation } = component('components/CollectionNavigation.tsx'
   './ConsoleUi': ui,
 })
 
-test('collection submenu routes to four internal functions and retains the original collector link', () => {
+test('collection submenu routes to five internal functions and retains the original collector link', () => {
   const html = renderToStaticMarkup(createElement(CollectionNavigation, { active: false, onOpen: () => {} }))
   assert.match(html, /<details class="collection-navigation">/u)
   assert.match(html, /<summary>[\s\S]*采集[\s\S]*<\/summary>/u)
-  for (const label of ['采集总览', '采集配置', '采集记录', '采集设置']) assert.match(html, new RegExp(`<button type="button">${label}</button>`))
+  for (const label of ['采集总览', '竞争圈分析', '采集配置', '采集记录', '采集设置']) assert.match(html, new RegExp(`<button type="button">${label}</button>`))
   assert.match(html, /<a href="https:\/\/www\.sfgzt\.cn\/ota-collector\/" target="_blank" rel="noopener noreferrer">原采集助手/u)
   assert.equal((html.match(/<a /gu) ?? []).length, 1)
   assert.doesNotMatch(html, /iframe|\?token=|\?password=|javascript:/iu)
@@ -66,7 +66,10 @@ test('internal collection item opens the requested tab without leaving the page'
   let selected = '', closed = false
   const menu = CollectionNavigation({ active: true, onOpen: tab => { selected = tab } })
   const buttons = menu.props.children[1].props.children[0]
-  buttons[2].props.onClick({ currentTarget: { closest: () => ({ set open(value) { closed = value === false } }) } })
+  const target = { currentTarget: { closest: () => ({ set open(value) { closed = value === false } }) } }
+  buttons[1].props.onClick(target)
+  assert.equal(selected, 'competition')
+  buttons[3].props.onClick(target)
   assert.equal(selected, 'records')
   assert.equal(closed, true)
 })

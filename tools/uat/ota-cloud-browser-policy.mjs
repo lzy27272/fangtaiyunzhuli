@@ -90,7 +90,7 @@ export const cloudNetworkAllowed = (platform, raw, method = 'GET') => {
 export const validateCloudEnvelope = (body) => {
   const pilot = cloudPilotFor(body)
   if (!body || typeof body !== 'object' || Array.isArray(body) || !pilot
-    || !uuid.test(body.actorId ?? '') || !['status', 'metric-history', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary', 'room-inventory', 'metric-recheck'].includes(body.action)
+    || !uuid.test(body.actorId ?? '') || !['status', 'metric-history', 'circle-view', 'circle-collect', 'open', 'frame', 'input', 'fill-login', 'inspect', 'bind', 'collect', 'close', 'forecast-source', 'forecast-day-close', 'review-summary', 'room-inventory', 'metric-recheck'].includes(body.action)
     || (body.action === 'bind' && !pilot.store)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
@@ -100,6 +100,15 @@ export const validateCloudEnvelope = (body) => {
   const allowed = new Set(['tenantId', 'hotelId', 'platformCode', 'actorId', 'action', 'sessionId'])
   const rooms = body.action === 'room-inventory'
   const metricRecheck = body.action === 'metric-recheck'
+  const circle = body.action === 'circle-view' || body.action === 'circle-collect'
+  if (circle) {
+    allowed.delete('sessionId')
+    allowed.add('businessDate')
+    if (pilot.platformCode !== 'CTRIP' || !validMetricDay(body.businessDate)
+      || (body.action === 'circle-collect' && body.actorId !== CLOUD_SOURCE_ACTOR_ID)) {
+      throw new Error('OTA_CLOUD_REQUEST_INVALID')
+    }
+  }
   if (metricRecheck) {
     allowed.delete('sessionId')
     if (body.actorId !== CLOUD_SOURCE_ACTOR_ID || !['MEITUAN','CTRIP'].includes(pilot.platformCode)) {
@@ -152,7 +161,7 @@ export const validateCloudEnvelope = (body) => {
     || new Date(body.businessDate).toISOString().slice(0, 10) !== body.businessDate)) {
     throw new Error('OTA_CLOUD_REQUEST_INVALID')
   }
-  if (!rooms && !metricRecheck && !backgroundForecast && !backgroundReview && !['status', 'metric-history', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
+  if (!circle && !rooms && !metricRecheck && !backgroundForecast && !backgroundReview && !['status', 'metric-history', 'open'].includes(body.action) && !uuid.test(body.sessionId ?? '')) {
     throw new Error('OTA_CLOUD_SESSION_REQUIRED')
   }
   if (body.action === 'input') {

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { createChannelHistory } from './ota-channel-history.mjs'
 import { createPeerHistory } from './ota-peer-history.mjs'
+import { createCircleArchive, emptyCircle, latestCircleDay } from './ota-ctrip-competition.mjs'
+import { collectCtripCompetition } from '../labs/ota-browser/ctrip-competition.mjs'
 import { channelCoverage, jointMetricSlot, metricFreshness, projectChannelMetrics } from './ota-channel-metrics.mjs'
 import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFileSync, renameSync } from 'node:fs'
 import { resolve, join } from 'node:path'
@@ -319,6 +321,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   launch = launchCloudBrowser, inspect = inspectCloudHotel, collect = collectCloudData,
   readForecast = collectForecastSource, readDayClose = collectForecastDayClose, readReviews = collectMeituanReviews,
   readRoomInventory = collectRoomInventory,
+  readCircle = collectCtripCompetition,
   fillLogin = fillCloudLogin,
   leaseMs = 20 * 60_000, collectionTimeoutMs = 15 * 60_000,
   automaticCollection = false, automaticTimeoutMs = 5 * 60_000, hotelActive = async () => true,
@@ -326,6 +329,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
   history = createChannelHistory(root), peerHistory = createPeerHistory(root) } = {}) => {
   privateDirectory(root)
   const profiles = join(root, 'profiles'); privateDirectory(profiles)
+  const circleArchive = createCircleArchive(root, privateDirectory)
   const states = join(root, 'snapshots'); privateDirectory(states)
   const sessions = new Map(), locks = new Set(), snapshots = new Map(), background = new Set()
   const historyErrors = new Set()
@@ -451,6 +455,17 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     if (closing) throw new Error('OTA_CLOUD_UNAVAILABLE')
     await assertHotelActive(pilot, key)
     if (body.action === 'status') return view(pilot, body.actorId)
+    const circle = body.action === 'circle-collect'
+    if (circle || body.action === 'circle-view') {
+      const binding = snapshots.get(key)?.binding
+      if (!validCtripBinding(binding, pilot)) return emptyCircle(body.businessDate, 'UNBOUND')
+      if (circle && body.businessDate !== latestCircleDay(now())) throw new Error('CTRIP_DATA_DATE_MISMATCH')
+      const past = circleArchive.read(pilot, binding.hotelId, body.businessDate)
+      if (!circle) return past
+      if (past.status === 'SUCCESS') return { status: past.status, count: past.rows.length }
+      if (!automaticCollection) return { status: 'DISABLED' }
+      if (sessions.size + opening >= 2 || background.size >= 2) throw new Error('OTA_CLOUD_BUSY')
+    }
     if (body.action === 'metric-history') {
       const saved = snapshots.get(key)
       if (!saved?.binding) return { platformCode: pilot.platformCode, businessDate: body.businessDate,
@@ -474,7 +489,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     try {
       let session = sessions.get(key)
       const roomInventory = body.action === 'room-inventory'
-      if (roomInventory || body.action === 'forecast-source' || body.action === 'forecast-day-close' || body.action === 'review-summary') {
+      if (circle || roomInventory || body.action === 'forecast-source' || body.action === 'forecast-day-close' || body.action === 'review-summary') {
         const today = shanghaiDay(now())
         if (roomInventory && body.dates.some(date => date < today || date > shanghaiDay(now() + 14 * 86400_000))) {
           throw new Error('OTA_CLOUD_ROOM_DATE_MISMATCH')
@@ -487,7 +502,7 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           throw new Error('MEITUAN_DATA_FORECAST_DATE_MISMATCH')
         }
         const binding = snapshots.get(key)?.binding
-        const matches = candidate => roomInventory && pilot.platformCode === 'CTRIP'
+        const matches = candidate => (circle || roomInventory) && pilot.platformCode === 'CTRIP'
           ? matchesCtripBinding(candidate, binding, pilot)
           : matchesMeituanPilot(candidate, pilot.store ? binding : pilot)
         if (!matches(binding)) throw new Error(roomInventory ? 'OTA_CLOUD_ROOM_BINDING_REQUIRED' : 'OTA_CLOUD_FORECAST_BINDING_REQUIRED')
@@ -522,13 +537,21 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
           }
           await assertScope(Boolean(temporary))
           const roomNightsOnly = body.roomNightsOnly === true
-          if (review || roomInventory) {
+          if (review || roomInventory || circle) {
             const deadline = new Promise((_, reject) => {
               reviewTimeout = setTimeout(() => {
                 void temporary?.context.close().catch(() => {})
                 reject(new Error('OTA_CLOUD_COLLECTION_TIMEOUT'))
               }, Math.min(collectionTimeoutMs, 120_000))
             })
+            if (circle) {
+              const result = await Promise.race([readCircle({ page, hotelId: binding.hotelId,
+                businessDate: body.businessDate, assertScope: () => assertScope(true) }), deadline])
+              await assertScope(true)
+              if (body.businessDate !== latestCircleDay(now())) throw new Error('CTRIP_DATA_DATE_MISMATCH')
+              const saved = circleArchive.save(pilot, binding.hotelId, body.businessDate, now(), result)
+              return { status: saved.status, count: saved.rows.length }
+            }
             if (roomInventory) {
               const inventory = await Promise.race([readRoomInventory({ page, binding, platformCode: pilot.platformCode,
                 profileId: key, dates: body.dates, productCodes: body.productCodes, today, assertScope,
@@ -572,6 +595,11 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
               assertScope, now: () => new Date(now()) })
           await assertScope()
           return result
+        } catch (error) {
+          const code = cloudError(error)
+          if (!circle || closing || /IN_USE|BUSY|CAPACITY|HOTEL_INACTIVE|SESSION_EXPIRED/.test(code)) throw error
+          const entry = circleArchive.save(pilot, binding.hotelId, body.businessDate, now(), null, error)
+          return { status: entry.status, code }
         } finally {
           clearTimeout(reviewTimeout)
           if (temporary) {

@@ -50,6 +50,17 @@ test('cloud gateway authenticates, checks hotel scope, restricts interactive acc
     assert.equal(healthy, true)
     const path = '/api/v1/ota/tenants/10000000-0000-4000-8000-000000000001/hotels/20000000-0000-4000-8000-000000000002/ota-cloud-browser'
     assert.equal((await fetch(api + path)).status, 401)
+    const circlePath = api + path.replace('/ota-cloud-browser','/ctrip-competition')
+    assert.equal((await fetch(circlePath)).status, 401)
+    assert.equal((await fetch(circlePath.replace('10000000-', '99999999-'), { headers: auth })).status, 404)
+    assert.equal((await fetch(circlePath + '?date=2024-02-30', { headers: auth })).status, 400)
+    assert.equal((await fetch(circlePath + '?date=2024-01-02&hotelId=other', { headers: auth })).status, 400)
+    assert.equal((await fetch(circlePath + '?date=2099-12-31', { headers: auth })).status, 400)
+    const past = await fetch(circlePath + '?date=2024-02-29', { headers: auth })
+    assert.equal(past.status, 200)
+    assert.deepEqual((await past.json()).data.rows, [])
+    assert.equal((await fetch(api + path, { method: 'POST', headers: auth,
+      body: JSON.stringify({ platformCode: 'CTRIP', action: 'circle-collect' }) })).status, 400)
     const unavailable = await fetch(api + path, { headers: auth })
     assert.equal(unavailable.status, 200)
     assert.equal((await unavailable.json()).data[0].status, 'UNAVAILABLE')

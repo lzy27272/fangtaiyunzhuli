@@ -67,6 +67,7 @@ import { CLOUD_FORECAST_ACTOR_ID, cloudScopesForHotel, cloudError } from './ota-
 import { validateFliggyTrafficSample } from './fliggy-traffic-sample.mjs'
 import { fliggyTrafficBindingFor } from './fliggy-traffic-bindings.mjs'
 import { cloudBrowserRequest } from './ota-cloud-browser-client.mjs'
+import { circleEligibility, createCircleSchedule, emptyCircle, latestCircleDay } from './ota-ctrip-competition.mjs'
 import { createOperations } from './operations/service.mjs'
 import { collectMeituanLoginReview, isMeituanLoginReviewSource } from './meituan-login-review.mjs'
 import { createHourlyForecastPilot, createHourlyWeatherReader, HOURLY_FORECAST_HOTEL_ID,
@@ -7637,6 +7638,15 @@ const scheduledCollectionTick = async () => {
     scheduledCollectionRunning = false
   }
 }
+
+const ctripScopeFor = hotel => cloudScopesForSelectedHotel(hotel).find(scope => scope.platformCode === 'CTRIP')
+const scheduledCircleTick = createCircleSchedule({
+  targets: () => hotels.filter(hotel => !pmsSystemChangeBlockedHotelIds.has(hotel.hotelId))
+    .map(hotel => ({ hotel, scope: ctripScopeFor(hotel) })),
+  request: cloudBrowserRequest,
+  paused: () => !automaticHourlyCollectionEnabled || existsSync(deploymentSchedulerPausePath),
+  report: event => process.stdout.write(JSON.stringify(event) + '\n'),
+})
 
 const scheduledOtaSourceTick = async () => {
   if (!automaticHourlyCollectionEnabled) return
@@ -16073,6 +16083,24 @@ const server = createServer(async (request, response) => {
         }
         return
       }
+      if (request.method === 'GET' && suffix === '/ctrip-competition') {
+        const businessDate = url.searchParams.get('date') ?? latestCircleDay(Date.now())
+        if (url.searchParams.size > 1 || (url.searchParams.size && !url.searchParams.has('date'))
+          || !validForecastDate(businessDate) || businessDate >= forecastBusinessDate(new Date())) {
+          json(response, 400, { code: 'OTA_CLOUD_HISTORY_QUERY_INVALID' }); return
+        }
+        const scope = ctripScopeFor(selected)
+        const unavailable = circleEligibility(selected, scope)
+        try {
+          const data = unavailable ? emptyCircle(businessDate, unavailable)
+            : await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id, action: 'circle-view', businessDate },
+              { timeoutMs: 5000 })
+          json(response, 200, { data })
+        } catch {
+          json(response, 200, { data: emptyCircle(businessDate, 'FAILED') })
+        }
+        return
+      }
       if (request.method === 'GET' && suffix === '/ota-channel-history') {
         const today = forecastBusinessDate(new Date())
         const businessDate = url.searchParams.get('date') ?? today
@@ -17915,6 +17943,7 @@ server.listen(port, host, () => {
     if (forecastAutomatic) void forecastBrowseTrial.tick()
     void scheduledForecastSetupTick()
     void scheduledOtaSourceTick()
+    void scheduledCircleTick().catch(() => process.stderr.write('CTRIP_CIRCLE_TICK_FAILED\n'))
     scheduledAnalyticsRetentionTick()
     void operations.tick().catch(() => process.stderr.write('OPERATIONS_TICK_UNAVAILABLE\n'))
     void scheduledWeComDeliveryTick()

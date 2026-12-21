@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises'
-import { CTRIP_DATA_RECIPES, ctripDataWindow, dataAssert } from './ctrip-data-contract.mjs'
+import { CTRIP_DATA_RECIPES, ctripDataWindow, dataAssert, isoDay } from './ctrip-data-contract.mjs'
 
 // Only the visible eBooking reports have been verified for these two metrics.
 // The live visitor query and historical order series have different scopes.
@@ -345,4 +345,167 @@ export const readCtripCompetition = async ({ page, metric, assertScope, onStage 
     previous = current
   }
   throw new Error('CTRIP_DATA_READ_FAILED')
+}
+
+// The daily hotel list has no date field. Even requests for different dates
+// can return the exact same list. Use the current official daily report as an
+// independent date and hotel check, never the requested date on its own.
+const outline = '/datacenter/inland/businessreport/outline'
+const marketPath = '/datacenter/api/dataCenter/sale/fetchMarketOverViewV2'
+const flowPath = '/datacenter/api/inland/marketanalysis/flowanalysis/queryFlowTransforNewV1'
+const dailyPath = '/datacenter/api/dataCenter/report/getDayReportCompeteHotelReport'
+const maxBytes = 1024 * 1024
+const metrics = ['amount', 'bookOrderNum', 'quantity', 'totalDetailNum', 'convertionRate',
+  'commentScore', 'qunarCommentScore', 'qunarDetailVisitors', 'qunarDetailCR']
+
+const checkOutline = page => {
+  const url = new URL(page.url())
+  dataAssert(url.origin === origin && !/^\/login(?:\/|$)/iu.test(url.pathname), 'CTRIP_DATA_LOGIN_REQUIRED')
+  dataAssert(url.pathname.replace(/\/$/u, '') === outline, 'CTRIP_DATA_SCOPE_MISMATCH')
+}
+
+// Listen only for the two automatic requests from this new page load. Do not
+// copy the request payload, cookies, or any other page data.
+const readOutline = async (page, hotelId, businessDate, assertScope) => {
+  const pending = new WeakMap()
+  const evidence = new Map()
+  const onRequest = request => {
+    const url = new URL(request.url())
+    if (request.method() === 'POST' && url.origin === origin &&
+      [marketPath, flowPath].includes(url.pathname)) pending.set(request, url.pathname)
+  }
+  const onResponse = response => {
+    const path = pending.get(response.request())
+    if (!path || evidence.has(path) || response.status() !== 200) return
+    const headers = response.headers()
+    if (!/json/iu.test(headers['content-type'] || '') || Number(headers['content-length']) > maxBytes) return
+    evidence.set(path, response.body().then(bytes => bytes.length <= maxBytes
+      ? JSON.parse(bytes.toString('utf8')) : null).catch(() => null))
+  }
+  page.on('request', onRequest)
+  page.on('response', onResponse)
+  try {
+    await page.goto(origin + outline, { waitUntil: 'domcontentloaded', timeout: 20000 })
+    checkOutline(page)
+    await page.locator('a.he-ctrip-hotel-title-link:visible').first().waitFor({ state: 'visible', timeout: 10000 })
+    await assertScope(page)
+    for (let i = 0; i < 40 && evidence.size < 2; i++) await delay(250)
+    checkOutline(page)
+    const market = await evidence.get(marketPath)
+    const flow = await evidence.get(flowPath)
+    const dates = await page.evaluate(() => Array.from((document.body?.innerText || '')
+      .matchAll(/(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?\s*的?\s*数据/gu),
+    ([, y, m, d]) => [y, m.padStart(2, '0'), d.padStart(2, '0')].join('-')))
+    const observations = Array.isArray(flow) ? flow : flow?.data
+    if (Array.isArray(observations) && observations.length) {
+      for (const row of observations) {
+        dataAssert(String(row?.hotelId) === hotelId || String(row?.hotelId) === '-1', 'CTRIP_DATA_SCOPE_MISMATCH')
+        if (String(row.hotelId) === hotelId) dates.push(row.date)
+      }
+    }
+    dataAssert(dates.length && dates.every(date => date === businessDate), 'CTRIP_DATA_NOT_READY')
+    dataAssert(market?.rcode === 0 && market.data && !market.data.isNotReady, 'CTRIP_DATA_NOT_READY')
+    return market.data
+  } finally {
+    page.off('request', onRequest)
+    page.off('response', onResponse)
+  }
+}
+
+// Run in the isolated signed-in tab, with a fixed same-origin form endpoint.
+async function dailyForm({ path, businessDate, maxBytes }) {
+  const response = await fetch(path, {
+    method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
+    referrer: 'https://ebooking.ctrip.com/',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+      'x-ctx-currency': 'CNY', 'x-ctx-locale': 'zh-CN' },
+    body: new URLSearchParams({ nodeId: '24588', startDate: businessDate, endDate: businessDate }).toString(),
+    signal: AbortSignal.timeout(30000),
+  })
+  if (response.type === 'opaqueredirect' || [401, 403].includes(response.status)) return { error: 'CTRIP_DATA_LOGIN_REQUIRED' }
+  if (response.status !== 200 || !/json/iu.test(response.headers.get('content-type') || '')) return { error: 'CTRIP_DATA_PROVIDER_REJECTED' }
+  const reader = response.body.getReader(), decoder = new TextDecoder()
+  let size = 0, json = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    size += value.byteLength
+    if (size > maxBytes) { await reader.cancel(); return { error: 'CTRIP_DATA_RESPONSE_TOO_LARGE' } }
+    json += decoder.decode(value, { stream: true })
+  }
+  return { root: JSON.parse(json + decoder.decode()) }
+}
+
+const ownId = value => {
+  dataAssert((typeof value === 'string' || typeof value === 'number') &&
+    /^[1-9]\d{0,15}$/u.test(String(value)) && Number.isSafeInteger(Number(value)), 'CTRIP_DATA_SCOPE_MISMATCH')
+  return String(value)
+}
+
+export const normalizeCtripCircleRows = (records, hotelId) => {
+  hotelId = ownId(hotelId)
+  dataAssert(Array.isArray(records) && records.length > 0 && records.length <= 1000)
+  const ids = new Set()
+  const rows = records.map(row => {
+    dataAssert(Number.isSafeInteger(row?.hotelId) && row.hotelId > 0 && !ids.has(row.hotelId))
+    ids.add(row.hotelId)
+    dataAssert(typeof row.hotelName === 'string' && row.hotelName.trim().length > 0 &&
+      row.hotelName.length <= 250 && !/[\u0000-\u001f\u007f]/u.test(row.hotelName))
+    const result = { hotelId: row.hotelId, hotelName: row.hotelName.trim() }
+    dataAssert((result.hotelName === '我的酒店') === (String(row.hotelId) === hotelId), 'CTRIP_DATA_SCOPE_MISMATCH')
+    for (const key of metrics) {
+      const value = row[key] ?? null, rank = row[key + 'Rank'] ?? null
+      if (value !== null) {
+        dataAssert(Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER)
+        if (/Score$/u.test(key)) dataAssert(value <= 5)
+        else if (/Rate$|CR$/u.test(key)) dataAssert(value <= 100)
+        else if (key !== 'amount') dataAssert(Number.isSafeInteger(value))
+      }
+      dataAssert(rank === null || (Number.isInteger(rank) && rank >= 0 && rank <= records.length))
+      result[key] = value
+      result[key + 'Rank'] = value === null || rank === 0 ? null : rank
+    }
+    dataAssert(metrics.some(key => result[key] !== null))
+    return result
+  })
+  dataAssert(ids.has(Number(hotelId)), 'CTRIP_DATA_SCOPE_MISMATCH')
+  return rows
+}
+
+const normalizeDailyRows = (root, hotelId, market) => {
+  dataAssert(root?.rcode === 0, 'CTRIP_DATA_PROVIDER_REJECTED')
+  dataAssert(!root.isNotReady && root.data != null, 'CTRIP_DATA_NOT_READY')
+  dataAssert(Array.isArray(root.data))
+  const count = root.data.length
+  dataAssert(count && count === market.competitorNumber, 'CTRIP_DATA_NOT_READY')
+  // The complete single-page response can report totalRecords = totalPage = 0.
+  dataAssert(!(root.totalPage > 1) && (!root.totalRecords || root.totalRecords === count))
+  const rows = normalizeCtripCircleRows(root.data, hotelId)
+  const own = rows.find(row => String(row.hotelId) === hotelId)
+  dataAssert(Number.isFinite(market.amount) && own.amount !== null &&
+    Math.round(market.amount * 100) === Math.round(own.amount * 100) &&
+    own.quantity !== null && own.quantity === market.quantity &&
+    own.bookOrderNum !== null && own.bookOrderNum === market.bookOrderNum, 'CTRIP_DATA_DATE_MISMATCH')
+  return rows
+}
+
+export const collectCtripCompetition = async ({ page, hotelId, businessDate, assertScope }) => {
+  try {
+    hotelId = ownId(hotelId)
+    dataAssert(isoDay(businessDate) === businessDate, 'CTRIP_DATA_DATE_MISMATCH')
+    await assertScope(page)
+    dataAssert(new URL(page.url()).origin === origin, 'CTRIP_DATA_SCOPE_MISMATCH')
+    const market = await readOutline(page, hotelId, businessDate, assertScope)
+    await assertScope(page)
+    checkOutline(page)
+    const response = await page.evaluate(dailyForm, { path: dailyPath, businessDate, maxBytes })
+    checkOutline(page)
+    await assertScope(page)
+    if (response?.error) throw new Error(response.error)
+    return { businessDate, hotelId, rows: normalizeDailyRows(response?.root, hotelId, market) }
+  } catch (error) {
+    const code = /^(?:CTRIP_DATA_|OTA_CLOUD_)[A-Z_]{1,60}$/u.test(error?.message)
+      ? error.message : 'CTRIP_DATA_READ_FAILED'
+    throw Object.assign(new Error(code), { code })
+  }
 }

@@ -131,6 +131,7 @@ $runtimeSourcePaths = @(
     'tools/uat/ota-peer-boards.mjs',
     'tools/uat/ota-peer-history.mjs',
     'tools/uat/ota-peer-model.mjs',
+    'tools/uat/ota-ctrip-competition.mjs',
     'tools/uat/operations/shared.mjs',
     'tools/uat/operations/storage.mjs',
     'tools/uat/operations/settings.mjs',
@@ -896,6 +897,9 @@ elseif (-not $testCacheHit) {
                 ForEach-Object { $_.FullName }
         }
     ) | Select-Object -Unique
+    if ($changePlan.TestProfile -eq 'Full') {
+        $testFiles += Join-Path $repoRoot 'tools\labs\ota-browser\ctrip-competition.test.mjs'
+    }
     if ($testFiles.Count -lt 1) {
         throw 'RELEASE_TEST_FILES_NOT_FOUND'
     }
@@ -1278,6 +1282,10 @@ if ($LASTEXITCODE -ne 0) {
 
 $deployScript = @"
 set -eu
+if [ -n '$ReleaseBaseCommit' ] && [ "`$(readlink -f /opt/sifangguan-ota/current)" != "/opt/sifangguan-ota/releases/$ReleaseBaseCommit" ]; then
+  echo RELEASE_BASE_CHANGED >&2
+  exit 1
+fi
 chmod 600 '$remoteArchive' '$remoteDeployScript'
 sudo env \
   SFG_OTA_RELEASE_ARCHIVE='$remoteArchive' \

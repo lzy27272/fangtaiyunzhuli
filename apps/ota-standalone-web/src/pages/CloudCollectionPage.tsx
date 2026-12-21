@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react'
 import { listOtaCloudAccounts, loadOtaCloudBrowsers, saveOtaCloudAccount,
   type OtaCloudAccountView, type OtaCloudBrowserView, type OtaCloudPlatformCode,
   type SimulationHotelView } from '../api/business'
@@ -8,7 +8,8 @@ import { OtaCloudBrowserPanel } from './OtaCloudBrowserPanel'
 import { ChannelHistoryPanel } from './ChannelHistoryPanel'
 import { previousDayGoodCount } from './otaReviewDashboard'
 
-export type CollectionTab = 'overview' | 'config' | 'records' | 'settings'
+const CompetitionPage = lazy(() => import('./CompetitionPage'))
+export type CollectionTab = 'overview' | 'competition' | 'config' | 'records' | 'settings'
 const PLATFORMS: OtaCloudPlatformCode[] = ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN']
 const NAMES: Record<OtaCloudPlatformCode, string> = { CTRIP: '携程', MEITUAN: '美团', FLIGGY: '飞猪', DOUYIN: '抖音' }
 const loginOnlyPlatform = (platformCode: OtaCloudPlatformCode) => platformCode === 'FLIGGY' || platformCode === 'DOUYIN'
@@ -16,7 +17,8 @@ const DATASETS: Record<string, string> = { TODAY: '今日经营', YESTERDAY: '�
   LAST_30_DAYS: '近30天', BOOKING_HOURS: '预订时段', inventory: '房态', reviews: '评价', traffic: '流量',
   ordersByBooking: '预订订单', ordersByArrival: '入住订单', orders: '订单', REVIEW: '评价', ORDER: '订单' }
 const TABS: { key: CollectionTab; label: string }[] = [
-  { key: 'overview', label: '采集总览' }, { key: 'config', label: '采集配置' },
+  { key: 'overview', label: '采集总览' }, { key: 'competition', label: '竞争圈分析' },
+  { key: 'config', label: '采集配置' },
   { key: 'records', label: '采集记录' }, { key: 'settings', label: '采集设置' },
 ]
 type HotelSnapshot = { hotel: SimulationHotelView; accounts: OtaCloudAccountView[] | null;
@@ -162,9 +164,22 @@ function AccountEditor({ row, onSaved }: { row: ChannelRow; onSaved: () => void 
   </form>
 }
 
-export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: {
+type CollectionProps = {
   hotels: SimulationHotelView[]; canConfigure: boolean; tab: CollectionTab; onTabChange: (tab: CollectionTab) => void
-}) {
+  competitionHotel?: string
+}
+
+export function CloudCollectionPage(props: CollectionProps) {
+  const { hotels, tab, onTabChange, competitionHotel } = props
+  return <div className="console-page cloud-collection-page">
+    <nav className="cloud-collection-tabs" aria-label="采集功能">{TABS.map(item => <button key={item.key} className={tab === item.key ? 'active' : ''} type="button" onClick={() => onTabChange(item.key)}>{item.label}</button>)}</nav>
+    {tab === 'competition'
+      ? <Suspense fallback={<p role="status">正在打开竞争圈分析…</p>}><CompetitionPage hotels={hotels} initialHotelCode={competitionHotel} /></Suspense>
+      : <CollectionChannels {...props} />}
+  </div>
+}
+
+function CollectionChannels({ hotels, canConfigure, tab, onTabChange }: CollectionProps) {
   const [snapshots, setSnapshots] = useState<HotelSnapshot[]>([])
   const [loading, setLoading] = useState(true)
   const [revision, setRevision] = useState(0)
@@ -224,8 +239,7 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
     target.scrollIntoView({ block: 'start' })
     target.focus({ preventScroll: true })
   }, [tab, active?.hotel.hotelId, active?.platformCode, editor?.hotel.hotelId, editor?.platformCode])
-  return <div className="console-page cloud-collection-page">
-    <nav className="cloud-collection-tabs" aria-label="采集功能">{TABS.map(item => <button key={item.key} className={tab === item.key ? 'active' : ''} type="button" onClick={() => onTabChange(item.key)}>{item.label}</button>)}</nav>
+  return <>
     <div className="cloud-collection-heading"><div><p className="section-kicker">采集 / 多门店渠道</p><h1>多门店渠道接入</h1><p>统一查看已授权门店的官方登录、核对与采集结果。未核验数据保持待处理。</p></div>
       <div className="cloud-collection-summary"><span>{hotels.length} 家授权门店</span><span>{loading ? '正在读取渠道' : `${rows.length} 个渠道入口`}</span><span>采集结果逐项核验</span></div></div>
     {waiting && tab !== 'records' ? <div className="cloud-collection-attention" role="status"><strong>当前需要处理：{waiting.hotel.hotelCode} {waiting.hotel.hotelName} · {NAMES[waiting.platformCode]}</strong><span>{rowState(waiting).text}，完成官方验证后再核对门店。</span>
@@ -274,5 +288,5 @@ export function CloudCollectionPage({ hotels, canConfigure, tab, onTabChange }: 
             <td><button className="row-action" type="button" onClick={() => open(row)}>{row.view?.binding ? '查看结果' : canConfigure ? '继续接入' : '查看状态'}</button>
               {canConfigure ? <button className="row-action" type="button" onClick={() => edit(row)}>账号设置</button> : null}</td></tr> })}</tbody></table></div>
         {!shown.length ? <p className="empty-state">{readFailed ? '渠道状态读取失败，暂不能判断是否已配置。' : '当前筛选条件下没有渠道入口。'}</p> : null}</section> : null}
-  </div>
+  </>
 }
