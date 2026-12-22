@@ -6,6 +6,7 @@ import { collectCtripCompetition, normalizeCtripCircleRows } from './ctrip-compe
 
 const hotelId = '1234', businessDate = '2026-04-08'
 const origin = 'https://ebooking.ctrip.com'
+const rankPath = '/restapi/soa2/24588/getCompetingRank'
 const sample = () => [
   { hotelId: 1234, hotelName: '我的酒店', amount: 345.01, amountRank: 2, quantity: 2, quantityRank: 1,
     bookOrderNum: 3, bookOrderNumRank: 1, totalDetailNum: 15, totalDetailNumRank: 1,
@@ -25,7 +26,7 @@ function fixture() {
     flow: [{ hotelId: 1234, date: businessDate }, { hotelId: -1, date: businessDate }],
     text: '昨日数据 2026/4/8 的数据',
     report: { rcode: 0, totalRecords: 0, totalPage: 0, data: sample() },
-    scopeCount: 0, queryCount: 0, href: origin + '/home/mainland',
+    scopeCount: 0, queryCount: 0, ranksRequested: [], href: origin + '/home/mainland',
   }
   page.url = () => fixture.href
   page.goto = async url => {
@@ -36,6 +37,11 @@ function fixture() {
     ]) {
       const request = { method: () => 'POST', url: () => origin + endpoint, postData: () => query }
       page.emit('request', request)
+      if (fixture.emptyFlow && endpoint.endsWith('queryFlowTransforNewV1')) {
+        page.emit('response', { request: () => request, status: () => 200, headers: () => ({}),
+          body: async () => Buffer.from(fixture.emptyFlowBody ?? '') })
+        continue
+      }
       page.emit('response', { request: () => request, status: () => 200,
         headers: () => ({ 'content-type': 'application/json' }), body: async () => Buffer.from(JSON.stringify(body)) })
     }
@@ -44,6 +50,10 @@ function fixture() {
   page.evaluate = (fn, args) => runInNewContext('(' + fn.toString() + ')(args)', {
     args, document: { body: { innerText: fixture.text } }, URLSearchParams, AbortSignal, TextDecoder,
     fetch: async (path, options) => {
+      if (path === rankPath) {
+        fixture.ranksRequested.push(options)
+        return fixture.rankResponse ?? Response.json(fixture.rank)
+      }
       fixture.queryCount++
       fixture.path = path
       fixture.options = options
@@ -54,11 +64,97 @@ function fixture() {
     assert.equal(current, page)
     fixture.scopeCount++
     if (fixture.changedStore && fixture.queryCount) throw new Error('OTA_CLOUD_STORE_CHANGED')
+    if (fixture.changedAfterRanks && fixture.ranksRequested.length) throw new Error('OTA_CLOUD_STORE_CHANGED')
   }
   fixture.collect = (overrides = {}) => collectCtripCompetition({ page, businessDate, hotelId, assertScope, ...overrides })
   fixture.page = page
   return fixture
 }
+
+// An inactive store can have a zero-byte flow response and null sales
+// counters. Another hotel in its circle still had visits and booked orders.
+function noActivity() {
+  const f = fixture()
+  f.emptyFlow = true
+  f.market.data = { amount: 0, quantity: null, bookOrderNum: null, competitorNumber: 2 }
+  Object.assign(f.report.data[0], { amount: 0, quantity: 0, quantityRank: 2, bookOrderNum: 0,
+    bookOrderNumRank: 2, totalDetailNum: 0, totalDetailNumRank: 2, convertionRate: 0, convertionRateRank: 2 })
+  Object.assign(f.report.data[1], { bookOrderNumRank: 1, totalDetailNum: 20, totalDetailNumRank: 1,
+    convertionRate: 10, convertionRateRank: 1 })
+  f.rank = { ResponseStatus: { Ack: 'Success' }, resStatus: { rcode: 200 }, isNotReady: false,
+    sellRanksBO: [{ masterHotelId: 2345, bookingOrdersrank: 1 }, { masterHotelId: 1234, bookingOrdersrank: 2 }] }
+  return f
+}
+
+test('zero-activity store requires a dated independent sales leaderboard, matched by hotel ID in any order', async () => {
+  const f = noActivity()
+  const result = await f.collect()
+  assert.equal(f.queryCount, 1)
+  assert.equal(f.ranksRequested.length, 1)
+  const [options] = f.ranksRequested
+  assert.equal(options.method, 'POST')
+  assert.equal(options.credentials, 'same-origin')
+  assert.equal(options.mode, 'same-origin')
+  assert.equal(options.redirect, 'manual')
+  assert.match(new Headers(options.headers).get('content-type'), /^application\/json/i)
+  assert.deepEqual(JSON.parse(options.body), {
+    beginDate: businessDate, dateType: 2, endDate: businessDate, platform: 'WEB', type: 1,
+  })
+  assert.deepEqual(Array.from(result.rows), normalizeCtripCircleRows(f.report.data, hotelId))
+  assert.equal(result.rows[0].bookOrderNum, 0)
+  assert.equal(result.rows[1].totalDetailNum, 20)
+})
+
+test('never apply zero-activity reconciliation to another day, missing counters, malformed flow, or another store', async () => {
+  for (const edit of [
+    f => { f.flowQuery = 'startDate=2026-04-07&endDate=2026-04-07' },
+    f => { f.marketQuery = 'startDate=2026-04-07' },
+    f => { f.text = '2026/4/7 的数据' },
+    f => { f.text = '昨日数据' },
+    f => { f.emptyFlowBody = '<html>login</html>' },
+    f => { delete f.market.data.quantity },
+    f => { delete f.market.data.bookOrderNum },
+    f => { f.market.data.amount = null },
+    f => { f.market.data.quantity = 2 },
+    f => { f.market.data.bookOrderNum = 1 },
+    f => { f.report.data[0].totalDetailNum = 3 },
+    f => { f.report.data[0].quantity = null },
+    f => { f.report.data[0].bookOrderNum = 1 },
+    f => { f.report.data[0].amount = 1 },
+    f => { f.report.data[0].hotelId = 4567 },
+    f => { f.report.data[1].totalDetailNum = 0 },
+    f => { f.report.data[1].bookOrderNum = 0 },
+  ]) {
+    const f = noActivity()
+    edit(f)
+    await assert.rejects(f.collect(), /CTRIP_DATA_/, String(edit))
+    assert.equal(f.ranksRequested.length, 0, String(edit))
+  }
+})
+
+test('reject failed, unpublished, incomplete, duplicate, unrelated, or stale rank evidence even when our position agrees', async () => {
+  for (const edit of [
+    f => { f.rank.ResponseStatus.Ack = 'Failure' },
+    f => { f.rank.resStatus.rcode = 401 },
+    f => { f.rank.isNotReady = true },
+    f => { delete f.rank.isNotReady },
+    f => { delete f.rank.sellRanksBO },
+    f => { f.rank.sellRanksBO.shift() },
+    f => { f.rank.sellRanksBO[0].masterHotelId = 5678 },
+    f => { f.rank.sellRanksBO[0].masterHotelId = 1234 },
+    f => { f.rank.sellRanksBO[0].bookingOrdersrank = 2 },
+    f => { f.rank.sellRanksBO[1].bookingOrdersrank = 1 },
+    f => { f.rank.sellRanksBO[0].bookingOrdersrank = f.report.data[1].bookOrderNumRank = 2 },
+    f => { f.rankResponse = new Response('expired', { status: 401 }) },
+  ]) {
+    const f = noActivity()
+    edit(f)
+    await assert.rejects(f.collect(), /CTRIP_DATA_/, String(edit))
+  }
+  const changed = noActivity()
+  changed.changedAfterRanks = true
+  await assert.rejects(changed.collect(), /OTA_CLOUD_STORE_CHANGED/)
+})
 
 test('same-origin form and matching sales total, departure nights, booked orders and D-1 date', async () => {
   const f = fixture()
@@ -72,6 +168,7 @@ test('same-origin form and matching sales total, departure nights, booked orders
   assert.deepEqual({ ...f.options.headers }, { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
     'x-ctx-currency': 'CNY', 'x-ctx-locale': 'zh-CN' })
   assert.equal(f.queryCount, 1)
+  assert.equal(f.ranksRequested.length, 0)
   assert.equal(f.scopeCount, 4)
   assert.equal(f.page.listenerCount('response'), 0)
   assert.equal(f.page.listenerCount('request'), 0)

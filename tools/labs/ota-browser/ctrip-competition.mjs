@@ -354,6 +354,8 @@ const outline = '/datacenter/inland/businessreport/outline'
 const marketPath = '/datacenter/api/dataCenter/sale/fetchMarketOverViewV2'
 const flowPath = '/datacenter/api/inland/marketanalysis/flowanalysis/queryFlowTransforNewV1'
 const dailyPath = '/datacenter/api/dataCenter/report/getDayReportCompeteHotelReport'
+const rankPath = '/restapi/soa2/24588/getCompetingRank'
+const emptyFlow = Symbol('empty-flow')
 const maxBytes = 1024 * 1024
 const metrics = ['amount', 'bookOrderNum', 'quantity', 'totalDetailNum', 'convertionRate',
   'commentScore', 'qunarCommentScore', 'qunarDetailVisitors', 'qunarDetailCR']
@@ -396,9 +398,12 @@ const readOutline = async (page, hotelId, businessDate, assertScope) => {
     const path = pending.get(response.request())
     if (!path || evidence.has(path) || response.status() !== 200) return
     const headers = response.headers()
-    if (!/json/iu.test(headers['content-type'] || '') || Number(headers['content-length']) > maxBytes) return
-    evidence.set(path, response.body().then(bytes => bytes.length <= maxBytes
-      ? JSON.parse(bytes.toString('utf8')) : null).catch(() => null))
+    const json = /json/iu.test(headers['content-type'] || '')
+    if (Number(headers['content-length']) > maxBytes || (!json && (path !== flowPath || headers['content-type']))) return
+    evidence.set(path, response.body().then(bytes => {
+      if (path === flowPath && !json && bytes.length === 0) return emptyFlow
+      return json && bytes.length <= maxBytes ? JSON.parse(bytes.toString('utf8')) : null
+    }).catch(() => null))
   }
   page.on('request', onRequest)
   page.on('response', onResponse)
@@ -412,6 +417,7 @@ const readOutline = async (page, hotelId, businessDate, assertScope) => {
     dataAssert(!dayMismatch && evidence.size === 2, 'CTRIP_DATA_NOT_READY')
     const market = await evidence.get(marketPath)
     const flow = await evidence.get(flowPath)
+    dataAssert(flow != null, 'CTRIP_DATA_NOT_READY')
     const dates = await page.evaluate(() => Array.from((document.body?.innerText || '')
       .matchAll(/(\d{4})[年/-](\d{1,2})[月/-](\d{1,2})日?\s*的?\s*数据/gu),
     ([, y, m, d]) => [y, m.padStart(2, '0'), d.padStart(2, '0')].join('-')))
@@ -425,7 +431,12 @@ const readOutline = async (page, hotelId, businessDate, assertScope) => {
     }
     dataAssert(!dayMismatch && dates.length && dates.every(date => date === businessDate), 'CTRIP_DATA_NOT_READY')
     dataAssert(market?.rcode === 0 && market.data && !market.data.isNotReady, 'CTRIP_DATA_NOT_READY')
-    return market.data
+    // An explicit empty 200 can accompany an inactive hotel. This case
+    // requires additional dated evidence, never a default for missing counts.
+    const verifyRanks = flow === emptyFlow
+    if (verifyRanks) dataAssert(market.data.amount === 0 && market.data.quantity === null &&
+      market.data.bookOrderNum === null, 'CTRIP_DATA_NOT_READY')
+    return { market: market.data, verifyRanks }
   } finally {
     page.off('request', onRequest)
     page.off('response', onResponse)
@@ -433,13 +444,14 @@ const readOutline = async (page, hotelId, businessDate, assertScope) => {
 }
 
 // Run in the isolated signed-in tab, with a fixed same-origin form endpoint.
-async function dailyForm({ path, businessDate, maxBytes }) {
+async function dailyRequest({ path, businessDate, maxBytes, rank = false }) {
   const response = await fetch(path, {
     method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
     referrer: 'https://ebooking.ctrip.com/',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+    headers: { 'Content-Type': rank ? 'application/json; charset=UTF-8' : 'application/x-www-form-urlencoded; charset=UTF-8',
       'x-ctx-currency': 'CNY', 'x-ctx-locale': 'zh-CN' },
-    body: new URLSearchParams({ nodeId: '24588', startDate: businessDate, endDate: businessDate }).toString(),
+    body: rank ? JSON.stringify({ beginDate: businessDate, dateType: 2, endDate: businessDate, platform: 'WEB', type: 1 })
+      : new URLSearchParams({ nodeId: '24588', startDate: businessDate, endDate: businessDate }).toString(),
     signal: AbortSignal.timeout(30000),
   })
   if (response.type === 'opaqueredirect' || [401, 403].includes(response.status)) return { error: 'CTRIP_DATA_LOGIN_REQUIRED' }
@@ -492,7 +504,7 @@ export const normalizeCtripCircleRows = (records, hotelId) => {
   return rows
 }
 
-const normalizeDailyRows = (root, hotelId, market) => {
+const normalizeDailyRows = (root, hotelId, market, verifyRanks) => {
   dataAssert(root?.rcode === 0, 'CTRIP_DATA_PROVIDER_REJECTED')
   dataAssert(!root.isNotReady && root.data != null, 'CTRIP_DATA_NOT_READY')
   dataAssert(Array.isArray(root.data))
@@ -505,11 +517,28 @@ const normalizeDailyRows = (root, hotelId, market) => {
   // Qunar alone may be all-zero even in a published report.
   dataAssert(rows.some(row => row.totalDetailNum > 0), 'CTRIP_DATA_NOT_READY')
   const own = rows.find(row => String(row.hotelId) === hotelId)
+  if (verifyRanks) {
+    dataAssert(own.amount === 0 && own.quantity === 0 && own.bookOrderNum === 0 &&
+      own.totalDetailNum === 0 && rows.some(r => r.bookOrderNum > 0), 'CTRIP_DATA_DATE_MISMATCH')
+    return rows
+  }
   dataAssert(Number.isFinite(market.amount) && own.amount !== null &&
     Math.round(market.amount * 100) === Math.round(own.amount * 100) &&
     own.quantity !== null && own.quantity === market.quantity &&
     own.bookOrderNum !== null && own.bookOrderNum === market.bookOrderNum, 'CTRIP_DATA_DATE_MISMATCH')
   return rows
+}
+
+// Compare the complete order leaderboard for the selected day. An undated
+// report showing all zeroes for the owner cannot identify a day on its own.
+const checkOrderRanks = (root, rows) => {
+  const board = root?.sellRanksBO
+  dataAssert(root?.ResponseStatus?.Ack === 'Success' && root?.resStatus?.rcode === 200 &&
+    root.isNotReady === false && Array.isArray(board) && board.length === rows.length, 'CTRIP_DATA_NOT_READY')
+  const ranks = new Map(board.map(item => [item?.masterHotelId, item?.bookingOrdersrank]))
+  dataAssert(ranks.size === rows.length && new Set(ranks.values()).size > 1 &&
+    rows.every(r => r.bookOrderNumRank > 0 && ranks.get(r.hotelId) === r.bookOrderNumRank),
+    'CTRIP_DATA_DATE_MISMATCH')
 }
 
 export const collectCtripCompetition = async ({ page, hotelId, businessDate, assertScope }) => {
@@ -518,14 +547,19 @@ export const collectCtripCompetition = async ({ page, hotelId, businessDate, ass
     dataAssert(isoDay(businessDate) === businessDate, 'CTRIP_DATA_DATE_MISMATCH')
     await assertScope(page)
     dataAssert(new URL(page.url()).origin === origin, 'CTRIP_DATA_SCOPE_MISMATCH')
-    const market = await readOutline(page, hotelId, businessDate, assertScope)
+    const { market, verifyRanks } = await readOutline(page, hotelId, businessDate, assertScope)
     await assertScope(page)
     checkOutline(page)
-    const response = await page.evaluate(dailyForm, { path: dailyPath, businessDate, maxBytes })
-    checkOutline(page)
-    await assertScope(page)
-    if (response?.error) throw new Error(response.error)
-    return { businessDate, hotelId, rows: normalizeDailyRows(response?.root, hotelId, market) }
+    const query = async (path, rank = false) => {
+      const response = await page.evaluate(dailyRequest, { path, businessDate, maxBytes, rank })
+      checkOutline(page)
+      await assertScope(page)
+      if (response?.error) throw new Error(response.error)
+      return response?.root
+    }
+    const rows = normalizeDailyRows(await query(dailyPath), hotelId, market, verifyRanks)
+    if (verifyRanks) checkOrderRanks(await query(rankPath, true), rows)
+    return { businessDate, hotelId, rows }
   } catch (error) {
     const code = /^(?:CTRIP_DATA_|OTA_CLOUD_)[A-Z_]{1,60}$/u.test(error?.message)
       ? error.message : 'CTRIP_DATA_READ_FAILED'
