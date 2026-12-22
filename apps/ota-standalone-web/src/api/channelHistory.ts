@@ -52,9 +52,14 @@ export interface ChannelHistory {
   peerMonitor?: { enabled: boolean; snapshots: PeerSnapshot[]; issue?: string }
 }
 
-export async function loadChannelHistory(context: HotelContext, platform: HistoryPlatform, date: string, signal: AbortSignal) {
+export async function loadChannelHistory(context: HotelContext, platform: HistoryPlatform, date: string, signal: AbortSignal,
+  { optionalChannel = false } = {}): Promise<ChannelHistory> {
   const path = scopedPath(context, '/ota-channel-history') + '?' + new URLSearchParams({ date })
   const rows = await authenticatedRequest<ChannelHistory[]>(path, { signal })
+  // A store without this platform has no entry in the scoped history response.
+  if (optionalChannel && !rows.some(row => row.platformCode === platform)) {
+    return { platformCode: platform, businessDate: date, status: 'NOT_BOUND', live: [], daily: [] }
+  }
   const matches = rows.filter(row => row.platformCode === platform && row.businessDate === date)
   if (matches.length !== 1 || !Array.isArray(matches[0].live) || !Array.isArray(matches[0].daily)) {
     throw new Error('当前门店的渠道记录暂不可用')

@@ -84,14 +84,19 @@ export function Analysis({store:s, inspect, explain, open, tasks, monitor}: {
 }) {
   const [channel,setChannel]=useState(0)
   const selected=s.channels[channel]??s.channels[0]
+  // The worker enables peer monitoring per binding, independently of the
+  // general analysis policy. A disabled channel is still an explicit opt-out.
+  const hasMeituan=s.channels.some(c=>c.platformCode==='MEITUAN')
+  const allowed=!s.config.disabledPlatforms?.includes('MEITUAN')
   return <>
+    {!hasMeituan && allowed && monitor}
     {selected ? <>
       <div className="spread wrap"><h2>OTA 渠道表现</h2>
         <Segments options={s.channels.map(c=>platforms[c.platformCode])} value={Math.max(0,s.channels.indexOf(selected))} select={setChannel}/>
       </div>
-      {selected.platformCode==='MEITUAN' && selected.status!=='DISABLED' && monitor}
+      {selected.platformCode==='MEITUAN' && allowed && selected.status!=='DISABLED' && monitor}
       <Comparison channel={selected} inspect={inspect}/>
-    </> : <Note>{s.config.enabled?'尚无授权渠道数据。':'本店尚未开启经营分析，可由管理员在经营策略中启用。'}<button className="text" onClick={inspect}>核对数据覆盖</button></Note>}
+    </> : <Note>{s.config.enabled?'尚无常规渠道数据。':'本店未开启常规渠道分析。'}<button className="text" onClick={inspect}>核对数据覆盖</button></Note>}
     <div className="split">
       <section className="box padded"><div className="boxhd spread"><h2>经营建议</h2><button className="text" onClick={tasks}>本店任务</button></div>
         {s.advice.length ? s.advice.map((text,i)=><div className="advice" key={i}><i>{i+1}</i><div>{text}</div></div>)

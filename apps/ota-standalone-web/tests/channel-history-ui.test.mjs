@@ -45,6 +45,12 @@ test('history reader scopes by hotel and selects exactly one matching platform a
   } })
   const read = () => loadChannelHistory(context, 'CTRIP', date, signal)
   assert.equal(await read(), ctrip)
+  const optional = () => loadChannelHistory(context, 'MEITUAN', date, signal, {optionalChannel:true})
+  rows = [ctrip]
+  assert.equal((await optional()).status, 'NOT_BOUND')
+  for (rows of [[{ ...meituan, businessDate: '2026-12-13' }], [meituan, meituan]]) {
+    await assert.rejects(optional(), /暂不可用/u)
+  }
   for (rows of [[meituan], [{ ...ctrip, businessDate: '2026-12-13' }], [ctrip, ctrip], [{ ...ctrip, daily: null }]]) {
     await assert.rejects(read(), /暂不可用/u)
   }

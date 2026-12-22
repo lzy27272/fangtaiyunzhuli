@@ -52,6 +52,7 @@ const built=await build({stdin:{contents:[
   "import {Revenue} from './Revenue'",
   "import {TaskDetail} from './Tasks'",
   "import {Policy} from './Policy'",
+  "export const renderEntry=store=>html(<Analysis store={store} monitor={<section id='peer-monitor'/>}/>)",
   "export const render=(data,admin)=>{const store=data.stores[0];return {",
   "coverage:html(<Coverage stores={data.stores}/>),",
   "overview:html(<Overview data={data}/>), channels:html(<Analysis store={store}/>),",
@@ -64,6 +65,22 @@ loaded.filename=resolve(app,'tests/operations-render.cjs')
 loaded.paths=Module._nodeModulePaths(app)
 loaded._compile(built.outputFiles[0].text,loaded.filename)
 const {render}=loaded.exports
+
+test('the Meituan pilot is queried independently of general analysis and respects platform opt-outs',async()=>{
+  const service=createOperations({hotels:()=>hotels,clock:()=>now,scopes:()=>[],snapshots:()=>[]})
+  for(const admin of [true,false]) {
+    const store=(await service.view(h=>h.hotelId===hotels[0].hotelId,admin)).stores[0]
+    assert.equal(store.config.enabled,false)
+    assert.deepEqual(store.channels,[])
+    assert.match(loaded.exports.renderEntry(store),/id="peer-monitor"/)
+    const disabled={...store,config:{...store.config,disabledPlatforms:['MEITUAN']}}
+    assert.doesNotMatch(loaded.exports.renderEntry(disabled),/id="peer-monitor"/)
+    const active=(await example()()).stores[0]
+    const mt=active.channels.find(c=>c.platformCode==='MEITUAN')
+    assert.doesNotMatch(loaded.exports.renderEntry({...store,channels:[{...mt,status:'DISABLED'}]}),/id="peer-monitor"/)
+    assert.equal(loaded.exports.renderEntry({...active,channels:[mt]}).match(/id="peer-monitor"/g)?.length,1)
+  }
+})
 
 function monitorFixture() {
   return [10,12,14,16,18,9,11].map(hour=>({
@@ -185,7 +202,7 @@ test('authorized and restricted mobile flows use only the mock transport', {skip
   try {
     const page=await browser.newPage({viewport:{width:1370,height:950},timezoneId:'Asia/Shanghai'})
     const requests=[],errors=[],api=example()
-    let admin=true
+    let admin=true, generalOff=false, peerStatus='AVAILABLE', peerEnabled=true
     page.setDefaultTimeout(3000)
     page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
     page.on('console',m=>{if(m.type()==='error')errors.push(m.text())})
@@ -194,13 +211,16 @@ test('authorized and restricted mobile flows use only the mock transport', {skip
     await page.goto('https://offline.test/')
     await page.exposeFunction('request',async(path,body)=>{
       if(path==='/test/test-1/ota-channel-history?date='+date) return [{
-        platformCode:'MEITUAN',businessDate:date,status:'AVAILABLE',live:[],daily:[],
-        peerMonitor:{enabled:true,snapshots:monitorFixture()},
+        platformCode:'MEITUAN',businessDate:date,status:peerStatus,live:[],daily:[],
+        ...(peerEnabled&&peerStatus==='AVAILABLE'?{peerMonitor:{enabled:true,snapshots:monitorFixture()}}:{}),
       }]
+      if(path==='/test/test-2/ota-channel-history?date='+date) return []
       assert.equal(path,'/ota/operations')
       const command=body&&JSON.parse(body)
       if(command)requests.push(command)
-      return {...await api(command),admin}
+      const data=await api(command)
+      if(generalOff)for(const store of data.stores){store.config.enabled=false;store.channels=[]}
+      return {...data,admin}
     })
     async function mount(initialTarget=null) {
       await page.setContent('<main id="root" class="console-main"></main>')
@@ -320,6 +340,25 @@ test('authorized and restricted mobile flows use only the mock transport', {skip
     await mount({code:'001',taskId:'001'})
     await page.getByText('待复查',{exact:true}).waitFor()
     assert.equal(await button('保留策略 60 分钟').count(),0)
+    generalOff=true
+    await mount({code:'001'})
+    await monitor.getByText('已选 20 / 20 家').waitFor()
+    await monitor.getByRole('heading',{name:'美团竞对分时监测'}).waitFor()
+    assert.equal(await button('美团').count(),0)
+    await widths()
+    peerStatus='UNAVAILABLE'
+    await click('刷新')
+    await page.getByText('美团渠道记录暂不可用，请刷新后重试。').waitFor()
+    assert.equal(await monitor.count(),0)
+    peerStatus='AVAILABLE'
+    await click('刷新')
+    await monitor.getByText('已选 20 / 20 家').waitFor()
+    await page.getByLabel('切换门店',{exact:true}).selectOption('test-2')
+    await monitor.waitFor({state:'detached'})
+    peerEnabled=false
+    await mount({code:'001'})
+    await page.getByText('本店未开启常规渠道分析。',{exact:false}).waitFor()
+    assert.equal(await monitor.count(),0)
     assert.deepEqual(errors,[])
   } finally {await browser.close()}
 })

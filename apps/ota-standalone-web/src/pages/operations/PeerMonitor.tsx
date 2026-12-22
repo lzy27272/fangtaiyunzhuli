@@ -74,7 +74,7 @@ export function PeerScreen({storeName,today,day,changeDay,snapshots,warning}:Scr
       <div className="grow">
         <div className="row wrap">
           <PlatformIcon name="MEITUAN"/>
-          <h2>{detail ? detail.name+' · 分时详情' : view==='chart'?'竞对分时监测':'竞对列表'}</h2>
+          <h2>{detail ? detail.name+' · 分时详情' : view==='chart'?'美团竞对分时监测':'竞对列表'}</h2>
           {owner&&<button className="text" onClick={toggle}>{detail?'‹ 返回竞对列表':view==='chart'?'竞对列表 ›':'‹ 返回多店对比'}</button>}
         </div>
         <p className="note">{day}　{current&&<>{hourLabel(current.hour)} 时段　实际采集 {time(current.capturedAt,true)}　
@@ -115,13 +115,16 @@ export function PeerMonitor({context:{tenantId,hotelId},storeName,today,refresh}
   const key=JSON.stringify([tenantId,hotelId,day,refresh])
   useEffect(()=>{
     const controller=new AbortController()
-    loadChannelHistory({tenantId,hotelId},'MEITUAN',day,controller.signal)
+    loadChannelHistory({tenantId,hotelId},'MEITUAN',day,controller.signal,{optionalChannel:true})
       .then(history=>{if(!controller.signal.aborted)setResult({key,history})})
       .catch(()=>{if(!controller.signal.aborted)setResult({key})})
     return ()=>controller.abort()
   },[key,tenantId,hotelId,day])
   const history=result?.key===key ? result.history : undefined
   if(!result) return null
+  if(result.key===key && (!history || history.status==='UNAVAILABLE')) {
+    return <p role="status" className="note">美团渠道记录暂不可用，请刷新后重试。</p>
+  }
   if(history && (!history.peerMonitor?.enabled || history.status==='NOT_BOUND')) return null
   const snapshots=history?.peerMonitor?.snapshots
   const ready=history && ['AVAILABLE','WRITE_FAILED'].includes(history.status) && Array.isArray(snapshots)
