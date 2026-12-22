@@ -332,13 +332,13 @@ function directTarget(summary: HotelSummary): {
   return null
 }
 
-async function loadHotelSummary(hotel: SimulationHotelView): Promise<HotelSummary> {
+async function loadHotelSummary(hotel: SimulationHotelView, signal: AbortSignal): Promise<HotelSummary> {
   const context = { tenantId: hotel.tenantId, hotelId: hotel.hotelId }
   const [monitor, otaSources, wecom, briefs, incidents, trustedDeviceStatus, clouds] = await Promise.allSettled([
     loadMonitor(context), loadOtaSources(context), loadWeComConfig(context), loadBriefs(context),
     loadIncidents(context),
     loadTrustedDeviceStatus(context),
-    loadOtaCloudBrowsers(context),
+    loadOtaCloudBrowsers(context, signal),
   ])
   return {
     hotel,
@@ -353,6 +353,30 @@ async function loadHotelSummary(hotel: SimulationHotelView): Promise<HotelSummar
     trustedDeviceStatus: trustedDeviceStatus.status === 'fulfilled' ? trustedDeviceStatus.value : null,
     unavailable: [monitor, otaSources, wecom, briefs, incidents, trustedDeviceStatus].every((item) => item.status === 'rejected'),
   }
+}
+
+// Each hotel fans out to several platform status checks on the same cloud worker.
+async function loadOverviewRows(hotels: SimulationHotelView[], signal: AbortSignal) {
+  const rows = new Array<HotelSummary>(hotels.length)
+  let next = 0
+  await Promise.all(Array.from({length: Math.min(2, hotels.length)}, async () => {
+    while (!signal.aborted && next < hotels.length) {
+      const index = next++
+      rows[index] = await loadHotelSummary(hotels[index], signal)
+    }
+  }))
+  if (signal.aborted) return []
+  // Retry transient Meituan failures after the initial burst. Never reuse an old flag.
+  for (const row of rows) {
+    if (signal.aborted) return []
+    if (!row.hotel.collectionEnabled || !row.cloudViews?.some(v => v.platformCode === 'MEITUAN' && v.status === 'UNAVAILABLE')) continue
+    const retry = await loadOtaCloudBrowsers(row.hotel, signal).catch(() => null)
+    if (retry) {
+      row.cloudViews = retry
+      row.ctripCloud = retry.find(v => v.platformCode === 'CTRIP') ?? null
+    }
+  }
+  return rows
 }
 
 export function StoreOverviewPage({
@@ -383,13 +407,15 @@ export function StoreOverviewPage({
   const [search, setSearch] = useState('')
   const [filter, setFilter] = useState<'ALL' | 'NORMAL' | 'ATTENTION'>('ALL')
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (signal: AbortSignal) => {
     if (!hotels.length) {
       setSummaries([])
+      setLoading(false)
       return
     }
     setLoading(true)
-    const rows = await Promise.all(hotels.map(loadHotelSummary))
+    const rows = await loadOverviewRows(hotels, signal)
+    if (signal.aborted) return
     setSummaries(previous => rows.map(row => {
       const older = previous.find(item => item.hotel.tenantId === row.hotel.tenantId
         && item.hotel.hotelId === row.hotel.hotelId)
@@ -400,7 +426,12 @@ export function StoreOverviewPage({
     setLoading(false)
   }, [hotels])
 
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => {
+    if (loadingDirectory) return
+    const controller = new AbortController()
+    void refresh(controller.signal)
+    return () => controller.abort()
+  }, [refresh, loadingDirectory])
 
   const filtered = useMemo(() => summaries.filter((summary) => {
     const query = search.trim().toLowerCase()
@@ -447,7 +478,7 @@ export function StoreOverviewPage({
         <span className="connection-dot" />
         <div><strong>云端状态已连接</strong><small>门店权限由服务端隔离，敏感登录资料不在此页显示</small></div>
         <span>最近数据：{formatTime(latest)}</span>
-        <button className="quiet-button" type="button" onClick={() => { onRefreshDirectory(); void refresh() }}><Icon name="refresh" />刷新</button>
+        <button className="quiet-button" type="button" disabled={loadingDirectory} onClick={onRefreshDirectory}><Icon name="refresh" />刷新</button>
       </div>
 
       <div className="summary-strip">
@@ -613,6 +644,7 @@ export function StoreDetailPage({
   const [shadowProgress, setShadowProgress] = useState('')
   const [shadowPanelVersion, setShadowPanelVersion] = useState(0)
   const [forecastRevision, setForecastRevision] = useState(0)
+  const [peerRevision, setPeerRevision] = useState(0)
   const collectingRef = useRef(false)
   const collectionAbortRef = useRef<AbortController | null>(null)
   const refreshSequenceRef = useRef(0)
@@ -974,6 +1006,7 @@ export function StoreDetailPage({
         <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
           if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
           if (tab === 'store-forecast') setForecastRevision((current) => current + 1)
+          if (tab === 'meituan-peers') setPeerRevision(current => current + 1)
           void refresh()
         }}><Icon name="refresh" />刷新状态</button>
           {canConfigure ? (
@@ -1028,11 +1061,10 @@ export function StoreDetailPage({
       {error ? <div className="inline-message error" role="alert">{error}</div> : null}
       {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
       {shadowProgress ? <div className="inline-message info" role="status">{shadowProgress}</div> : null}
-      {loading && tab !== 'store-forecast' ? <LoadingState /> : null}
-      {!loading && tab === 'meituan-peers' && (!data.cloudReadError && hasPeerMonitor(data.cloudViews)
-        ? <Suspense fallback={<LoadingState label="正在打开美团竞对…" />}><MeituanPeerPanel key={contextKey} hotel={hotel} /></Suspense>
-        : <div role="status" className="inline-message info">{data.cloudReadError || cloudStatusUnavailable(data.cloudViews)
-          ? '暂时无法确认美团竞对授权，请点击刷新状态。' : '本店尚未开通美团竞对分时监测。'}</div>)}
+      {loading && tab !== 'store-forecast' && tab !== 'meituan-peers' ? <LoadingState /> : null}
+      {tab === 'meituan-peers' && <Suspense fallback={<LoadingState label="正在打开美团竞对…" />}>
+        <MeituanPeerPanel key={contextKey} hotel={hotel} refresh={peerRevision} />
+      </Suspense>}
 
       {!loading && tab === 'overview' ? (
         <div className="detail-overview">

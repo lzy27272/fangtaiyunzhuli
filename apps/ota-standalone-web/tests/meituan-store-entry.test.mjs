@@ -74,6 +74,38 @@ test('store workbench offers the authorized peer tab second and mounts the monit
   const detail = consolePage.slice(consolePage.indexOf('export function StoreDetailPage'))
   assert.match(detail, /hasPeerMonitor\(data\.cloudViews\)/)
   assert.match(detail, /\['overview', '门店概览'\],\s*\.\.\.\([^?]+\?\s*\[\['meituan-peers', '美团竞对'\][\s\S]*?\['store-forecast', '出租率预测'\]/)
-  assert.match(detail, /tab === 'meituan-peers' && \(!data\.cloudReadError && hasPeerMonitor\(data\.cloudViews\)\s*\? <Suspense[^\n]*<MeituanPeerPanel [^>]*hotel=\{hotel\}/)
+  assert.match(detail, /tab === 'meituan-peers' && <Suspense[^\n]*\s*<MeituanPeerPanel [^>]*hotel=\{hotel\} refresh=\{peerRevision\}/)
   assert.match(source('MeituanPeerPanel'), /<PeerMonitor context=\{hotel\}/)
+  assert.match(source('operations/PeerMonitor'), /!history\.peerMonitor\?\.enabled/)
+  assert.match(source('MeituanPeerPanel'), /refresh=\{refresh\} standalone/)
+})
+
+test('overview bounds concurrent hotels, retries unavailable Meituan once and cancels obsolete work', async () => {
+  const fn = consolePage.slice(consolePage.indexOf('async function loadOverviewRows'),consolePage.indexOf('export function StoreOverviewPage'))
+  const hotels = Array.from({ length:20 }, (_,i) => ({ hotelId:String(i), collectionEnabled:true }))
+  let count = 0, inFlight = 0, peak = 0, retries = 0
+  const load = runInNewContext(ts.transpileModule(fn, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText+';loadOverviewRows', {
+    loadHotelSummary:async hotel => {
+      count++
+      peak = Math.max(peak, ++inFlight)
+      await new Promise(resolve => setImmediate(resolve))
+      inFlight--
+      return {hotel, cloudViews:[{platformCode:'MEITUAN', status:hotel === hotels[9]?'UNAVAILABLE':'OK'}]}
+    },
+    loadOtaCloudBrowsers:async hotel => {
+      assert.equal(hotel,hotels[9])
+      retries++
+      return [{platformCode:'MEITUAN',status:'OK',peerMonitorEnabled:true}]
+    },
+  })
+  const rows = await load(hotels,new AbortController().signal)
+  assert.equal(peak,2)
+  assert.equal(retries,1)
+  assert.equal(hasPeerMonitor(rows[9].cloudViews),true)
+  assert.deepEqual(Array.from(rows,row=>row.hotel),hotels)
+  const controller = new AbortController()
+  const aborted = load(hotels,controller.signal)
+  controller.abort()
+  assert.equal((await aborted).length,0)
+  assert.equal(count,22)
 })

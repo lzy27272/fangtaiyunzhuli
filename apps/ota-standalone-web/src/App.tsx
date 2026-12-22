@@ -134,7 +134,11 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
   const [accountMenu, setAccountMenu] = useState(false)
   const [mobileMenu, setMobileMenu] = useState(false)
   const repairLinkHandled = useRef(false)
-  const peerLinkHandled = useRef(false)
+  const [peerCode, setPeerCode] = useState(() => {
+    if (initialRepairHotelCode || initialForecastPilot || operationsTarget || competitionTarget) return ''
+    const codes = new URLSearchParams(window.location.search).getAll('meituanPeers')
+    return codes.length === 1 && /^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(codes[0]) ? codes[0] : ''
+  })
   const forecastLinkHandled = useRef(false)
   const directorySequence = useRef(0)
 
@@ -156,12 +160,9 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
   }, [session.account.hotelIds])
   useEffect(() => { void refreshHotels() }, [refreshHotels])
   useEffect(() => {
-    if (peerLinkHandled.current || loadingDirectory || directoryError) return
-    peerLinkHandled.current = true
-    if (initialRepairHotelCode || initialForecastPilot || operationsTarget || competitionTarget) return
-    const codes = new URLSearchParams(window.location.search).getAll('meituanPeers')
-    if (codes.length !== 1 || !/^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(codes[0])) return
-    const matches = hotels.filter(h => h.hotelCode === codes[0] && h.lifecycleStatus !== 'DELETED')
+    if (!peerCode || loadingDirectory || directoryError) return
+    setPeerCode('')
+    const matches = hotels.filter(h => h.hotelCode === peerCode && h.lifecycleStatus !== 'DELETED')
     if (matches.length !== 1) {
       setDirectoryError('当前账号无法查看该门店的美团竞对，请核对门店授权。')
       return
@@ -169,7 +170,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     setSelectedHotel(matches[0])
     setSelectedTab('meituan-peers')
     setPage('store-detail')
-  }, [hotels,loadingDirectory,directoryError,initialRepairHotelCode,initialForecastPilot,operationsTarget,competitionTarget])
+  }, [hotels,loadingDirectory,directoryError,peerCode])
   useEffect(() => {
     if (
       repairLinkHandled.current
@@ -231,6 +232,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     )
     setStoreNavigationSequence((current) => current + 1)
     navigate('store-detail')
+    if (tab === 'meituan-peers') window.scrollTo({ top: 0, behavior: 'instant' })
   }
   const activeTopPage = page === 'store-detail' || page === 'new-store' ? 'stores' : page
 
@@ -262,7 +264,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     </header>
     <main className="console-main">
       {loadingDirectory && page !== 'security' ? <LoadingState label="正在载入授权门店…" /> : null}
-      {page === 'stores' ? <StoreOverviewPage hotels={hotels} loadingDirectory={loadingDirectory} directoryError={directoryError} canCreate={platformAdmin} onCreate={() => navigate('new-store')} onOpen={openHotel} onOpenException={() => navigate('exceptions')} onRefreshDirectory={() => void refreshHotels()} /> : null}
+      {page === 'stores' && (!peerCode || directoryError) ? <StoreOverviewPage hotels={hotels} loadingDirectory={loadingDirectory} directoryError={directoryError} canCreate={platformAdmin} onCreate={() => navigate('new-store')} onOpen={openHotel} onOpenException={() => navigate('exceptions')} onRefreshDirectory={() => void refreshHotels()} /> : null}
       {page === 'collection' && !loadingDirectory ? <CloudCollectionPage hotels={hotels} canConfigure={canConfigure} tab={collectionTab} onTabChange={setCollectionTab} competitionHotel={competitionTarget?.code} /> : null}
       {page === 'operations' && !loadingDirectory ? <Suspense fallback={<LoadingState label="正在打开经营分析…" />}>
         <OperationsPage key={session.account.id + ':' + JSON.stringify(session.account.hotelIds)}
