@@ -134,6 +134,7 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
   const [accountMenu, setAccountMenu] = useState(false)
   const [mobileMenu, setMobileMenu] = useState(false)
   const repairLinkHandled = useRef(false)
+  const peerLinkHandled = useRef(false)
   const forecastLinkHandled = useRef(false)
   const directorySequence = useRef(0)
 
@@ -154,6 +155,21 @@ function ConsoleShell({ session, initialRepairHotelCode, initialForecastPilot, o
     finally { if (sequence === directorySequence.current) setLoadingDirectory(false) }
   }, [session.account.hotelIds])
   useEffect(() => { void refreshHotels() }, [refreshHotels])
+  useEffect(() => {
+    if (peerLinkHandled.current || loadingDirectory || directoryError) return
+    peerLinkHandled.current = true
+    if (initialRepairHotelCode || initialForecastPilot || operationsTarget || competitionTarget) return
+    const codes = new URLSearchParams(window.location.search).getAll('meituanPeers')
+    if (codes.length !== 1 || !/^[A-Z0-9][A-Z0-9_-]{0,15}$/.test(codes[0])) return
+    const matches = hotels.filter(h => h.hotelCode === codes[0] && h.lifecycleStatus !== 'DELETED')
+    if (matches.length !== 1) {
+      setDirectoryError('当前账号无法查看该门店的美团竞对，请核对门店授权。')
+      return
+    }
+    setSelectedHotel(matches[0])
+    setSelectedTab('meituan-peers')
+    setPage('store-detail')
+  }, [hotels,loadingDirectory,directoryError,initialRepairHotelCode,initialForecastPilot,operationsTarget,competitionTarget])
   useEffect(() => {
     if (
       repairLinkHandled.current

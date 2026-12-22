@@ -62,6 +62,13 @@ export function PeerScreen({storeName,today,day,changeDay,snapshots,warning}:Scr
   const rounds=all.slice(0,index+1)
   const hotels=participants(rounds,storeName)
   const owner=hotels[0]
+  // Only offer an explicit jump. Keep the latest failed round and its gaps visible.
+  const hasPeers=(s:PeerSnapshot)=>s.rows.some(r=>!r.own && metrics.some(k=>Number.isFinite(r[k].value) || r[k].range))
+  const prior=owner && current && !hasPeers(current)
+    ? [...rounds, ...roundsFor(snapshots,day,series==='joint'?'regular':'joint')]
+      .filter(s=>s.hour<current.hour && s.rows.some(r=>r.own && r.poiId===owner.poiId) && hasPeers(s))
+      .sort((a,b)=>b.hour-a.hour)[0]
+    : undefined
   const selected=hotels.filter(r=>r.own||!ids||ids.has(r.poiId))
   const detail=view==='detail'?hotels.find(r=>r.poiId===focus):undefined
   function show(next:typeof view,poi='') {
@@ -96,6 +103,9 @@ export function PeerScreen({storeName,today,day,changeDay,snapshots,warning}:Scr
     </div>
     {warning&&<p className="amber" role="status">{warning}</p>}
     {current?.issue&&<p className="amber" role="status">{current.issue}</p>}
+    {prior&&<div><button type="button" className="text" onClick={()=>{
+      setChoice(prior.series);setHour(prior.hour);show('chart')
+    }}>查看最近有竞对数据的时段 · {prior.series==='joint'?'联合采集':'常规采集'} {hourLabel(prior.hour)}</button></div>}
     {!owner?(!warning&&!current?.issue&&<p role="status" className="box padded">{day===today?'该序列暂无有效榜单，请等待首次有效定时采集，或切换日期和采集序列。':'所选日期和采集序列暂无有效榜单。'}</p>):<>
       {view==='chart'&&<Choices hotels={hotels} selected={selected} change={setIds}/>}
       {(view==='chart'||detail)&&<PeerChart hotels={detail ? detail.own ? [owner] : [owner,detail] : selected}
@@ -106,8 +116,8 @@ export function PeerScreen({storeName,today,day,changeDay,snapshots,warning}:Scr
   </section>
 }
 
-export function PeerMonitor({context:{tenantId,hotelId},storeName,today,refresh}:{
-  context:HotelContext;storeName:string;today:string;refresh:number
+export function PeerMonitor({context:{tenantId,hotelId},storeName,today,refresh,standalone=false}:{
+  context:HotelContext;storeName:string;today:string;refresh:number;standalone?:boolean
 }) {
   const [date,changeDay]=useState<string>()
   const day=date??today
@@ -121,11 +131,12 @@ export function PeerMonitor({context:{tenantId,hotelId},storeName,today,refresh}
     return ()=>controller.abort()
   },[key,tenantId,hotelId,day])
   const history=result?.key===key ? result.history : undefined
-  if(!result) return null
+  if(!result) return standalone ? <p role="status">正在读取美团竞对记录…</p> : null
   if(result.key===key && (!history || history.status==='UNAVAILABLE')) {
     return <p role="status" className="note">美团渠道记录暂不可用，请刷新后重试。</p>
   }
-  if(history && (!history.peerMonitor?.enabled || history.status==='NOT_BOUND')) return null
+  if(history && (!history.peerMonitor?.enabled || history.status==='NOT_BOUND')) return standalone
+    ? <p role="status">本店的美团竞对授权或门店绑定已变化，请刷新状态。</p> : null
   const snapshots=history?.peerMonitor?.snapshots
   const ready=history && ['AVAILABLE','WRITE_FAILED'].includes(history.status) && Array.isArray(snapshots)
   const warning=result?.key!==key?'正在读取竞对分时记录…':!ready?'竞对分时记录暂不可用，请稍后刷新。'

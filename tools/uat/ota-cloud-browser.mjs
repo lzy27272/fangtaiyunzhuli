@@ -454,7 +454,13 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
     const body = validateCloudEnvelope(raw), pilot = cloudPilotFor(body), key = cloudProfileId(pilot)
     if (closing) throw new Error('OTA_CLOUD_UNAVAILABLE')
     await assertHotelActive(pilot, key)
-    if (body.action === 'status') return view(pilot, body.actorId)
+    if (body.action === 'status') {
+      const result = view(pilot, body.actorId)
+      if (pilot.platformCode === 'MEITUAN') {
+        result.peerMonitorEnabled = Boolean(result.binding && peerHistory.enabled(pilot, result.binding))
+      }
+      return result
+    }
     const circle = body.action === 'circle-collect'
     if (circle || body.action === 'circle-view') {
       const binding = snapshots.get(key)?.binding

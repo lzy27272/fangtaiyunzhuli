@@ -86,6 +86,8 @@ import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 import { StoreDeletionButton } from './StoreDeletionButton'
 import { StoreSettingsButton } from './StoreSettingsButton'
 import { StoreForecastOverview } from './StoreForecastOverview'
+import { hasPeerMonitor, PeerEntryButton } from './MeituanPeerEntry'
+const MeituanPeerPanel = lazy(() => import('./MeituanPeerPanel'))
 const OccupancyReviewPanel = lazy(() => import('./OccupancyReviewPanel').then((module) => ({ default: module.OccupancyReviewPanel })))
 const StoreForecastPanel = lazy(() => import('./StoreForecastPanel').then((module) => ({ default: module.StoreForecastPanel })))
 const HourlyForecastPanel = lazy(() => import('./HourlyForecastPanel').then((module) => ({ default: module.HourlyForecastPanel })))
@@ -104,7 +106,7 @@ export interface HotelSummary {
   unavailable: boolean
 }
 
-type StoreTab = 'overview' | 'repair' | 'collection' | 'operations' | 'broadcast' | 'occupancy' | 'store-forecast' | 'hourly-forecast'
+type StoreTab = 'overview' | 'repair' | 'collection' | 'operations' | 'broadcast' | 'occupancy' | 'store-forecast' | 'hourly-forecast' | 'meituan-peers'
 
 export interface StoreOpenOptions {
   collectionSection?: CollectionSection
@@ -411,6 +413,8 @@ export function StoreOverviewPage({
   }), [filter, search, summaries])
 
   const abnormalCount = summaries.filter((summary) => directTarget(summary)).length
+  const monitored = summaries.filter(s => !s.cloudReadError && hasPeerMonitor(s.cloudViews) &&
+    hotels.some(h => h.tenantId === s.hotel.tenantId && h.hotelId === s.hotel.hotelId && h.lifecycleStatus !== 'DELETED'))
   const latest = summaries
     .map((summary) => summary.monitor?.cutoffAt)
     .filter((value): value is string => Boolean(value))
@@ -425,7 +429,18 @@ export function StoreOverviewPage({
           <h1>门店总览</h1>
           <p>查看授权门店的出租率预测、渠道采集和播报状态。</p>
         </div>
-        {canCreate ? <button className="primary-button" type="button" onClick={onCreate}><Icon name="plus" />新增门店</button> : null}
+        <div className="title-actions">
+          {monitored.length === 1 && <PeerEntryButton hotel={monitored[0].hotel} onOpen={onOpen} />}
+          {monitored.length > 1 && <select className="quiet-button" aria-label="美团竞对" value=""
+            onChange={event => {
+              const match = monitored.find(s => s.hotel.hotelId === event.target.value)
+              if (match) onOpen(match.hotel, 'meituan-peers')
+            }}>
+            <option disabled value="">美团竞对</option>
+            {monitored.map(s => <option key={s.hotel.hotelId} value={s.hotel.hotelId}>{s.hotel.hotelCode} · {s.hotel.hotelName}</option>)}
+          </select>}
+          {canCreate ? <button className="primary-button" type="button" onClick={onCreate}><Icon name="plus" />新增门店</button> : null}
+        </div>
       </div>
 
       <div className="connection-banner">
@@ -484,6 +499,7 @@ export function StoreOverviewPage({
                 <span><strong>{summary.hotel.hotelCode} · {summary.hotel.hotelName}</strong><small>{pmsDisplayName(summary.hotel)} · {businessCodeLabel(summary.hotel.lifecycleStatus, '状态待确认')}</small></span>
               </button>
               <div className="source-statuses">
+                {monitored.includes(summary) && <PeerEntryButton hotel={summary.hotel} onOpen={onOpen} compact />}
                 <button aria-label={`打开 PMS 页面，当前${pms.label}`} className="channel-status-link" onClick={() => {
                   if (zhuzhePilot) onOpen(summary.hotel, 'overview')
                   else onOpen(summary.hotel, pmsRepairState(summary).required ? 'repair' : 'collection', { collectionSection: 'pms' })
@@ -568,6 +584,18 @@ export function StoreDetailPage({
       ? 'repair'
       : initialTab
   const [tab, setTab] = useState<StoreTab>(authorizedInitialTab)
+  useEffect(() => {
+    if (tab !== 'meituan-peers') return
+    const link = new URL(window.location.href)
+    link.searchParams.set('meituanPeers', hotel.hotelCode)
+    window.history.replaceState(window.history.state, '', link)
+    return () => {
+      const current = new URL(window.location.href)
+      if (current.searchParams.get('meituanPeers') !== hotel.hotelCode) return
+      current.searchParams.delete('meituanPeers')
+      window.history.replaceState(window.history.state, '', current)
+    }
+  }, [tab, hotel.hotelCode])
   const [collectionSection, setCollectionSection] =
     useState<CollectionSection>(initialCollectionSection)
   const [otaAttentionSourceId, setOtaAttentionSourceId] =
@@ -980,6 +1008,8 @@ export function StoreDetailPage({
       <nav className="store-tabs" aria-label="门店功能">
         {([
           ['overview', '门店概览'],
+          ...((!data.cloudReadError && hasPeerMonitor(data.cloudViews)) || tab === 'meituan-peers'
+            ? [['meituan-peers', '美团竞对'] as [StoreTab, string]] : []),
           ['store-forecast', '出租率预测'],
           ['occupancy', '出租率复盘'],
           ...(hourlyForecastPilot ? [['hourly-forecast', '整点预测'] as [StoreTab, string]] : []),
@@ -999,6 +1029,10 @@ export function StoreDetailPage({
       {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
       {shadowProgress ? <div className="inline-message info" role="status">{shadowProgress}</div> : null}
       {loading && tab !== 'store-forecast' ? <LoadingState /> : null}
+      {!loading && tab === 'meituan-peers' && (!data.cloudReadError && hasPeerMonitor(data.cloudViews)
+        ? <Suspense fallback={<LoadingState label="正在打开美团竞对…" />}><MeituanPeerPanel key={contextKey} hotel={hotel} /></Suspense>
+        : <div role="status" className="inline-message info">{data.cloudReadError || cloudStatusUnavailable(data.cloudViews)
+          ? '暂时无法确认美团竞对授权，请点击刷新状态。' : '本店尚未开通美团竞对分时监测。'}</div>)}
 
       {!loading && tab === 'overview' ? (
         <div className="detail-overview">

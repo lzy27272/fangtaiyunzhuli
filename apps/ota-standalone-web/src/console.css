@@ -130,6 +130,9 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .page-title-row p:not(.section-kicker) { margin: .55rem 0 0; color: var(--console-muted); font-size: .86rem; }
 .compact-title { align-items: center; }.compact-title h1 { font-size: clamp(1.8rem, 3vw, 2.5rem); }
 .title-actions { display: flex; flex-wrap: wrap; gap: .6rem; }
+.peer-entry { display: inline-flex; gap: .45rem; align-items: center; justify-content: center; white-space: nowrap; }
+.peer-entry-small { min-height: 34px; padding: 5px 10px; color: var(--console-green-dark); background: var(--console-green-soft); border: 1px solid #91cdb9; border-radius: 6px; font-weight: 700; font-size: .8rem; }
+.peer-entry-small:hover { border-color: var(--console-green); }
 .store-detail-page .compact-title > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .store-detail-page .title-actions { flex-shrink: 0; }
 .back-link { margin-bottom: 18px; padding: 0; border: 0; color: var(--console-green); background: transparent; font-weight: 700; }

@@ -13228,6 +13228,14 @@ const runP1ManualReplay001 = async (body) => {
 const postStartupBriefingSnapshots = (snapshots) =>
   briefingSnapshotsObservedAfter(snapshots.filter(snapshot => !snapshot.forecastVerificationOnly), schedulerStartedAt)
 
+const applyPeerMonitorPolicy = (hotel, platformCode, result) => {
+  if (platformCode !== 'MEITUAN' || (!result.peerMonitorEnabled && !result.peerMonitor)) return
+  try {
+    if (!operations.rule(hotel).disabledPlatforms.includes('MEITUAN')) return
+  } catch { /* Hide peer data if the hotel policy cannot be read. */ }
+  if ('peerMonitorEnabled' in result) result.peerMonitorEnabled = false
+  delete result.peerMonitor
+}
 const operationsCalendarFor = hotel => {
   try {
     const c = operations.rule(hotel)
@@ -16112,8 +16120,10 @@ const server = createServer(async (request, response) => {
           .filter(scope => ['MEITUAN', 'CTRIP'].includes(scope.platformCode))
         const data = await Promise.all(scopes.map(async scope => {
           try {
-            return await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id,
+            const result = await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id,
               action: 'metric-history', businessDate }, { timeoutMs: 5000 })
+            applyPeerMonitorPolicy(selected, scope.platformCode, result)
+            return result
           } catch {
             return { platformCode: scope.platformCode, businessDate, status: 'UNAVAILABLE', live: [], daily: [] }
           }
@@ -16126,6 +16136,7 @@ const server = createServer(async (request, response) => {
         const data = await Promise.all(scopes.map(async scope => {
           try {
             const result = await cloudBrowserRequest({ ...scope, actorId: requestPrincipal.id, action: 'status' }, { timeoutMs: 5000 })
+            applyPeerMonitorPolicy(selected, scope.platformCode, result)
             if (!canConfigureHotels(requestPrincipal)) {
               result.sessionId = null; result.nextSequence = null; result.blockedOrigins = []
             }
@@ -16165,6 +16176,7 @@ const server = createServer(async (request, response) => {
           }
           const data = await cloudBrowserRequest({ ...body, ...scope, actorId: requestPrincipal.id,
             ...(credentials ? { credentials } : {}) })
+          if (body.action === 'status') applyPeerMonitorPolicy(selected, scope.platformCode, data)
           json(response, 200, { data: body.action === 'fill-login'
             ? { status: data.status, nextSequence: data.nextSequence,
               loginFillStatus: data.loginFillStatus ?? null }
