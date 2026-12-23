@@ -25,6 +25,43 @@ const current = (rows:Metric[],[id,,unit]:Spec,date:string) => {
   return m
 }
 
+const validRank = (rank:number|null,total:number|null):rank is number =>
+  valid(rank) && Number.isSafeInteger(rank) && rank>0 &&
+  (total==null || (Number.isSafeInteger(total) && total>=rank))
+
+type CollectedRank = {rank:number;total:number|null;collectedAt:string}
+// A collected rank is display-only. Never promote it to a live value or use it for growth.
+function lastCtripRank(spec:Spec,date:string,samples:ChannelSnapshot[]):CollectedRank|null {
+  const [id,,unit]=spec
+  let latest:CollectedRank|null=null, latestAt=-Infinity, conflict=false
+  const now=Date.now()
+  let disabledAt=-Infinity
+  for(const sample of samples) {
+    const end=Date.parse(sample.collectedAt)
+    if(!isDay(sample.collectedAt,date) || end>now)continue
+    const fields=sample.coverage?.fields?.filter(f=>f.id===id && f.field==='rank')
+    if(fields?.some(f=>f.status==='DISABLED'))disabledAt=Math.max(disabledAt,end)
+    if(fields?.length!==1 || fields[0].status!=='SUCCESS')continue
+    const matches=sample.metrics?.filter(m=>m.id===id)
+    if(matches?.length!==1)continue
+    const m=matches[0],at=Date.parse(m.collectedAt)
+    if(m.period!=='TODAY' || m.businessDate!==date || m.unit!==unit || !isDay(m.collectedAt,date) ||
+      at>end || at<latestAt || !validRank(m.rank,m.rankTotal))continue
+    if(m.sourceUpdatedAt===null) {
+      if(!['COLLECTION_TIME_ONLY','STALE'].includes(m.freshness))continue
+    } else if(!['FRESH','DELAYED','STALE'].includes(m.freshness) || !isDay(m.sourceUpdatedAt,date) ||
+      Date.parse(m.sourceUpdatedAt)>at)continue
+    if(at===latestAt && latest) {
+      if(latest.rank!==m.rank || latest.total!==m.rankTotal)conflict=true
+      continue
+    }
+    latest={rank:m.rank,total:m.rankTotal,collectedAt:m.collectedAt}
+    latestAt=at
+    conflict=false
+  }
+  return conflict||disabledAt>=latestAt?null:latest
+}
+
 export function scopedHistory(histories:ChannelHistory[],platform:Ota,date:string) {
   const data=histories.filter(h=>h.platformCode===platform)
   const h=data[0]
@@ -35,11 +72,18 @@ export function channelSummary(store: Store,code: Ota,date:string,history?:Chann
   const channels=store.channels.filter(c=>c.platformCode===code)
   const source=channels[0]
   const disabled=!!store.config.disabledPlatforms?.includes(code)||source?.status==='DISABLED'
+  if(history && (history.platformCode!==code || history.businessDate!==date))history=undefined
   // When joint analysis isn't configured, the regular store archive is still independently authorized.
-  // Keep each snapshot atomic, never fill one missing field from a previous collection.
+  // Live values and live ranks must always come from a single snapshot.
   const regular=!store.config.enabled && !source && history?.status==='AVAILABLE'
     ? history.live.filter(s=>isDay(s.collectedAt,date)).sort((a,b)=>Date.parse(b.collectedAt)-Date.parse(a.collectedAt))[0] : undefined
   const data=disabled||channels.length>1 ? undefined : source??regular
+  const samples:ChannelSnapshot[]=[]
+  if(code==='CTRIP' && !disabled && channels.length<=1 && history?.status!=='NOT_BOUND' && source?.status!=='NOT_PROVIDED') {
+    if(history?.status==='AVAILABLE')samples.push(...history.live)
+    if(source?.observedAt && ['FRESH','DELAYED','STALE','COLLECTION_TIME_ONLY','PARTIAL'].includes(source.status))
+      samples.push({...source,collectedAt:source.observedAt,slotKey:null})
+  }
   const fallback=disabled?'已停用':channels.length>1?'待核验':source?stateLabel(source.status)
     :store.config.enabled?'未接入':loading?'读取中':history?.status==='NOT_BOUND'?'未绑定':
     history?.status==='UNAVAILABLE'?'读取失败':history?.status==='WRITE_FAILED'?'保存失败':'暂无记录'
@@ -55,10 +99,11 @@ export function channelSummary(store: Store,code: Ota,date:string,history?:Chann
     const number=ok?m.value:null
     const value=valid(number)&&m ? m.unit==='PERCENT'?number.toFixed(2)+'%':fmt(number,m.unit==='PEOPLE'?' 人':' 单') : status
     const rank=ok && m.freshness==='FRESH' && (!rankState||rankState==='SUCCESS') &&
-      valid(m.rank)&&Number.isSafeInteger(m.rank)&&m.rank>0&&
-      (m.rankTotal==null||(Number.isSafeInteger(m.rankTotal)&&m.rankTotal>=m.rank))?m.rank:null
+      validRank(m.rank,m.rankTotal)?m.rank:null
+    const collectedRank=rank===null && samples.length && !off && rankState!=='DISABLED' && valueState!=='DISABLED'
+      ?lastCtripRank(spec,date,samples):null
     const reason=!ok?status:m.freshness==='DELAYED'?'更新延迟':rankState?missingStatus[rankState]:'未提供'
-    return {id,name,value,number,rank,total:m?.rankTotal??null,reason,updated:m?.sourceUpdatedAt}
+    return {id,name,value,number,rank,collectedRank,total:m?.rankTotal??null,reason,updated:m?.sourceUpdatedAt}
   })
   const times=Array.from(new Set(rows.flatMap(r=>r.updated?[time(r.updated,true)]:[]))).sort()
   const stamp=times.length===0?(source?.observedAt&&isDay(source.observedAt,date)?time(source.observedAt,true)+' 采集':fallback)

@@ -62,6 +62,11 @@
 .joint-ops .sd-source strong { font-size: 19px; }
 .joint-ops .sd-source strong + span { font-size: 14px; color: #496c60; font-weight: 450; }
 .joint-ops .sd-source .sd-missing { color: var(--muted); font-size: 13px; font-weight: 450; }
+.joint-ops .sd-position { padding: 5px 0; line-height: 1.25; }
+.joint-ops .sd-position time, .joint-ops .sd-position small {
+  display: block; font-size: 12px; color: inherit; font-weight: 500; white-space: nowrap;
+}
+.joint-ops .sd-source .sd-collected, .joint-ops .sd-source .sd-collected strong + span { color: #78531a; }
 .joint-ops .sd-narrow { display: none; }
 .joint-ops .sd-body {
   display: grid;
@@ -144,6 +149,7 @@
 }
 @media (max-width: 375px) {
   .joint-ops .sd-page { --sd-pad: 10px; }
+  .joint-ops .sd-circle { display: none; }
   .joint-ops .sd-source header { gap: 5px; }
   .joint-ops .sd-source .sd-name { font-size: 14px; gap: 3px; }
   .joint-ops .sd-source .text, .joint-ops .sd-shortcuts b { font-size: 12px; }
