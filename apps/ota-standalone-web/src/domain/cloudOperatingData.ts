@@ -179,7 +179,7 @@ export const cloudOperatingState = (view: OtaCloudBrowserView, now = Date.now())
         && (last.status === 'PARTIAL' || last.status === 'SUCCESS')
         && updated >= slot && now < next && now - updated <= 130 * 60_000) {
         const stamp = new Date(updated + 8 * 3600_000).toISOString().slice(11, 16)
-        return { tone: 'info', label: '登录采集 · 上次核验 ' + stamp + '，等待下轮采集'
+        return { tone: 'ok', label: '登录采集 · 上次核验 ' + stamp + '，等待下轮采集'
           + (bookingEmpty ? '，预订时段无可用样本' : '') }
       }
       return { tone: 'warning', label: '登录采集 · 今日数据待更新' }

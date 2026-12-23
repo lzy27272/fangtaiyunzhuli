@@ -118,6 +118,7 @@ test('verified scheduled Meituan read waits for the actual two-hour slot without
   v.latest.datasets.TODAY.observedAt = '2026-12-10T06:30:00Z'
   v.latest.datasets.TODAY.sourceUpdatedAt = '2026-12-10T06:28:00Z'
   const later = Date.parse('2026-12-10T07:50:00Z')
+  assert.equal(cloudOperatingState(v, later).tone, 'ok')
   assert.match(cloudOperatingState(v, later).label, /上次核验 14:28，等待下轮采集/)
   assert.match(cloudOperatingState(v, Date.parse('2026-12-10T08:25:00Z')).label, /待更新/)
   v.lastAutomaticAttempt.sources.TODAY.status = 'FAILED'
