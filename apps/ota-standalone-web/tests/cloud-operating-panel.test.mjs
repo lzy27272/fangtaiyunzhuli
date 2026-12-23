@@ -62,6 +62,13 @@ test('unverified and login-only channels cannot display business datasets', () =
   assert.doesNotMatch(html, /datasets:/u)
 })
 
+test('Fliggy trial traffic appears in the operating panel only for a bound enabled store', () => {
+  const pilot = { ...view(), platformCode: 'FLIGGY', fliggyTrafficEnabled: true, latest: { status: 'PARTIAL', datasets: { FLIGGY_TRAFFIC: {} } } }
+  assert.match(render([pilot], { hotel: { ...hotel, hotelCode: '009' } }), /datasets:FLIGGY_TRAFFIC/u)
+  assert.doesNotMatch(render([{ ...pilot, binding: null }]), /datasets:/u)
+  assert.doesNotMatch(render([{ ...pilot, fliggyTrafficEnabled: false }]), /datasets:/u)
+})
+
 test('only a bound Douyin store can display its home summary in the operating panel', () => {
   const douyin = { ...view(), platformCode: 'DOUYIN', latest: { status: 'PARTIAL', datasets: { DOUYIN_HOME: {} } } }
   assert.match(render([douyin]), /datasets:DOUYIN_HOME/u)

@@ -8,6 +8,35 @@ export type PlatformOperatingStatus = { platformCode: OtaPlatformCode; sourceId:
 const day = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
 const time = (value?: string | null) => Date.parse(value ?? '')
 
+export const fliggyTrafficFields = [
+  ['LIST_EXPOSURE', '列表页曝光人数', '人'], ['DETAIL_EXPOSURE', '详情页曝光人数', '人'],
+  ['ONLINE_BOOKING_PEOPLE', '线上预订人数', '人'], ['BROWSE_CONVERSION', '浏览转化率', '%'],
+  ['BOOKING_CONVERSION', '预订转化率', '%'],
+] as const
+type FliggyTraffic = {
+  businessDate: string; sourceUpdatedAt: string
+  data: { metrics: { code: string; own: number; peer: number }[] }
+}
+
+export function fliggyTraffic(view?: OtaCloudBrowserView) {
+  if (view?.platformCode !== 'FLIGGY' || view.fliggyTrafficEnabled !== true
+    || !view.binding?.propertyName?.trim() || view.latest?.status !== 'PARTIAL') return null
+  const traffic = view.latest.datasets?.FLIGGY_TRAFFIC as FliggyTraffic | undefined
+  const metrics = traffic?.data?.metrics
+  if (!traffic || !Array.isArray(metrics) || !metrics.length || metrics.length > fliggyTrafficFields.length
+    || typeof traffic.sourceUpdatedAt !== 'string' || !Number.isFinite(time(traffic.sourceUpdatedAt))
+    || day(time(traffic.sourceUpdatedAt)) !== traffic.businessDate) return null
+  const codes = new Set<string>()
+  for (const metric of metrics) {
+    const field = fliggyTrafficFields.find(([code]) => code === metric?.code)
+    if (!field || codes.has(metric.code) || ![metric.own, metric.peer].every(value =>
+      Number.isFinite(value) && value >= 0 && value <= (field[2] === '%' ? 100 : Number.MAX_SAFE_INTEGER))
+      || (field[2] === '人' && !Number.isSafeInteger(metric.own))) return null
+    codes.add(metric.code)
+  }
+  return traffic
+}
+
 export const douyinHomeFields = [
   ['dealAmount', '成交金额', '元'], ['dealRoomNights', '成交间夜', '间夜'],
   ['redeemedAmount', '核销金额', '元'], ['redeemedRoomNights', '核销间夜', '间夜'],
@@ -24,6 +53,30 @@ export function douyinHome(view?: OtaCloudBrowserView) {
   if (!home?.data || typeof home.sourceUpdatedAt !== 'string' || !Number.isFinite(time(home.sourceUpdatedAt))
     || day(time(home.sourceUpdatedAt)) !== home.businessDate) return null
   return douyinHomeFields.every(([key]) => Number.isFinite(home.data[key]) && home.data[key] >= 0) ? home : null
+}
+
+type DouyinOrders = {
+  businessDate: string; observedAt: string; status: string; paginationComplete: boolean
+  data: { orderCount: number; cancelledOrderCount?: number; netOrderCount?: number }
+}
+
+export function douyinOrders(view?: OtaCloudBrowserView, now = Date.now()) {
+  if (view?.douyinOrdersEnabled !== true || !Number.isFinite(now)) return null
+  const home = douyinHome(view)
+  const orders = view.latest?.datasets?.DOUYIN_ORDERS as DouyinOrders | undefined
+  if (!home || !orders?.data || orders.businessDate !== home.businessDate
+    || orders.status !== 'COMPLETE' || orders.paginationComplete !== true) return null
+  const stamps = [home.sourceUpdatedAt, orders.observedAt, view.latest?.completedAt]
+  if (!stamps.every(stamp => typeof stamp === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/u.test(stamp)
+    && Number.isFinite(time(stamp)) && day(time(stamp)) === orders.businessDate)) return null
+  const [updated, observed, completed] = stamps.map(time)
+  if (updated > completed || observed > completed || completed > now) return null
+  const { orderCount, cancelledOrderCount, netOrderCount } = orders.data
+  const validCount = (value?: number): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+  if (!validCount(orderCount)) return null
+  if ((cancelledOrderCount !== undefined || netOrderCount !== undefined)
+    && (!validCount(cancelledOrderCount) || !validCount(netOrderCount) || cancelledOrderCount + netOrderCount !== orderCount)) return null
+  return { ...orders, historical: orders.businessDate !== day(now) }
 }
 
 export const boundCloudViews = (views: OtaCloudBrowserView[]) => views.filter(view =>
@@ -121,24 +174,30 @@ export const currentCloudDataView = (view: OtaCloudBrowserView, now = Date.now()
 
 export const cloudOperatingState = (view: OtaCloudBrowserView, now = Date.now()): CloudOperatingState | null => {
   if (!view.binding) return null
-  if (view.platformCode === 'FLIGGY')
-    return { tone: 'warning', label: '登录采集 · 经营数据待适配' }
   if (view.platformCode === 'CTRIP') {
     const state = ctripCloudState(view, now)
     return state ? { ...state, label: `登录采集 · ${state.label}` } : null
   }
-  if (view.platformCode !== 'MEITUAN' && view.platformCode !== 'DOUYIN') return null
+  if (view.platformCode !== 'MEITUAN' && view.platformCode !== 'DOUYIN' && view.platformCode !== 'FLIGGY') return null
   if (view.status === 'UNAVAILABLE') return { tone: 'error', label: '登录采集 · 云端连接异常' }
   if (view.status === 'STORE_MISMATCH') return { tone: 'error', label: '登录采集 · 门店不匹配' }
   if (view.status === 'STORE_CONFIRMATION_REQUIRED' || !view.binding.propertyName?.trim()) return meituanPendingState(view)
   if (view.status === 'LOGIN_REQUIRED' || view.status === 'STORE_UNVERIFIED')
     return { tone: 'warning', label: '登录采集 · 等待登录核对' }
+  if (view.platformCode === 'FLIGGY' && view.fliggyTrafficEnabled !== true)
+    return { tone: 'warning', label: '登录采集 · 经营数据待适配' }
   if (view.busy || view.status === 'COLLECTING') return { tone: 'info', label: '登录采集 · 正在读取' }
   if (view.status === 'COLLECTION_FAILED' || view.latest?.status === 'COLLECTION_FAILED')
     return { tone: 'error', label: '登录采集 · 本次采集失败' }
+  if (view.platformCode === 'FLIGGY') {
+    const traffic = fliggyTraffic(view)
+    if (!traffic) return { tone: 'warning', label: '登录采集 · 待手动读取飞猪流量' }
+    return { tone: 'info', label: '登录采集 · ' + traffic.businessDate + ' 飞猪流量（部分）' }
+  }
   if (view.platformCode === 'DOUYIN') {
     const home = douyinHome(view)
-    if (!home) return { tone: 'warning', label: '登录采集 · 待手动读取经营汇总' }
+    if (!home) return { tone: 'warning', label: '登录采集 · 待手动读取经营汇总' + (view.douyinOrdersEnabled ? '与订单' : '') }
+    if (douyinOrders(view, now)) return { tone: 'info', label: '登录采集 · ' + home.businessDate + ' 经营汇总与订单（部分）' }
     return { tone: 'info', label: '登录采集 · ' + home.businessDate + ' 经营汇总' }
   }
   const completed = time(view.latest?.completedAt)

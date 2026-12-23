@@ -211,3 +211,130 @@ test('Collection fails closed until official visible identity and UI contract ar
     binding: { state: 'READY', nativeHotelId: '12345', propertyName: 'Hotel' },
     businessDate: '2026-02-30' }), /FLIGGY_DATA_DATE_INVALID/u)
 })
+
+const pilot = { tenantId: '10000000-0000-4000-8000-000000000001',
+  hotelId: '6a3cc0e8-7915-45dd-abe2-52aba7ae6ab9', platformCode: 'FLIGGY', store: { code: '009' } }
+const known = { state: 'READY', nativeHotelId: '5628079554', propertyName: '四方馆·S酒店(贵阳花果园白宫店)' }
+const boardUrl = 'https://hotel.fliggy.com/ebooking/hotelBaseInfoUv.htm#/ebk-sycm/dataCenter/operatingData'
+const businessDate = '2026-12-24'
+const now = () => new Date('2026-12-24T12:14:02+08:00')
+const sample = (page, options = {}) => collectFliggyData({
+  page, pilot, businessDate, binding: known, assertScope: async () => {}, now, ...options,
+})
+
+function fixture({ hid = known.nativeHotelId, heading = true, foreignFrame = false, oldRequest = false,
+  period = '0', startAtHome = false, time = '2026/12/24 12:13:26', panelTime = '2026/12/24 12:13',
+  conflicts = false, switched = false, disagree = false, duplicate = false } = {}) {
+  const origin = 'https://hotel.fliggy.com/ebooking/'
+  let location = startAtHome ? origin : boardUrl
+  let selected = '今日', menu = false, visible = heading
+  const browser = new EventEmitter(), actions = [], frame = { url: () => location }, pending = []
+  const count = value => ({ indexCode: 3, indexText: '线上预订人数', indexValue: value, invalid: false })
+  const board = { moduleData: { selfIndexInfoList: [count(0)], opponentIndexInfoList: [count(1.5)],
+    selfCRList: [], opponentCRList: [], private: 'blocked' } }
+  const emit = (type, id, data) => {
+    const path = type === 'traffic' ? 'board/queryTrafficInfo.do' : 'data/queryDataLatestTime.do'
+    const url = () => origin + 'operation/' + path + '?hid=' + id + '&dateSelectorType=' + period
+      + (type === 'time' ? '&dataType=2' : '')
+    const request = { method: () => 'GET', resourceType: () => 'xhr', url,
+      frame: () => foreignFrame ? { url: frame.url } : frame }
+    if (!oldRequest) browser.emit('request', request)
+    const response = { request: () => request, url, status: () => 200,
+      headers: () => ({ 'content-type': 'application/json' }),
+      body: async () => Buffer.from(JSON.stringify({ success: true, status: '200', data })) }
+    for (const item of pending) if (item.check(response)) item.resolve(response)
+  }
+  const choose = name => {
+    actions.push(name)
+    selected = name
+    if (name === '今日') {
+      if (conflicts) emit('traffic', '678', board)
+      emit('traffic', hid, board)
+      emit('time', hid, time)
+      if (switched) visible = false
+      for (const item of pending.splice(0)) item.reject(new Error('missing'))
+    }
+  }
+  const panel = {
+    getByRole: (_, options) => ({
+      count: async () => options ? 1 : 4,
+      isChecked: async () => selected === options.name && !(disagree && selected === '今日' && actions.length),
+      click: async () => choose(options.name),
+    }),
+    innerText: async () => '流量数据概览\n数据更新时间\n' + panelTime + '\nAPP流量转化\n浏览转化率\n预订转化率',
+    locator: () => panel,
+  }
+  browser.url = frame.url
+  browser.mainFrame = () => frame
+  browser.locator = () => ({ first: () => ({ isVisible: async () => false }) })
+  browser.getByText = name => ({ filter: () => ({
+    count: async () => name === known.propertyName ? duplicate ? 2 : 1 : Number(menu),
+    evaluate: async () => visible,
+    click: async () => {
+      actions.push(name)
+      if (name === '数据中心') menu = true
+      if (name === '经营数据' && menu) location = boardUrl
+    },
+    waitFor: async () => {}, locator: () => panel,
+  }) })
+  browser.getByRole = () => ({ getAttribute: async () => 'true' })
+  browser.waitForURL = async target => assert.equal(location, target)
+  browser.waitForResponse = check => new Promise((resolve, reject) => pending.push({ check, resolve, reject }))
+  return { browser, actions }
+}
+
+test('009 enters only through official visible menus and requires both fresh company responses for the same hotel', async () => {
+  const { browser, actions } = fixture({ startAtHome: true })
+  assert.deepEqual(await inspectFliggyBinding(browser, pilot), known)
+  assert.deepEqual(actions, ['数据中心', '经营数据', '昨日', '今日'])
+  assert.equal(browser.listenerCount('request'), 0)
+  for (const changed of [{ store: { code: '008' } }, { tenantId: 'unknown' }, { hotelId: 'unknown' }, { platformCode: 'DOUYIN' }]) {
+    const other = fixture()
+    assert.equal((await inspectFliggyBinding(other.browser, { ...pilot, ...changed })).state, 'STORE_UNVERIFIED')
+    assert.deepEqual(other.actions, [])
+  }
+  for (const variant of [{ heading: false }, { hid: '9999' }, { foreignFrame: true },
+    { period: '1' }, { oldRequest: true }, { switched: true }, { conflicts: true }, { duplicate: true }, { disagree: true }]) {
+    const invalid = fixture(variant)
+    assert.equal((await inspectFliggyBinding(invalid.browser, pilot)).state, 'STORE_UNVERIFIED')
+    assert.equal(invalid.browser.listenerCount('request'), 0)
+  }
+})
+
+test('009 saves only projected today traffic, preserving zero and never calling it a complete order result', async () => {
+  const { browser } = fixture()
+  let checks = 0
+  const result = await sample(browser, { assertScope: async () => { checks++ } })
+  assert.equal(checks, 2)
+  assert.deepEqual(result, { status: 'PARTIAL', readyForAlerts: false, completedAt: now().toISOString(),
+    datasets: { FLIGGY_TRAFFIC: { businessDate, sourceUpdatedAt: '2026-12-24T12:13:26+08:00',
+      data: { metrics: [{ code: 'ONLINE_BOOKING_PEOPLE', own: 0, peer: 1.5 }] } } },
+    missing: ['orders', 'reviews'] })
+  await assert.rejects(sample(browser, { assertScope: async () => {
+    if (++checks === 4) throw new Error('OTA_CLOUD_STORE_CHANGED')
+  } }), /OTA_CLOUD_STORE_CHANGED/)
+  await assert.rejects(sample(browser, { businessDate: '2026-12-23' }), /DATE_INVALID/)
+  await assert.rejects(sample(browser, { binding: { ...known, propertyName: 'Other' } }), /SCOPE_UNVERIFIED/)
+  for (const time of ['2026/12/24 12:35', '2026/12/24 09:00', '2026/12/24', '2026/12/23 23:59']) {
+    await assert.rejects(sample(fixture({ time }).browser), /TIME_UNVERIFIED/)
+  }
+  await assert.rejects(sample(fixture({ panelTime: '2026/12/23 12:13' }).browser), /TIME_UNVERIFIED/)
+})
+
+test('009 consumes only its own fresh preflight read and refuses a sample that ages out while checking scope', async () => {
+  const { browser, actions } = fixture()
+  const assertScope = async () => assert.deepEqual(await inspectFliggyBinding(browser, pilot), known)
+  await sample(browser, { assertScope })
+  // One scope check before and one after the read, with no extra period change in between.
+  assert.deepEqual(actions, ['昨日', '今日', '昨日', '今日'])
+  await sample(browser)
+  assert.deepEqual(actions.slice(4), ['昨日', '今日'])
+  let clock = now()
+  await assert.rejects(sample(browser, { now: () => clock, assertScope: async preflight => {
+    if (!preflight) clock = new Date('2026-12-24T13:44:00+08:00')
+  } }), /TIME_UNVERIFIED/)
+  const other = fixture()
+  other.browser.url = () => 'https://example.org/ebooking/'
+  await assert.rejects(sample(other.browser), /SCOPE_UNVERIFIED/)
+  assert.deepEqual(other.actions, [])
+})

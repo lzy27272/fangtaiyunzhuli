@@ -5,7 +5,7 @@ import { commandOtaCloudBrowser, fillOtaCloudLogin, listOtaCloudAccounts, loadOt
 import { previousDayGoodCount } from './otaReviewDashboard'
 import { MeituanMetricCards, type MeituanCardDataset } from './MeituanMetricCards'
 import { CtripTrafficSummary, ctripNumber } from './CtripTrafficSummary'
-import { douyinHome, douyinHomeFields } from '../domain/cloudOperatingData'
+import { douyinHome, douyinHomeFields, douyinOrders, fliggyTraffic, fliggyTrafficFields } from '../domain/cloudOperatingData'
 
 const LABELS: Record<string, string> = {
   NOT_CONNECTED: '待核对云端登录', CHECKING_LOGIN: '正在核对已有登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
@@ -38,6 +38,12 @@ const ERRORS: Record<string, string> = {
   CTRIP_DATA_DATE_MISMATCH: '携程返回的数据日期与请求日期不一致，未采用。',
   CTRIP_DATA_PROVIDER_REJECTED: '携程暂未接受读取，请核对官方页面登录状态。',
   CTRIP_DATA_READ_FAILED: '携程数据未能完整读取，请稍后重试。',
+  FLIGGY_DATA_BINDING_UNVERIFIED: '请先核对飞猪官方门店，再读取流量。',
+  FLIGGY_DATA_SCOPE_UNVERIFIED: '飞猪页面门店暂未核实，请重新核对登录与门店。',
+  FLIGGY_DATA_SCOPE_MISMATCH: '飞猪页面与绑定门店不一致，已停止读取。',
+  FLIGGY_DATA_PAGE_UNVERIFIED: '未读取到飞猪流量看板，请核对官方登录后重试。',
+  FLIGGY_DATA_PERIOD_UNVERIFIED: '飞猪流量统计日期待核实，本次数据未采用。',
+  FLIGGY_DATA_TIME_UNVERIFIED: '飞猪流量更新时间待核实，本次数据未采用。',
   DOUYIN_DATA_BINDING_UNVERIFIED: '抖音官方门店身份仍待核对，当前数据未采用。',
   DOUYIN_DATA_SCOPE_MISMATCH: '抖音来源门店与本店不同，已停止读取。',
   DOUYIN_DATA_SCOPE_UNVERIFIED: '抖音来源缺少可核对的门店标识，当前数据未采用。',
@@ -113,21 +119,50 @@ export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
   </div>
 }
 
-function DouyinHomeSummary({ view }: { view: OtaCloudBrowserView }) {
-  const home = douyinHome(view)
-  if (!home) return <p>{view.status === 'COLLECTING' ? '正在读取抖音经营汇总…' : '核对抖音门店后可手动读取经营汇总。订单和评价明细待核验。'}</p>
-  const sourceTime = new Date(home.sourceUpdatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+function FliggyTrafficSummary({ view }: { view: OtaCloudBrowserView }) {
+  const traffic = fliggyTraffic(view)
+  if (!traffic) return <p>{view.status === 'COLLECTING' ? '正在读取飞猪流量…' : '核对飞猪门店后可手动读取流量。'}</p>
+  const sourceTime = new Date(traffic.sourceUpdatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
   return <div className="ota-cloud-results">
-    <h5>抖音经营汇总 · {home.businessDate}</h5>
-    <p>{view.status === 'COLLECTION_FAILED' ? '本次读取失败，以下为上次结果。' : ''}平台更新于 {sourceTime}（北京时间）。订单和评价明细待核验。</p>
-    <dl>{douyinHomeFields.map(([key, name, unit]) =>
-      <div key={key}><dt>{name}</dt><dd>{unit === '元' ? home.data[key].toFixed(2) : home.data[key]}{unit}</dd></div>)}</dl>
+    <h5>飞猪流量 · {traffic.businessDate} · 部分采集</h5>
+    <p>{view.status === 'COLLECTION_FAILED' ? '本次读取失败，以下为上次结果。' : ''}平台更新于 {sourceTime}（北京时间）。线上预订人数按人统计，订单数尚未核验。</p>
+    <dl>{fliggyTrafficFields.map(([code, name, unit]) => {
+      const metric = traffic.data.metrics.find(item => item.code === code)
+      return <div key={code}><dt>{name}</dt><dd>{metric ? <>本店 {metric.own}{unit} · 同行 {metric.peer}{unit}</> : '—'}</dd></div>
+    })}</dl>
   </div>
 }
 
-export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
+function DouyinHomeSummary({ view, now }: { view: OtaCloudBrowserView; now: number }) {
+  const home = douyinHome(view)
+  if (!home && view.douyinOrdersEnabled === true) return <p>{view.status === 'COLLECTING'
+    ? '正在读取抖音经营汇总与订单…' : '核对抖音门店后可手动读取经营汇总与订单，按北京时间统计今日申请的预订。'}</p>
+  if (!home) return <p>{view.status === 'COLLECTING' ? '正在读取抖音经营汇总…' : '核对抖音门店后可手动读取经营汇总。订单和评价明细待核验。'}</p>
+  const orders = douyinOrders(view, now)
+  const sourceTime = new Date(home.sourceUpdatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+  return <div className="ota-cloud-results">
+    <h5>抖音经营汇总 · {home.businessDate}</h5>
+    <p>{view.status === 'COLLECTION_FAILED' ? '本次读取失败，以下为上次结果。' : ''}平台更新于 {sourceTime}（北京时间）。{orders ? '部分采集，评价待核验。' : '订单和评价明细待核验。'}</p>
+    <dl>{douyinHomeFields.map(([key, name, unit]) =>
+      <div key={key}><dt>{name}</dt><dd>{unit === '元' ? home.data[key].toFixed(2) : home.data[key]}{unit}</dd></div>)}</dl>
+    {orders && <section>
+      <h5>抖音预订订单 · {orders.businessDate}{orders.historical ? ' · 历史记录' : ''}</h5>
+      <p>按申请时间统计，采集于 {new Date(orders.observedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })}（北京时间）。</p>
+      <dl>
+        <div><dt>预订订单数</dt><dd>{orders.data.orderCount}笔</dd></div>
+        {orders.data.cancelledOrderCount !== undefined && <>
+          <div><dt>已取消订单</dt><dd>{orders.data.cancelledOrderCount}笔</dd></div>
+          <div><dt>净订单数</dt><dd>{orders.data.netOrderCount}笔</dd></div>
+        </>}
+      </dl>
+    </section>}
+  </div>
+}
+
+export function DataSummary({ view, now = Date.now() }: { view: OtaCloudBrowserView; now?: number }) {
+  if (view.platformCode === 'FLIGGY' && view.fliggyTrafficEnabled === true) return <FliggyTrafficSummary view={view} />
   if (view.platformCode === 'CTRIP') return <CtripCloudDataSummary view={view} />
-  if (view.platformCode === 'DOUYIN') return <DouyinHomeSummary view={view} />
+  if (view.platformCode === 'DOUYIN') return <DouyinHomeSummary view={view} now={now} />
   if (view.platformCode !== 'MEITUAN') return <OtherCloudDataSummary />
   if (!view.latest) return <p>{view.status === 'COLLECTING' ? '正在试采美团数据，完成后将显示结果。' : '尚无云端采集结果。'}</p>
   return <div className="ota-cloud-results">
@@ -172,6 +207,10 @@ const cloudSessionActive = (view: OtaCloudBrowserView, now: number) => {
 }
 const cloudInteractionReady = (view: OtaCloudBrowserView, opened: boolean, canConfigure: boolean, now: number) =>
   canConfigure && opened && cloudSessionActive(view, now)
+
+const canReadFliggyTraffic = (view: OtaCloudBrowserView) =>
+  view.platformCode === 'FLIGGY' && view.fliggyTrafficEnabled === true && !!view.binding?.propertyName?.trim()
+    && !view.busy && !view.lastErrorCode && (view.status === 'READY' || view.status === 'PARTIAL')
 
 const canReadDouyinHome = (view: OtaCloudBrowserView) =>
   view.platformCode === 'DOUYIN' && !!view.binding?.propertyName?.trim() && !view.busy && !view.lastErrorCode
@@ -365,6 +404,8 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
 
   async function command(action: string, input?: unknown) {
     if (sending.current) return
+    if (action === 'collect' && view.platformCode === 'FLIGGY'
+      && (!cloudInteractionReady(view, opened, canConfigure, Date.now()) || !canReadFliggyTraffic(view))) return
     if (action === 'collect' && view.platformCode === 'DOUYIN'
       && (!cloudInteractionReady(view, opened, canConfigure, Date.now()) || !canReadDouyinHome(view))) return
     if (action === 'input' && !interactionReady) {
@@ -403,7 +444,11 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
         setView(result)
         next = nextMeituanAction(next, result)
       }
-      if (action === 'close') { setOpened(false); setFrame(''); setText(''); setConnectionLost(false) }
+      if (action === 'close') {
+        hadInteractiveSession.current = false
+        points.current = []
+        setOpened(false); setFrame(''); setText(''); setFillNotice(''); setConnectionLost(false)
+      }
       if (action !== 'close' && action !== 'open' && !cloudSessionActive(result, Date.now())) {
         setOpened(false); setFrame(''); setText(''); setConnectionLost(true); points.current = []
       }
@@ -489,13 +534,14 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     ? Math.max(0, Math.ceil((Date.parse(view.expiresAt) - now) / 1000)) : null
   const remainingLabel = remainingSeconds == null ? '剩余时间待获取'
     : `${Math.floor(remainingSeconds / 60)}分${String(remainingSeconds % 60).padStart(2, '0')}秒`
+  const fliggyTrial = view.platformCode === 'FLIGGY' && view.fliggyTrafficEnabled === true
   return <section className="ota-cloud-store">
     <div className="ota-cloud-heading"><h4>{view.label}</h4><span role="status">{LABELS[view.status] ?? '等待核对'}</span></div>
     {meituan ? <MeituanProgress view={view} /> : null}
-    {view.platformCode === 'FLIGGY' ? <p>登录接入测试中，经营数据采集待适配。可以在官方页面完成登录与门店核对。</p> : null}
+    {view.platformCode === 'FLIGGY' && !fliggyTrial ? <p>登录接入测试中，经营数据采集待适配。可以在官方页面完成登录与门店核对。</p> : null}
     {view.binding ? <p>已绑定官方门店「{view.binding.propertyName}」。{view.status === 'STORE_MISMATCH'
       ? '请在官方页面切换回该店后重新核对。'
-      : view.platformCode === 'DOUYIN' ? ''
+      : view.platformCode === 'DOUYIN' || view.platformCode === 'FLIGGY' ? ''
       : view.automationEnabled ? '关闭交互窗口后按计划采集。登录失效时请重新登录。' : '可在云端窗口发起手动采集。'}</p> : null}
     {view.controlledByOther ? <p role="status">另一位管理员正在操作本店，请等待对方关闭窗口。</p> : null}
     <AutomaticAttempt view={view} />
@@ -506,7 +552,8 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
         <button type="button" disabled={busy || view.busy} onClick={() => void command('inspect')}>{meituan ? '重新核对并试采' : '核对登录与门店'}</button>
         {view.status === 'LOGIN_REQUIRED' && credentialsConfigured !== false ? <button type="button" disabled={busy || view.busy} onClick={() => void fillSavedLogin()}>填写已保存账号</button> : null}
         {view.platformCode === 'CTRIP' ? <button type="button" disabled={busy || view.busy || !view.binding || !['READY', 'PARTIAL', 'COLLECTION_FAILED'].includes(view.status)} onClick={() => void command('collect')}>立即云端采集</button> : null}
-        {view.platformCode === 'DOUYIN' && view.binding ? <button type="button" disabled={busy || !canReadDouyinHome(view)} onClick={() => void command('collect')}>读取抖音经营汇总</button> : null}
+        {fliggyTrial && view.binding?.propertyName?.trim() ? <button type="button" disabled={busy || !canReadFliggyTraffic(view)} onClick={() => void command('collect')}>读取飞猪流量</button> : null}
+        {view.platformCode === 'DOUYIN' && view.binding ? <button type="button" disabled={busy || !canReadDouyinHome(view)} onClick={() => void command('collect')}>{view.douyinOrdersEnabled === true ? '读取抖音经营汇总与订单' : '读取抖音经营汇总'}</button> : null}
         <button type="button" disabled={busy || (meituan && view.busy)} onClick={() => void command('close')}>关闭云端窗口</button>
       </> : null}
     </div> : <p>请由平台管理员完成首次登录；您可以查看本门店采集结果。</p>}
@@ -524,9 +571,10 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     {error ? <p className="error" role="alert">{error}</p> : null}
     {fillNotice && view.status === 'LOGIN_REQUIRED' ? <p role="status">{fillNotice}</p> : null}
     {view.lastErrorCode && !(meituan && view.status === 'STORE_MISMATCH') ? <p className="warning">{ERRORS[view.lastErrorCode] ?? `待处理：${view.lastErrorCode}`}</p> : null}
-    {view.platformCode === 'DOUYIN' && <DataSummary view={view} />}
+    {(view.platformCode === 'DOUYIN' || fliggyTrial) && <DataSummary view={view} />}
     {interactionReady ? <div className="ota-cloud-remote">
       <p>这是服务器上的官方页面。点击画面中的输入框后，在下方输入文字；验证码、扫码和滑块由您本人完成。仅用于登录与核对，勿进行订单或价格操作。</p>
+      {view.platformCode === 'FLIGGY' && view.status === 'LOGIN_REQUIRED' && <p>飞猪分两步登录。点击「下一步」后，可再次点「填写已保存账号」。如验证框无响应，请先关闭云端窗口再重新打开，避免连续提交。看到酒店工作台后点「核对登录与门店」。</p>}
       <div className="ota-cloud-actions"><button type="button" onClick={() => setZoom(value => !value)}>{zoom ? '适应屏幕' : '放大画面'}</button>
         <button type="button" disabled={busy || view.busy || !interactionReady} onClick={() => void command('input', { type: 'scroll', delta: -500 })}>页面上翻</button>
         <button type="button" disabled={busy || view.busy || !interactionReady} onClick={() => void command('input', { type: 'scroll', delta: 500 })}>页面下翻</button></div>
@@ -547,7 +595,7 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
       </div>
       <small>交互窗口最长20分钟；关闭网页不会删除云端登录资料。遇到验证码不自动绕过。</small>
     </div> : null}
-    {view.platformCode !== 'DOUYIN' && <>
+    {view.platformCode !== 'DOUYIN' && !fliggyTrial && <>
       <DataSummary view={view} />
       <small>昨日 / 当月好评转化率、可比竞对报价及自动预警，须完成真实数据验收后启用；缺失数据不会显示为0。</small>
     </>}

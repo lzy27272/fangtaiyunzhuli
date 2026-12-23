@@ -7,6 +7,23 @@ import { DOUYIN_CLOUD_PORTAL, inspectDouyinBinding, douyinCloudFirstPartyAllowed
 
 const binding = { poiId: '123456', propertyName: '合成测试酒店' }
 const homeTime = new Date('2026-12-23T15:32:30Z')
+test('Douyin orders pilot and hotel booking resources are limited to reviewed scope', async () => {
+  const { douyinOrdersEnabled } = await import('../../../tools/uat/ota-cloud-browser.mjs')
+  const { CLOUD_PILOTS } = await import('../../../tools/uat/ota-cloud-browser-policy.mjs')
+  const hotel = CLOUD_PILOTS.find(row => row.hotelCode === '009')
+  const pilot = { ...hotel, platformCode: 'DOUYIN', store: { code: '009' } }
+  assert.equal(douyinOrdersEnabled(pilot), true)
+  for (const change of [{ tenantId: 'other' }, { hotelId: 'other' }, { store: { code: '010' } }, { platformCode: 'FLIGGY' }]) {
+    assert.equal(douyinOrdersEnabled({ ...pilot, ...change }), false)
+  }
+  const entry = 'https://lf6-cdn2-tos.bytegoofy.com/gftar/ls/fulfillment_mono/fulfillment_manage_workbench/1.0.1.4125/html/main/index.html'
+  assert.equal(douyinCloudNetworkAllowed(entry), true)
+  assert.equal(douyinCloudNetworkAllowed(entry, 'POST'), false)
+  for (const url of [entry.replace('https:', 'http:'), entry.replace('.com/', '.com.invalid/'),
+    entry.replace('index.html', 'orders'), entry.replace('fulfillment_mono', 'other')]) {
+    assert.equal(douyinCloudNetworkAllowed(url), false)
+  }
+})
 const todayPanel = () => ({ period: '今天', stamp: '23:32 更新', values: [
   ['成交间夜', '6'], ['成交金额', '¥1,664.25'], ['核销金额', '￥0'], ['退款金额', '¥178'],
   ['商品访问人数', '39'], ['核销间夜', '0'],
@@ -221,4 +238,63 @@ test('a changed official store between page read and projection is rejected', as
     trigger: async () => page.emit('response', response({ frame, kind: 'REVIEW',
       root: { status_code: 0, data: { reviews: [], total_count: 0, has_more: false } } })) }),
   /DOUYIN_DATA_SCOPE_MISMATCH/)
+})
+
+const bookingScope = { businessDate: '2026-12-23', propertyName: binding.propertyName, accountId: '987654321' }
+const dayStart = Date.parse('2026-12-23T00:00:00+08:00') / 1000
+const bookingRow = (details = {}, flags = { is_cancel: false }) => JSON.stringify({
+  book_detail_info: { hotel_name: bookingScope.propertyName, poi_life_account_id: bookingScope.accountId,
+    book_id: '10001', book_apply_time: dayStart, ...details },
+  play_methods_v2: flags,
+})
+const bookingPage = (rows, pagination = {}) => ({
+  status_code: 0, BaseResp: { StatusCode: 0 },
+  data: { pagination: { page_index: 1, page_size: 20, total_count: rows.length, has_more: false, ...pagination },
+    data: rows },
+})
+
+test('Douyin booking day distinguishes a verified zero from missing or failed responses', async () => {
+  const { projectBookingDay } = await import('../../../tools/labs/ota-browser/douyin-cloud-data.mjs')
+  assert.deepEqual(projectBookingDay({ ...bookingScope, pages: [bookingPage([])] }),
+    { orderCount: 0, cancelledOrderCount: 0, netOrderCount: 0 })
+  for (const pages of [[], [{ ...bookingPage([]), status_code: 1 }],
+    [{ ...bookingPage([]), BaseResp: { StatusCode: 1 } }]]) {
+    assert.throws(() => projectBookingDay({ ...bookingScope, pages }))
+  }
+})
+
+test('Douyin booking day counts both Shanghai day boundaries across pages and excludes cancelled orders from net', async () => {
+  const { projectBookingDay } = await import('../../../tools/labs/ota-browser/douyin-cloud-data.mjs')
+  const pages = [
+    bookingPage([bookingRow({ book_id: '10002', book_apply_time: dayStart + 86399 }, { is_cancel: true })],
+      { page_size: 1, total_count: 2, has_more: true }),
+    bookingPage([bookingRow()], { page_index: 2, page_size: 1, total_count: 2 }),
+  ]
+  assert.deepEqual(projectBookingDay({ ...bookingScope, pages }),
+    { orderCount: 2, cancelledOrderCount: 1, netOrderCount: 1 })
+})
+
+test('Douyin booking day withholds cancellation and net counts if any order lacks the flag', async () => {
+  const { projectBookingDay } = await import('../../../tools/labs/ota-browser/douyin-cloud-data.mjs')
+  const pages = [bookingPage([bookingRow({}, { is_cancel: true }), bookingRow({ book_id: '10002' }, {})])]
+  assert.deepEqual(projectBookingDay({ ...bookingScope, pages }), { orderCount: 2 })
+})
+
+test('Douyin booking day rejects dates outside Shanghai business day and another hotel or account', async () => {
+  const { projectBookingDay } = await import('../../../tools/labs/ota-browser/douyin-cloud-data.mjs')
+  for (const details of [{ book_apply_time: dayStart - 1 }, { book_apply_time: dayStart + 86400 },
+    { hotel_name: '另一家测试酒店' }, { poi_life_account_id: '987654322' }]) {
+    const pages = [bookingPage([bookingRow(), bookingRow({ book_id: '10002', ...details })])]
+    assert.throws(() => projectBookingDay({ ...bookingScope, pages }))
+  }
+})
+
+test('Douyin booking day rejects duplicate orders and incomplete pagination', async () => {
+  const { projectBookingDay } = await import('../../../tools/labs/ota-browser/douyin-cloud-data.mjs')
+  const first = bookingPage([bookingRow()], { page_size: 1, total_count: 2, has_more: true })
+  const duplicate = bookingPage([bookingRow()], { page_index: 2, page_size: 1, total_count: 2 })
+  const skipped = bookingPage([bookingRow({ book_id: '10002' })], { page_index: 3, page_size: 1, total_count: 2 })
+  for (const pages of [[first], [first, duplicate], [first, skipped], [bookingPage([bookingRow()], { total_count: 2 })]]) {
+    assert.throws(() => projectBookingDay({ ...bookingScope, pages }))
+  }
 })

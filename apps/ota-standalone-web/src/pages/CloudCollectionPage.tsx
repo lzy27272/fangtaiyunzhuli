@@ -3,7 +3,7 @@ import { listOtaCloudAccounts, loadOtaCloudBrowsers, saveOtaCloudAccount,
   type OtaCloudAccountView, type OtaCloudBrowserView, type OtaCloudPlatformCode,
   type SimulationHotelView } from '../api/business'
 import { Icon, PlatformIcon } from '../components/ConsoleUi'
-import { cloudOperatingState, currentCloudDataView, douyinHome, verifiedMeituanToday } from '../domain/cloudOperatingData'
+import { cloudOperatingState, currentCloudDataView, douyinHome, douyinOrders, fliggyTraffic, verifiedMeituanToday } from '../domain/cloudOperatingData'
 import { OtaCloudBrowserPanel } from './OtaCloudBrowserPanel'
 import { ChannelHistoryPanel } from './ChannelHistoryPanel'
 import { previousDayGoodCount } from './otaReviewDashboard'
@@ -11,7 +11,8 @@ import { previousDayGoodCount } from './otaReviewDashboard'
 export type CollectionTab = 'overview' | 'config' | 'records' | 'settings'
 const PLATFORMS: OtaCloudPlatformCode[] = ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN']
 const NAMES: Record<OtaCloudPlatformCode, string> = { CTRIP: '携程', MEITUAN: '美团', FLIGGY: '飞猪', DOUYIN: '抖音' }
-const loginOnlyPlatform = (platformCode: OtaCloudPlatformCode) => platformCode === 'FLIGGY'
+const loginOnlyPlatform = (platformCode: OtaCloudPlatformCode, view?: OtaCloudBrowserView) =>
+  platformCode === 'FLIGGY' && view?.fliggyTrafficEnabled !== true
 const DATASETS: Record<string, string> = { TODAY: '今日经营', YESTERDAY: '昨日经营', LAST_7_DAYS: '近7天',
   LAST_30_DAYS: '近30天', BOOKING_HOURS: '预订时段', inventory: '房态', reviews: '评价', traffic: '流量',
   ordersByBooking: '预订订单', ordersByArrival: '入住订单', orders: '订单', REVIEW: '评价', ORDER: '订单' }
@@ -41,8 +42,13 @@ const jointMetricStatus = (view?: OtaCloudBrowserView) => {
 }
 const shanghaiDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
 const verifiedDatasets = (view?: OtaCloudBrowserView, nowMs = Date.now()) => {
-  if (!view?.binding?.propertyName?.trim() || !Number.isFinite(nowMs) || loginOnlyPlatform(view.platformCode)) return []
-  if (view.platformCode === 'DOUYIN') return douyinHome(view) ? ['手动读取经营汇总'] : []
+  if (!view?.binding?.propertyName?.trim() || !Number.isFinite(nowMs) || loginOnlyPlatform(view.platformCode, view)) return []
+  if (view.platformCode === 'FLIGGY') return fliggyTraffic(view) ? ['手动读取飞猪流量'] : []
+  if (view.platformCode === 'DOUYIN') {
+    const orders = douyinOrders(view, nowMs)
+    if (orders) return ['手动读取经营汇总', orders.historical ? '历史预订订单' : '预订订单（按申请时间）']
+    return douyinHome(view) ? ['手动读取经营汇总'] : []
+  }
   const completed = Date.parse(view.latest?.completedAt ?? '')
   if (!Number.isFinite(completed) || completed > nowMs + 60_000
     || nowMs - completed > 3 * 3600_000 || shanghaiDay(completed) !== shanghaiDay(nowMs)) return []
@@ -63,12 +69,12 @@ const verifiedDatasets = (view?: OtaCloudBrowserView, nowMs = Date.now()) => {
 const rowState = (row: ChannelRow, nowMs = Date.now()) => {
   if (row.hotel.lifecycleStatus === 'DELETED' || !row.hotel.collectionEnabled) return { text: '采集已停用', tone: 'muted' }
   if (row.accountError || row.cloudError) return { text: '状态读取失败', tone: 'error' }
-  if (loginOnlyPlatform(row.platformCode)) return { text: '登录接入测试中', tone: 'warning' }
   if (row.account?.enabled === false) return { text: '账号已停用', tone: 'muted' }
   if (row.view?.status === 'STORE_MISMATCH') return { text: '门店不匹配', tone: 'error' }
   if (row.view?.status === 'STORE_UNVERIFIED' || row.view?.status === 'STORE_CONFIRMATION_REQUIRED') return { text: '门店待核对', tone: 'warning' }
   if (row.view?.status === 'LOGIN_REQUIRED') return { text: '等待官方验证', tone: 'warning' }
   if (row.view?.status === 'UNAVAILABLE') return { text: '云端暂不可用', tone: 'error' }
+  if (loginOnlyPlatform(row.platformCode, row.view)) return { text: '登录接入测试中', tone: 'warning' }
   const completed = Date.parse(row.view?.latest?.completedAt ?? '')
   const failed = Date.parse(row.view?.lastAutomaticAttempt?.finishedAt ?? row.view?.lastAutomaticAttempt?.attemptedAt ?? '')
   if (row.view?.lastAutomaticAttempt?.status === 'FAILED'
@@ -172,20 +178,22 @@ function channelGroup(row: ChannelRow, state: ReturnType<typeof rowState>): Chan
   if (state.tone === 'ok') return 'READY'
   if (state.tone === 'error') return 'ATTENTION'
   if (state.tone === 'info' || /已停用/.test(state.text)) return 'OTHER'
-  if (loginOnlyPlatform(row.platformCode) || (!row.view?.binding && row.view?.status !== 'COLLECTION_FAILED')
+  if (loginOnlyPlatform(row.platformCode, row.view) || (!row.view?.binding && row.view?.status !== 'COLLECTION_FAILED')
     || /首次采集/.test(state.text)) return 'SETUP'
   return 'ATTENTION'
 }
 
 function lastTask(row: ChannelRow, joint: boolean) {
   const view = row.view
-  if (row.platformCode === 'DOUYIN' && !joint && !row.cloudError && view?.status !== 'UNAVAILABLE') {
-    const home = douyinHome(view)
+  const fliggyTrial = row.platformCode === 'FLIGGY' && view?.fliggyTrafficEnabled === true
+  if ((row.platformCode === 'DOUYIN' || fliggyTrial) && !joint && !row.cloudError && view?.status !== 'UNAVAILABLE') {
+    const summary = fliggyTrial ? fliggyTraffic(view) : douyinHome(view)
+    const label = fliggyTrial ? '手动读取飞猪流量' : douyinOrders(view) ? '手动读取经营汇总与订单' : '手动读取经营汇总'
     const result: Result = view?.status === 'COLLECTING' ? 'RUNNING' : view?.status === 'COLLECTION_FAILED' ? 'FAILED'
-      : home ? 'PARTIAL' : 'NONE'
+      : summary ? 'PARTIAL' : 'NONE'
     return { result, slot: '', tone: result === 'FAILED' ? 'error' : result === 'PARTIAL' ? 'warning' : 'muted',
       at: result === 'PARTIAL' ? view?.latest?.completedAt : undefined,
-      detail: result === 'PARTIAL' ? '手动读取经营汇总' : '仅支持手动读取经营汇总' }
+      detail: result === 'PARTIAL' ? label : '仅支持' + label }
   }
   const attempt = joint ? view?.lastMetricAttempt : view?.lastAutomaticAttempt
   const result: Result = row.cloudError || view?.status === 'UNAVAILABLE' ? 'UNKNOWN'
@@ -196,7 +204,7 @@ function lastTask(row: ChannelRow, joint: boolean) {
     : result === 'FAILED' || result === 'WRITE_FAILED' ? 'error' : 'muted'
   const at = attempt?.finishedAt ?? attempt?.attemptedAt
   const normal = view?.lastAutomaticAttempt
-  const detail = result === 'UNKNOWN' ? '读取失败' : loginOnlyPlatform(row.platformCode) ? '经营数据采集待适配'
+  const detail = result === 'UNKNOWN' ? '读取失败' : loginOnlyPlatform(row.platformCode, view) ? '经营数据采集待适配'
     : joint ? jointMetricStatus(view) ?? '未启用联合采集'
     : normal?.errorCode ?? (normal?.sources && Object.entries(normal.sources).map(([key, value]) =>
       (DATASETS[key] ?? key) + ' · ' + (sourceStatus[value?.status] ?? '待核验')).join('，'))
@@ -304,7 +312,7 @@ function CollectionChannels({ hotels, canConfigure, tab, onTabChange, initialHot
     setEditing({ hotelId: row.hotel.hotelId, platformCode: row.platformCode }); onTabChange('settings')
   }
   const backToList = () => {
-    if (active?.platformCode === 'MEITUAN' || active?.platformCode === 'DOUYIN') setRevision(value => value + 1)
+    if (active?.platformCode === 'MEITUAN' || active?.platformCode === 'DOUYIN' || active?.platformCode === 'FLIGGY') setRevision(value => value + 1)
     setSelected(null); setEditing(null); onTabChange('overview')
     const previous = returnScrollY.current
     if (previous !== null) window.requestAnimationFrame(() => window.scrollTo({ top: previous, behavior: 'instant' }))
@@ -399,8 +407,8 @@ function CollectionChannels({ hotels, canConfigure, tab, onTabChange, initialHot
       {visible.map(row => {
         const { task, state, hotel, platformCode, view } = row
         const verified = [...new Set(verifiedDatasets(view))].join('、')
-        const at = isRecords ? task.at : loginOnlyPlatform(platformCode) ? undefined : view?.latest?.completedAt
-        const detail = row.cloudError ? '状态待确认' : loginOnlyPlatform(platformCode) ? '经营数据采集待适配'
+        const at = isRecords ? task.at : loginOnlyPlatform(platformCode, view) ? undefined : view?.latest?.completedAt
+        const detail = row.cloudError ? '状态待确认' : loginOnlyPlatform(platformCode, view) ? '经营数据采集待适配'
           : verified || (view?.binding ? '暂无已核验数据' : view ? '待官方登录或核对' : '尚无云端会话')
         const login = canConfigure && hotel.collectionEnabled && !row.cloudError && view?.status === 'LOGIN_REQUIRED'
         return <article key={historyKey(row)} className="cw-line">

@@ -8,8 +8,8 @@ import { mkdirSync, lstatSync, realpathSync, readFileSync, readdirSync, writeFil
 import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
-import { inspectFliggyBinding, collectFliggyData } from '../labs/ota-browser/fliggy-cloud-adapter.mjs'
-import { inspectDouyinBinding, collectDouyinHome } from '../labs/ota-browser/douyin-cloud-data.mjs'
+import { inspectFliggyBinding, collectFliggyData, fliggyTrafficEnabled } from '../labs/ota-browser/fliggy-cloud-adapter.mjs'
+import { inspectDouyinBinding, collectDouyinHome, collectDouyinHomeWithOrders } from '../labs/ota-browser/douyin-cloud-data.mjs'
 import { projectMeituanLoginReviewSummary } from './meituan-login-review.mjs'
 import { collectMeituanBusiness, collectMeituanReviews } from '../labs/ota-browser/meituan-data-engine.mjs'
 import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
@@ -59,6 +59,8 @@ const matchesCtripBinding = (identity, expected, pilot) => validCtripBinding(ide
   && validCtripBinding(expected, pilot) && identity.hotelId === expected.hotelId
   && compactName(identity.propertyName) === compactName(expected.propertyName)
 const partnerPlatform = pilot => ['FLIGGY', 'DOUYIN'].includes(pilot?.platformCode)
+export const douyinOrdersEnabled = pilot => pilot?.platformCode === 'DOUYIN' && pilot.store?.code === '009'
+  && CLOUD_PILOTS.some(row => row.hotelCode === '009' && row.tenantId === pilot.tenantId && row.hotelId === pilot.hotelId)
 const nativeIdentity = (identity, pilot) => pilot.platformCode === 'CTRIP' ? identity?.hotelId
   : pilot.platformCode === 'FLIGGY' ? identity?.nativeHotelId : identity?.poiId
 const validBinding = (identity, pilot) => pilot.platformCode === 'MEITUAN' ? validMeituanIdentity(identity)
@@ -177,7 +179,7 @@ export const cloudBrowserEnvironment = (environment = process.env) => Object.fro
     .filter(key => environment[key]).map(key => [key, environment[key]]),
 )
 export const inspectCloudHotel = async (page, pilot) => {
-  if (pilot.platformCode === 'FLIGGY') return inspectFliggyBinding(page)
+  if (pilot.platformCode === 'FLIGGY') return inspectFliggyBinding(page, pilot)
   if (pilot.platformCode === 'DOUYIN') return inspectDouyinBinding(page)
   if (!cloudNetworkAllowed(pilot.platformCode, page.url())) return { state: 'LOGIN_REQUIRED' }
   if (pilot.platformCode === 'MEITUAN' && pilot.store) return inspectMeituanBinding(page)
@@ -259,8 +261,12 @@ const meituanDataCenter = async page => {
 
 export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress, liveOnly,
   includeCompetition, includeYesterdayExposure }) => {
-  if (pilot.platformCode === 'FLIGGY') return collectFliggyData({ page, binding, assertScope })
-  if (pilot.platformCode === 'DOUYIN') return collectDouyinHome({ page, binding, assertScope })
+  if (pilot.platformCode === 'FLIGGY') return collectFliggyData({ page, pilot, binding, assertScope,
+    businessDate: shanghaiDay(Date.now()) })
+  if (pilot.platformCode === 'DOUYIN') {
+    const read = douyinOrdersEnabled(pilot) ? collectDouyinHomeWithOrders : collectDouyinHome
+    return read({ page, binding, assertScope })
+  }
   if (pilot.platformCode === 'CTRIP') return collectCtripData({ page, hotelId: binding.hotelId,
     profileId, assertScope, progress, liveOnly, includeCompetition, includeYesterdayExposure, maxPages: 300 })
   const frame = await meituanDataCenter(page)
@@ -439,6 +445,8 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
       viewport: CLOUD_VIEWPORT, busy: Boolean(session?.collecting || (!session && locks.has(key))),
       lastErrorCode: session?.error ?? null, progress: session?.progress ?? null,
       binding: saved?.binding ?? null, latest: saved?.latest ?? null,
+      ...(fliggyTrafficEnabled(pilot) ? { fliggyTrafficEnabled: true } : {}),
+      ...(douyinOrdersEnabled(pilot) ? { douyinOrdersEnabled: true } : {}),
       candidate: owned && session?.status === 'STORE_CONFIRMATION_REQUIRED'
         ? { propertyName: session.candidate.propertyName } : null,
       lastAutomaticAttempt: saved?.lastAutomaticAttempt ?? null,

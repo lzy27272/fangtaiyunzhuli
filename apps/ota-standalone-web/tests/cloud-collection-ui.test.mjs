@@ -31,7 +31,8 @@ const { verifiedDatasets, rowState, accountUpsertFields, jointMetricStatus, last
   ['const accountUpsertFields =', 'export const accountUpsertFields ='],
 ], { '../domain/cloudOperatingData': cloudOperatingData, './otaReviewDashboard': reviewDashboard })
 const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, createCloudResponseGuard,
-  MeituanProgress, nextMeituanAction, canReadDouyinHome } = load('pages/OtaCloudBrowserPanel.tsx', [
+  MeituanProgress, nextMeituanAction, canReadDouyinHome, canReadFliggyTraffic } = load('pages/OtaCloudBrowserPanel.tsx', [
+  ['const canReadFliggyTraffic =', 'export const canReadFliggyTraffic ='],
   ['const canReadDouyinHome =', 'export const canReadDouyinHome ='],
   ['function MeituanProgress(', 'export function MeituanProgress('],
   ['function nextMeituanAction(', 'export function nextMeituanAction('],
@@ -240,6 +241,55 @@ test('Fliggy and Douyin ignore unrelated order and review data', () => {
   }
 })
 
+const fliggy = { platformCode: 'FLIGGY', fliggyTrafficEnabled: true, binding: { propertyName: '试点门店' },
+  status: 'PARTIAL', sessionId: 'interactive', latest: { status: 'PARTIAL', completedAt: '2026-12-10T16:07:00Z',
+    datasets: { FLIGGY_TRAFFIC: { businessDate: '2026-12-11', sourceUpdatedAt: '2026-12-10T16:05:00Z',
+      data: { metrics: [{ code: 'LIST_EXPOSURE', own: 123, peer: 120.5 }, { code: 'ONLINE_BOOKING_PEOPLE', own: 0, peer: 12.2 },
+        { code: 'BOOKING_CONVERSION', own: 0, peer: 6.82 }] } } } } }
+
+test('Fliggy traffic requires the server pilot flag and an idle verified store, with no automatic collection', () => {
+  assert.equal(canReadFliggyTraffic(fliggy), true)
+  assert.equal(canReadFliggyTraffic({ ...fliggy, status: 'READY' }), true)
+  for (const patch of [{ status: 'STORE_UNVERIFIED' }, { status: 'STORE_CONFIRMATION_REQUIRED' }, { status: 'STORE_MISMATCH' },
+    { status: 'LOGIN_REQUIRED' }, { status: 'COLLECTION_FAILED' }, { busy: true }, { lastErrorCode: 'FLIGGY_DATA_TIME_UNVERIFIED' },
+    { binding: null }, { binding: { propertyName: ' ' } }, { platformCode: 'DOUYIN' }, { fliggyTrafficEnabled: undefined },
+    { fliggyTrafficEnabled: false }]) assert.equal(canReadFliggyTraffic({ ...fliggy, ...patch }), false)
+  for (const action of ['open', 'inspect', 'bind']) assert.equal(nextMeituanAction(action, { ...fliggy, status: 'READY' }), null)
+  assert.equal(rowState({ hotel, platformCode: 'FLIGGY', view: { status: 'LOGIN_REQUIRED' } }).text, '等待官方验证')
+})
+
+test('Fliggy traffic is a partial read with source time, missing values, zero and booking people separate from orders', () => {
+  const row = { platformCode: 'FLIGGY', hotel: { ...hotel, hotelCode: '009' }, view: fliggy }
+  const html = renderToStaticMarkup(createElement(DataSummary, { view: fliggy }))
+  assert.match(html, /飞猪流量 · 2026-12-11 · 部分采集.*00:05:00（北京时间）.*订单数尚未核验/u)
+  assert.match(html, /列表页曝光人数<\/dt><dd>本店 123人 · 同行 120.5人/u)
+  assert.match(html, /详情页曝光人数<\/dt><dd>—/u)
+  assert.match(html, /线上预订人数<\/dt><dd>本店 0人 · 同行 12.2人/u)
+  assert.match(html, /预订转化率<\/dt><dd>本店 0% · 同行 6.82%/u)
+  assert.doesNotMatch(html, /已完整读取|经营数据采集待适配|自动采集|0笔/u)
+  assert.equal(rowState(row).text, '2026-12-11 飞猪流量（部分）')
+  assert.equal(verifiedDatasets(fliggy).join(','), '手动读取飞猪流量')
+  assert.equal(lastTask(row, false).result, 'PARTIAL')
+  assert.equal(lastTask(row, false).at, fliggy.latest.completedAt)
+  assert.equal(lastTask(row, true).result, 'NONE')
+  const failed = { ...fliggy, status: 'COLLECTION_FAILED' }
+  assert.match(renderToStaticMarkup(createElement(DataSummary, { view: failed })), /本次读取失败，以下为上次结果/u)
+  assert.equal(lastTask({ ...row, view: failed }, false).result, 'FAILED')
+})
+
+test('Fliggy does not render unbound, out-of-scope or invalid metrics', () => {
+  const traffic = fliggy.latest.datasets.FLIGGY_TRAFFIC
+  const snapshot = patch => ({ ...fliggy, latest: { ...fliggy.latest, datasets: { FLIGGY_TRAFFIC: { ...traffic, ...patch } } } })
+  const sample = traffic.data.metrics[0]
+  for (const invalid of [{ ...fliggy, fliggyTrafficEnabled: false }, { ...fliggy, binding: null },
+    snapshot({ businessDate: '2026-12-10' }), snapshot({ sourceUpdatedAt: 'bad' }),
+    ...[[], [sample, sample], [{ ...sample, own: 1.5 }], [{ ...sample, peer: null }], [{ ...sample, code: 'ORDERS' }],
+      [{ code: 'BROWSE_CONVERSION', own: 0, peer: 101 }]].map(metrics => snapshot({ data: { metrics } }))]) {
+    assert.equal(verifiedDatasets(invalid).length, 0)
+    assert.doesNotMatch(renderToStaticMarkup(createElement(DataSummary, { view: invalid })), /<dd>|Invalid Date/u)
+  }
+})
+
 const douyin = { platformCode: 'DOUYIN', sessionId: 'interactive', binding: { propertyName: '测试店' }, status: 'PARTIAL',
   latest: { status: 'PARTIAL', completedAt: '2026-12-10T16:07:00Z', datasets: { DOUYIN_HOME: {
     businessDate: '2026-12-11', sourceUpdatedAt: '2026-12-10T16:05:00Z',
@@ -285,6 +335,56 @@ test('Douyin withholds invalid, unbound or undated home snapshots without zero-f
     ...[null, '80', Infinity, -1, NaN].map(productVisitors => snapshot({ data: { ...home.data, productVisitors } }))]) {
     assert.equal(verifiedDatasets(invalid).length, 0)
     assert.doesNotMatch(renderToStaticMarkup(createElement(DataSummary, { view: invalid })), /<dd>|Invalid Date/u)
+  }
+})
+
+const orderReadTime = Date.parse('2026-12-11T00:10:00+08:00')
+const withDouyinOrders = (patch = {}) => ({ ...douyin, douyinOrdersEnabled: true,
+  latest: { ...douyin.latest, datasets: { ...douyin.latest.datasets, DOUYIN_ORDERS: {
+    status: 'COMPLETE', paginationComplete: true, businessDate: '2026-12-11', observedAt: '2026-12-10T16:06:00Z',
+    data: { orderCount: 12, cancelledOrderCount: 3, netOrderCount: 9 }, ...patch,
+  } } } })
+const renderOrders = (view, now = orderReadTime) => renderToStaticMarkup(createElement(DataSummary, { view, now }))
+
+test('Douyin order trial shows verified application counts separately from room nights and labels previous days', () => {
+  const view = withDouyinOrders()
+  const html = renderOrders(view)
+  assert.match(html, /成交间夜<\/dt><dd>3间夜.*抖音预订订单 · 2026-12-11.*按申请时间统计.*00:06:00（北京时间）/u)
+  assert.match(html, /预订订单数<\/dt><dd>12笔.*已取消订单<\/dt><dd>3笔.*净订单数<\/dt><dd>9笔/u)
+  assert.match(html, /部分采集/u)
+  assert.doesNotMatch(html, /已完整读取|历史记录|订单和评价明细待核验/u)
+  const row = { hotel: { ...hotel, hotelCode: '009' }, platformCode: 'DOUYIN', view }
+  assert.equal(rowState(row, orderReadTime).text, '2026-12-11 经营汇总与订单（部分）')
+  assert.equal(verifiedDatasets(view, orderReadTime).join(','), '手动读取经营汇总,预订订单（按申请时间）')
+  assert.equal(lastTask(row, false).result, 'PARTIAL')
+  assert.match(renderOrders(view, orderReadTime + 86400000), /抖音预订订单 · 2026-12-11 · 历史记录/u)
+  assert.equal(verifiedDatasets(view, orderReadTime + 86400000).join(','), '手动读取经营汇总,历史预订订单')
+  const zero = renderOrders(withDouyinOrders({ data: { orderCount: 0 } }))
+  assert.match(zero, /预订订单数<\/dt><dd>0笔/u)
+  assert.doesNotMatch(zero, /已取消订单|净订单数/u)
+})
+
+test('Douyin withholds invalid, unpaged, mismatched, out-of-time and out-of-pilot orders without hiding valid home data', () => {
+  const view = withDouyinOrders()
+  const cases = [{ ...view, douyinOrdersEnabled: false }, { ...douyin, douyinOrdersEnabled: true },
+    { ...view, latest: { ...view.latest, completedAt: '2026-12-10T16:11:00Z' } },
+    { ...view, latest: { ...view.latest, completedAt: undefined } },
+    ...[{ status: 'PARTIAL' }, { paginationComplete: false }, { paginationComplete: 1 }, { businessDate: '2026-12-10' },
+      ...['invalid', '2026-12-11', '2026-12-11T00:03:00', '2026-12-10T15:55:00Z', '2026-12-10T16:07:01Z']
+        .map(observedAt => ({ observedAt })),
+      ...[null, '0', NaN, Infinity, -1, 0.5, 2 ** 53].map(orderCount => ({ data: { orderCount } })),
+      ...[{ orderCount: 12, cancelledOrderCount: 1 }, { orderCount: 12, netOrderCount: 11 },
+        { orderCount: 12, cancelledOrderCount: -1, netOrderCount: 13 }, { orderCount: 12, cancelledOrderCount: 1, netOrderCount: 10 }]
+        .map(data => ({ data }))].map(withDouyinOrders)]
+  for (const invalid of cases) {
+    const html = renderOrders(invalid)
+    assert.match(html, /成交间夜<\/dt><dd>3间夜/u)
+    assert.doesNotMatch(html, /预订订单数|已取消订单|净订单数|Invalid Date/u)
+    assert.equal(verifiedDatasets(invalid, orderReadTime).join(','), '手动读取经营汇总')
+  }
+  for (const invalid of [{ ...view, binding: null }, { ...view, latest: { ...view.latest, status: 'COMPLETE' } },
+    { ...view, latest: { ...view.latest, datasets: { DOUYIN_ORDERS: view.latest.datasets.DOUYIN_ORDERS } } }]) {
+    assert.doesNotMatch(renderOrders(invalid), /<dd>/u)
   }
 })
 

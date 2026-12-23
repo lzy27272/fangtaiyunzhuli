@@ -138,12 +138,26 @@ export const douyinCloudFirstPartyAllowed = (raw, method = 'GET') => {
   return method === 'POST' && url.pathname === ROUTES.ORDER.path
 }
 
+const bookingReadPaths = new Set(['/napi/v1/auth/hasPermsBykey', '/life/trade_view/v1/workbench/hotel/query/count',
+  '/life/trade_view/v1/common/search_key/aggregate', '/life/trade_view/v1/common/book/query/product_list',
+  '/life/trade_view/v1/common/book/query/spu_list'])
+const bookingAssetAllowed = (url, method) => {
+  if (url.origin === ORIGIN && !url.username && !url.password && ['POST', 'OPTIONS'].includes(method)
+    && bookingReadPaths.has(url.pathname)) return true
+  if (method !== 'GET' || url.protocol !== 'https:' || url.port || url.username || url.password) return false
+  const prefix = url.hostname === 'lf6-cdn2-tos.bytegoofy.com' ? '/gftar/ls/'
+    : url.hostname === 'lf-static-dr.bytegoofy.com' ? '/obj/goofy/gftar/ls/' : null
+  return Boolean(prefix && url.pathname.startsWith(prefix)
+    && /^fulfillment_mono\/fulfillment_manage_workbench\/\d+(?:\.\d+){3}\/html\/main\/index\.html$/u.test(url.pathname.slice(prefix.length)))
+}
+
 // Exact dependencies observed on the official anonymous login page, 2026-12-10.
 export const douyinCloudNetworkAllowed = (raw, method = 'GET') => {
   let url
   try { url = new URL(raw) } catch { return false }
   if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false
   if (douyinCloudFirstPartyAllowed(raw, method)) return true
+  if (bookingAssetAllowed(url, method)) return true
   const staticHosts = ['lf-life-service-merchant.bytecdn.com', 'lf3-static.bytednsdoc.com',
     'lf-cdn-tos.bytescm.com', 'lf-c-flwb.bytetos.com', 'unpkg.byted-static.com']
   if (staticHosts.includes(url.hostname)) return method === 'GET'
@@ -252,6 +266,204 @@ export const collectDouyinHome = async ({ page, binding, assertScope, now = () =
     previous = panel
   }
   throw new Error('DOUYIN_DATA_HOME_UNVERIFIED')
+}
+
+const BOOKING_PATH = '/p/liteapp/fulfillment-workbench/hotel-book/list'
+const chinaDay = date => new Date(date.getTime() + 8 * 3600000).toISOString().slice(0, 10)
+const requireBooking = ok => { if (!ok) throw new Error('DOUYIN_DATA_ORDERS_UNVERIFIED') }
+
+const openBookings = async page => {
+  // Use the official home shortcut. The similarly named navigation item appears twice.
+  const entry = page.locator('div[class*="__menu-label--"]:visible')
+    .and(page.getByText('酒店预约处理', { exact: true }))
+  await entry.waitFor({ state: 'visible', timeout: 4500 })
+  requireBooking(await entry.count() === 1 && homeScope(page))
+  await entry.evaluate(element => element.click())
+  await page.waitForURL(url => url.origin === ORIGIN && url.pathname === BOOKING_PATH, { timeout: 6500 })
+}
+
+const chinaTime = value => {
+  if (!['number','string'].includes(typeof value) || !/^[1-9]\d{9}(?:\d{3})?$/u.test(String(value))) return NaN
+  return Number(value) * (String(value).length === 10 ? 1000 : 1)
+}
+const bookingNumber = value => {
+  const numeric = typeof value === 'string' && /^(?:0|[1-9]\d*)$/u.test(value) ? Number(value) : value
+  requireBooking(Number.isSafeInteger(numeric) && numeric >= 0)
+  return numeric
+}
+
+const bookingRows = (root, index) => {
+  const codes = [root?.status_code, root?.BaseResp?.StatusCode, root?.BaseResp?.status_code].filter(v => v !== undefined)
+  const pg = root?.data?.pagination, raw = root?.data?.data
+  requireBooking(codes.length && codes.every(c => c === 0 || c === '0') && pg && Array.isArray(raw))
+  const total = bookingNumber(pg.total_count), size = bookingNumber(pg.page_size)
+  const offset = (index - 1) * size
+  requireBooking(bookingNumber(pg.page_index) === index && size > 0 && size <= 100
+    && (index === 1 || offset < total) && raw.length === Math.min(size, total - offset)
+    && pg.has_more === (offset + raw.length < total))
+  const rows = raw.map(value => {
+    const row = typeof value === 'string' ? JSON.parse(value) : value
+    const info = row?.book_detail_info
+    requireBooking(typeof info?.book_id === 'string' && info.book_id.length > 0
+      && typeof info.hotel_name === 'string' && poiId(info.poi_life_account_id))
+    return { id: info.book_id, hotel: info.hotel_name, account: info.poi_life_account_id,
+      appliedAt: chinaTime(info.book_apply_time), cancelled: row?.play_methods_v2?.is_cancel }
+  })
+  return { rows, size, total, more: pg.has_more }
+}
+
+export const projectBookingDay = ({ pages, businessDate, propertyName, accountId }) => {
+  requireBooking(pages.length > 0 && safeSelectedName(propertyName) && poiId(accountId))
+  const ids = new Set()
+  let cancellations = 0, complete = true, first
+  for (const [i, root] of pages.entries()) {
+    const part = bookingRows(root, i + 1)
+    first ??= part
+    requireBooking(part.total === first.total && part.size === first.size && part.more === (i < pages.length - 1))
+    for (const row of part.rows) {
+      if (row.account !== accountId || normalizedName(row.hotel) !== normalizedName(propertyName)) {
+        throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+      }
+      requireBooking(!ids.has(row.id) && Number.isFinite(row.appliedAt) && chinaDay(new Date(row.appliedAt)) === businessDate)
+      ids.add(row.id)
+      if (typeof row.cancelled !== 'boolean') complete = false
+      if (row.cancelled === true) cancellations++
+    }
+  }
+  requireBooking(ids.size === first.total)
+  return { orderCount: ids.size, ...(complete ? { cancelledOrderCount: cancellations, netOrderCount: ids.size - cancellations } : {}) }
+}
+
+const queryBookingPage = async (page, action) => {
+  const requests = new WeakSet()
+  const observe = request => {
+    try {
+      const url = safeUrl(request.url())
+      if (url?.pathname === ROUTES.ORDER.path && !url.searchParams.has('_isPrefetchRequest')
+        && request.frame() === page.mainFrame() && request.method() === ROUTES.ORDER.method
+        && ['xhr', 'fetch'].includes(request.resourceType()) && request.postDataJSON()?.tab === 4) requests.add(request)
+    } catch { /* No scope evidence from an unrelated or detached frame. */ }
+  }
+  page.on('request', observe)
+  try {
+    const [res] = await Promise.all([
+      page.waitForResponse(response => requests.has(response.request()), { timeout: 11000 }), action(),
+    ])
+    if ([401, 403].includes(res.status())) throw new Error('DOUYIN_DATA_LOGIN_REQUIRED')
+    requireBooking(res.status() === 200 && res.request().url() === res.url()
+      && /\bjson\b/iu.test(res.headers()['content-type'] ?? '')
+      && Number(res.headers()['content-length'] ?? 0) <= MAX_RESPONSE_BYTES)
+    const bytes = await res.body()
+    try {
+      requireBooking(bytes.length <= MAX_RESPONSE_BYTES)
+      return { url: safeUrl(res.url()), payload: res.request().postDataJSON(), root: JSON.parse(bytes.toString('utf8')) }
+    } finally { bytes.fill(0) }
+  } finally { page.off('request', observe) }
+}
+
+const bookingUi = (page, text) => page.getByText(text, { exact: true }).filter({ visible: true })
+const bookingClick = async locator => {
+  await locator.waitFor({ state: 'visible', timeout: 5000 })
+  await locator.evaluate(element => element.click())
+}
+const matchBookingUrl = (page, home) => {
+  const url = safeUrl(page.url())
+  return url?.pathname === BOOKING_PATH && page.mainFrame().url() === page.url()
+    && ['groupid', 'life_biz_view_id', 'life_account_biz_ids'].every(key =>
+      url.searchParams.getAll(key).length === 1 && url.searchParams.get(key) === home.searchParams.get(key))
+}
+const bookingQuery = ({ url, payload, root }, home, index) => {
+  requireBooking(url?.pathname === ROUTES.ORDER.path && payload.tab === 4 && payload.condition?.query_type === 101
+    && url.searchParams.getAll('page_index').length === 1 && bookingNumber(url.searchParams.get('page_index')) === index
+    && url.searchParams.getAll('page_size').length === 1
+    && bookingNumber(url.searchParams.get('page_size')) === bookingNumber(root?.data?.pagination?.page_size)
+    && !url.searchParams.has('_isPrefetchRequest') && !url.searchParams.has('poi_id'))
+  for (const name of ['life_biz_view_id', 'life_account_biz_ids']) {
+    requireBooking(url.searchParams.getAll(name).length === 1 && url.searchParams.get(name) === home.searchParams.get(name))
+  }
+  requireBooking(url.searchParams.getAll('root_life_account_id').length === 1 && poiId(url.searchParams.get('root_life_account_id')))
+  return url.searchParams.get('root_life_account_id')
+}
+
+const readDouyinBookings = async ({ page, binding, businessDate, now }) => {
+  const home = homeScope(page)
+  requireBooking(home && home.searchParams.get('life_biz_view_id') && await visibleSelectedPoi(page, binding.propertyName))
+  await openBookings(page)
+  requireBooking(matchBookingUrl(page, home))
+  // Reload the official booking module to remove the home tour and discard its pending-only prefetch.
+  await page.reload({ waitUntil: 'domcontentloaded', timeout: 15000 })
+  const dateField = page.locator('input[placeholder="开始日期 ～ 结束日期"]:visible')
+  await dateField.waitFor({ state: 'visible', timeout: 12000 })
+  const all = bookingUi(page, '全部')
+  const base = await queryBookingPage(page, () => bookingClick(all))
+  const rootAccount = bookingQuery(base, home, 1)
+  const sample = bookingRows(base.root, 1).rows
+  const accountId = sample[0]?.account
+  requireBooking(accountId && base.payload.condition.query_conditions?.length === 0)
+  if (!sample.every(item => item.account === accountId && normalizedName(item.hotel) === normalizedName(binding.propertyName))) {
+    throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+  }
+  await bookingClick(dateField)
+  const dayCell = page.locator('div.byted-date-item.byted-date-today:visible')
+  const selectDate = async () => {
+    requireBooking((await dayCell.innerText({ timeout: 3000 })).trim() === String(Number(businessDate.slice(-2))))
+    await bookingClick(dayCell)
+  }
+  await selectDate()
+  await selectDate()
+  const since = Date.parse(businessDate + 'T00:00:00+08:00')
+  const pages = []
+  for (let index = 1; index <= 30; index++) {
+    const ready = await all.evaluate(el => Boolean(el.closest('.byted-tab-bar-item-active')))
+    requireBooking(ready && matchBookingUrl(page, home) && await visibleSelectedPoi(page, binding.propertyName)
+      && await bookingUi(page, '预约发起日期').count() === 1)
+    const query = await queryBookingPage(page, () => bookingClick(index === 1 ? bookingUi(page, '查询')
+      : page.locator('.byted-pagination-next:visible')))
+    if (bookingQuery(query, home, index) !== rootAccount) throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+    const conditions = query.payload.condition.query_conditions
+    const range = conditions?.[0]
+    requireBooking(conditions?.length === 1 && range.column_name === 'book_apply_time_ms'
+      && range.query_type === 12 && range.params?.length === 2 && bookingNumber(range.params[0]) === since
+      && bookingNumber(range.params[1]) === since + 86400000 - 1)
+    pages.push(query.root)
+    if (query.root.data.pagination.has_more === false) break
+  }
+  const data = projectBookingDay({ pages, businessDate, propertyName: binding.propertyName, accountId })
+  if (!data.orderCount) await bookingUi(page, '暂无数据').waitFor({ state: 'visible', timeout: 3500 })
+  const observed = now()
+  requireBooking(matchBookingUrl(page, home) && await visibleSelectedPoi(page, binding.propertyName)
+    && chinaDay(observed) === businessDate)
+  return { businessDate, observedAt: observed.toISOString(), data, status: 'COMPLETE', paginationComplete: true }
+}
+
+// The official home is reloaded to verify the bound store before and after the order view.
+export const collectDouyinHomeWithOrders = async ({ page, binding, assertScope, now = () => new Date() }) => {
+  const snapshot = await collectDouyinHome({ page, binding, assertScope, now })
+  const home = homeScope(page)
+  if (!home) throw new Error('DOUYIN_DATA_SCOPE_UNVERIFIED')
+  const businessDate = snapshot.datasets.DOUYIN_HOME.businessDate
+  let orders
+  try {
+    orders = await readDouyinBookings({ page, binding, businessDate, now })
+  } catch (error) {
+    if (['DOUYIN_DATA_SCOPE_MISMATCH', 'DOUYIN_DATA_LOGIN_REQUIRED'].includes(error?.message)) throw error
+    snapshot.sourceIssues = { DOUYIN_ORDERS: 'DOUYIN_DATA_ORDERS_UNVERIFIED' }
+  } finally {
+    if (page.url() !== home.href) {
+      if (!safeUrl(page.url())) throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+      await page.goto(home.href, { waitUntil: 'domcontentloaded', timeout: 15000 })
+    }
+  }
+  await assertScope(true)
+  const completed = now()
+  if (homeScope(page)?.href !== home.href || chinaDay(completed) !== businessDate) {
+    throw new Error('DOUYIN_DATA_SCOPE_UNVERIFIED')
+  }
+  if (orders) {
+    snapshot.datasets.DOUYIN_ORDERS = orders
+    snapshot.missing = snapshot.missing.filter(item => item !== 'orders')
+  }
+  return { ...snapshot, completedAt: completed.toISOString() }
 }
 
 export const douyinCloudDataRequest = (response, page, expectedPoiId) => {

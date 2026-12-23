@@ -1534,6 +1534,8 @@ export interface OtaCloudBrowserView {
   progress?: { phase?: string } | null
   frame?: string
   binding?: { propertyName: string } | null
+  fliggyTrafficEnabled?: boolean
+  douyinOrdersEnabled?: boolean
   candidate?: { propertyName: string } | null
   latest?: {
     status: string
