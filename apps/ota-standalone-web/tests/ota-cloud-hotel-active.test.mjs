@@ -4,6 +4,21 @@ import { queryCloudHotelActive } from '../../../tools/uat/ota-cloud-hotel-active
 
 const hotel = { tenantId: 'tenant-test', hotelId: 'hotel-test' }
 
+test('interactive partner checks can wait longer only at the last retry and never ignore a retirement', async t => {
+  let budgets = []
+  t.mock.method(AbortSignal, 'timeout', ms => { budgets.push(ms); return new AbortController().signal })
+  for (const [platformCode, timeoutMs, expected] of [
+    ['DOUYIN', undefined, [2000, 2000, 8000]], ['FLIGGY', undefined, [2000, 2000, 8000]],
+    ['MEITUAN', undefined, [2000, 2000, 2000]], ['DOUYIN', 110, [110, 110, 110]],
+  ]) {
+    budgets = []
+    const active = await queryCloudHotelActive({ ...hotel, platformCode }, { timeoutMs, wait: async () => {},
+      request: async () => ({ status: budgets.length < 3 ? 503 : 404 }) })
+    assert.equal(active, false)
+    assert.deepEqual(budgets, expected)
+  }
+})
+
 test('hotel activity check accepts only 204 as active and 404 as inactive', async () => {
   for (const [status, expected] of [[204, true], [404, false]]) {
     const calls = [], delays = []
