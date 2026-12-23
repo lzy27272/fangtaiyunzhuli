@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   loadIncidents,
   loadMonitor,
@@ -10,7 +10,7 @@ import {
   type OtaPlatformCode,
   type SimulationHotelView,
 } from '../api/business'
-import { EmptyState, Icon, LoadingState, Status, type Tone } from '../components/ConsoleUi'
+import { EmptyState, Icon, LoadingState, PlatformIcon, Status, type Tone } from '../components/ConsoleUi'
 import { loadTrustedDeviceStatus } from '../api/trustedDevice'
 import {
   evaluatePmsRepair,
@@ -58,7 +58,7 @@ const KIND_LABEL: Record<IssueKind, string> = {
 const sourceLabel = (value: string) => ({ CTRIP: '携程', MEITUAN: '美团', FLIGGY: '飞猪', DOUYIN: '抖音', QUNAR: '去哪儿', TONGCHENG: '同程', OTHER: '其他OTA', PMS: '酒店系统', WECOM: '企业微信' }[value] ?? '其他数据来源')
 const fmt = (value: string) => {
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date)
+  return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).format(date)
 }
 
 function collectionResultNotice(issue: ConsoleIssue, run: Awaited<ReturnType<typeof triggerLiveCollection>>) {
@@ -167,7 +167,9 @@ async function loadIssuesForHotel(hotel: SimulationHotelView): Promise<ConsoleIs
 export function ExceptionCenterPage({
   hotels,
   onOpenStore,
+  onRecords,
 }: {
+  onRecords?: (hotel: SimulationHotelView) => void
   hotels: SimulationHotelView[]
   onOpenStore: (
     hotel: SimulationHotelView,
@@ -179,6 +181,8 @@ export function ExceptionCenterPage({
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [filter, setFilter] = useState<'ALL' | IssueKind>('ALL')
+  const [focusId, setFocusId] = useState('')
+  const detailRef = useRef<HTMLElement>(null)
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<ConsoleIssue | null>(null)
   const [processing, setProcessing] = useState(false)
@@ -206,7 +210,7 @@ export function ExceptionCenterPage({
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase()
     return issues.filter((item) => (filter === 'ALL' || item.kind === filter)
-      && (!query || `${item.hotel.hotelName} ${item.hotel.hotelCode} ${item.title} ${item.detail}`.toLowerCase().includes(query)))
+      && (!query || `${item.hotel.hotelName} ${item.hotel.hotelCode} ${item.source} ${item.title} ${item.detail}`.toLowerCase().includes(query)))
   }, [filter, issues, search])
 
   const count = (kind: IssueKind) => issues.filter((item) => item.kind === kind).length
@@ -261,20 +265,71 @@ export function ExceptionCenterPage({
         ? '检查播报记录'
         : '安全重新采集'
 
+  const focus = filtered.find(issue => issue.id === focusId) ?? filtered[0]
+  const icon = (issue: ConsoleIssue) => <PlatformIcon name={issue.otaPlatformCode ?? (issue.kind === 'BROADCAST' ? 'BROADCAST' : 'PMS')} size={23}/>
+  const label = (issue: ConsoleIssue) => ({ LOGIN: '需登录', PARTIAL: '待核验', PMS_REPAIR: '需修复', BROADCAST: '待检查', COLLECTION: '待处理' })[issue.kind]
+  const properties = new Set(filtered.map(issue => issue.hotel.tenantId + ':' + issue.hotel.hotelId)).size
+  const broadcast = focus?.kind === 'BROADCAST'
+  const login = focus?.kind === 'LOGIN'
   return (
     <section className="console-page exception-page">
-      <div className="page-title-row"><div><p className="section-kicker">异常处理中心</p><h1>异常处理</h1><p>只提供可回退的安全动作；厂家验证码和风控确认仍由管理员在官网完成。</p></div><button className="quiet-button" type="button" onClick={() => void refresh()}><Icon name="refresh" />重新检查</button></div>
-      <div className="connection-banner"><span className="connection-dot" /><div><strong>云端状态已连接</strong><small>自动恢复仅限幂等采集，登录和验证码不会自动绕过</small></div><span>{issues.length} 项需要处理</span></div>
-      <div className="summary-strip exception-summary"><button className={filter === 'ALL' ? 'selected' : ''} onClick={() => setFilter('ALL')} type="button"><span>全部异常</span><strong>{issues.length}</strong><small>需要处理</small></button><button className={filter === 'PMS_REPAIR' ? 'selected' : ''} onClick={() => setFilter('PMS_REPAIR')} type="button"><span>PMS需修复</span><strong>{count('PMS_REPAIR')}</strong><small>一键进入处理</small></button><button className={filter === 'COLLECTION' ? 'selected' : ''} onClick={() => setFilter('COLLECTION')} type="button"><span>采集失败</span><strong>{count('COLLECTION')}</strong><small>可以重新采集</small></button><button className={filter === 'BROADCAST' ? 'selected' : ''} onClick={() => setFilter('BROADCAST')} type="button"><span>播报失败</span><strong>{count('BROADCAST')}</strong><small>检查后补发</small></button></div>
-      <div className="table-toolbar"><div className="segmented-control">{(['ALL', 'PMS_REPAIR', 'LOGIN', 'COLLECTION', 'PARTIAL', 'BROADCAST'] as const).map((code) => <button key={code} className={filter === code ? 'active' : ''} onClick={() => setFilter(code)} type="button">{code === 'ALL' ? '全部' : KIND_LABEL[code]}</button>)}</div><label className="search-field"><Icon name="search" /><input placeholder="搜索门店、平台或错误原因" value={search} onChange={(event) => setSearch(event.target.value)} /></label></div>
       {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
       {error && !selected ? <div className="inline-message error" role="alert">{error}</div> : null}
       {loading ? <LoadingState label="正在检查各门店异常…" /> : null}
-      {!loading && !filtered.length ? <EmptyState title="当前没有待处理异常" detail="系统会持续检查PMS数据时效、绑定、授权范围和快照完整性。" /> : null}
-      <div className="issue-list">{filtered.map((issue) => {
-        const tone: Tone = issue.kind === 'PMS_REPAIR' || issue.kind === 'BROADCAST' || issue.kind === 'LOGIN' ? 'error' : 'warning'
-        return <article key={issue.id}><span className={`issue-icon ${tone}`}><Icon name="alert" /></span><div className="issue-store"><strong>{issue.hotel.hotelCode} · {issue.hotel.hotelName}</strong><small>{issue.source}</small></div><div><strong>{issue.title}</strong><small>{issue.detail}</small></div><div><strong>{fmt(issue.observedAt)}</strong><small>最近发现</small></div><Status tone={tone}>待处理</Status><button className="row-action" onClick={() => { setSelected(issue); setNote(''); setError('') }} type="button">检查处理<Icon name="chevron" /></button></article>
-      })}</div>
+      <div className="cw-issues">
+        <section className="cw-panel">
+          <div className="cw-bar"><h2>未解决的问题</h2>
+            <select aria-label="异常类型" value={filter} onChange={e => setFilter(e.target.value as 'ALL' | IssueKind)}>
+              <option value="ALL">全部类型</option>
+              {(Object.keys(KIND_LABEL) as IssueKind[]).map(code => <option key={code} value={code}>
+                {KIND_LABEL[code]} ({count(code)})</option>)}
+            </select>
+          </div>
+          <div className="cw-summary">涉及 <b>{properties}</b> 家门店，共 <b>{filtered.length}</b> 条异常</div>
+          <div className="cw-bar">
+            <label className="search-field"><Icon name="search" size={16}/>
+              <input type="search" aria-label="搜索异常" placeholder="搜索门店、平台或错误原因" value={search} onChange={e => setSearch(e.target.value)}/>
+            </label>
+            <button className="quiet-button" disabled={loading || processing} type="button" onClick={() => void refresh()}>
+              <Icon name="refresh" size={15}/>重新检查</button>
+          </div>
+          {!loading && !filtered.length && <EmptyState title={search || filter !== 'ALL' ? '没有符合条件的异常' : '当前没有待处理异常'}
+            detail={search || filter !== 'ALL' ? '请调整搜索词或异常类型。' : '可重新检查采集、登录与播报状态。'}/>}
+          {filtered.map(issue => {
+            const tone: Tone = issue.kind === 'PMS_REPAIR' || issue.kind === 'BROADCAST' || issue.kind === 'LOGIN' ? 'error' : 'warning'
+            return <button key={issue.id} className="cw-issue" aria-pressed={focus === issue} type="button" onClick={() => {
+              setFocusId(issue.id)
+              detailRef.current?.scrollIntoView({block:'nearest'})
+            }}>
+              {icon(issue)}
+              <span><strong>{issue.hotel.hotelCode} · {issue.hotel.hotelName}</strong> <span className={'cw-tag ' + tone}>{label(issue)}</span>
+                <small>{issue.source} · {KIND_LABEL[issue.kind]}</small></span>
+              <time>{fmt(issue.observedAt)}</time><Icon name="chevron" size={15}/>
+            </button>
+          })}
+        </section>
+        {focus && <section className="cw-panel cw-resolution" ref={detailRef} aria-live="polite">
+          <div>{icon(focus)}{focus.source}<span>{focus.hotel.hotelCode} · {focus.hotel.hotelName}</span></div>
+          <h2>{focus.title}</h2>
+          <p>{fmt(focus.observedAt)} · {focus.detail}</p>
+          <details open><summary>处理步骤</summary>
+            <ol>
+              <li><strong>{login ? '检查登录状态' : broadcast ? '核对播报记录' : '查看异常来源'}</strong>
+                <p>{login ? '如需验证，请由管理员在官方页面完成。' : broadcast ? '核对最近一次投递结果与数据完整性。' : '核对异常原因和最近一次数据更新时间。'}</p></li>
+              <li><strong>核对门店</strong><p>确认当前账号对应 {focus.hotel.hotelCode} · {focus.hotel.hotelName}。</p></li>
+              <li><strong>{broadcast ? '确认送达情况' : '检查采集结果'}</strong>
+                <p>{broadcast ? '确认未送达后再补发，避免重复通知。' : '修复后重新检查，确认数据完整。'}</p></li>
+            </ol>
+          </details>
+          <footer>
+            <button className="primary-button" disabled={loading || processing} type="button"
+              onClick={() => { setSelected(focus); setNote(''); setError('') }}>
+              检查处理<Icon name="chevron" size={15}/></button>
+            {onRecords && (focus.otaPlatformCode === 'CTRIP' || focus.otaPlatformCode === 'MEITUAN') &&
+              <button className="text-link" type="button" onClick={() => onRecords(focus.hotel)}>查看采集记录</button>}
+          </footer>
+        </section>}
+      </div>
 
       {selected ? <div className="drawer-backdrop" onMouseDown={() => setSelected(null)}><aside className="side-drawer wide" onMouseDown={(event) => event.stopPropagation()}><header><div><p className="section-kicker">异常详情</p><h2>{selected.title}</h2></div><button className="icon-button" onClick={() => setSelected(null)} type="button">×</button></header><div className="drawer-body"><div className="issue-detail-head"><span className="issue-icon error"><Icon name="alert" /></span><div><strong>{selected.hotel.hotelCode} · {selected.hotel.hotelName}</strong><small>{selected.source} · {fmt(selected.observedAt)}</small></div></div><dl className="review-list compact"><div><dt>异常类型</dt><dd>{KIND_LABEL[selected.kind]}</dd></div><div><dt>原因</dt><dd>{selected.detail}</dd></div><div><dt>当前状态</dt><dd><Status tone="error">待处理</Status></dd></div><div><dt>安全处理方式</dt><dd>{selected.zhuzheReport ? '打开门店概览查看住哲采集结果，管理员可以发起只读采集。' : selected.otaPlatformCode && ['LOGIN', 'COLLECTION', 'PARTIAL'].includes(selected.kind) ? selected.kind === 'LOGIN' ? '直接打开对应 OTA 异常来源，显示登录状态、失败原因和允许执行的修复动作。' : '直接打开对应 OTA 异常来源，显示具体失败原因，并提供该来源的刷新和配置处理入口。' : selected.kind === 'PMS_REPAIR' || selected.kind === 'LOGIN' ? selected.hotel.pmsSystemCode === 'MEITUAN_BIEYANGHONG' ? '进入PMS修复，粘贴并验证本门店最新 Cookie；无需安装门店软件。' : selected.hotel.pmsSystemCode === 'YILIAN_CLOUD' ? '系统会先用后台加密凭据自动重登；若厂家要求验证码或风控确认，再进入PMS修复按提示人工处理。' : '进入PMS修复，根据提示完成官网验证。' : selected.kind === 'BROADCAST' ? '检查最近投递和数据完整性，确认未送达后再补发。' : '触发一次安全重新采集，不执行批量登录。'}</dd></div></dl><label className="optional-note">处理说明（选填）<textarea placeholder="可填写本次处理说明；不填写也可以继续" value={note} onChange={(event) => setNote(event.target.value)} maxLength={500} /><small>{note.length}/500 · 当前接口暂不保存处理说明</small></label>{processing ? <div className="inline-message progress" role="status" aria-live="polite"><strong>采集请求已提交</strong><span>正在连接酒店系统并核对数据，已等待 {processingSeconds} 秒。罗盘采集通常需要 30–90 秒，请勿重复点击。</span></div> : null}{error ? <div className="inline-message error" role="alert">{error}</div> : null}</div><footer><button className="quiet-button" type="button" onClick={() => setSelected(null)}>{processing ? '关闭弹窗' : '取消'}</button><button className="primary-button danger-safe" disabled={processing} type="button" onClick={() => void safeAction()}>{processing ? `正在采集 ${processingSeconds} 秒` : actionLabel}</button></footer></aside></div> : null}
     </section>

@@ -23,17 +23,51 @@ export function Tasks({ tasks, open }: { tasks: Task[]; open: (t: Task) => void 
 export function TaskList({ stores, open, store }: { stores:Store[]; open:(t:Task)=>void; store?:Store }) {
   const [filter,setFilter] = useState(0)
   const [id,setId] = useState(store?.hotelId ?? '')
+  const [search,setSearch]=useState('')
+  const [role,setRole]=useState('')
+  const roles=Array.from(new Set(stores.flatMap(s=>s.tasks.map(t=>t.ownerRole)).filter(Boolean)))
   const tasks = stores.filter(s=>!id || id===s.hotelId).flatMap(s=>s.tasks)
+    .filter(t=>(!role||role===t.ownerRole)&&[t.hotelCode,t.hotelName,t.title,t.roomType].join(' ').includes(search.trim()))
     .filter(t=>[t.status!=='RECOVERED',t.overdue,t.extensionPending,t.status==='RECOVERED'][filter]).sort(byUrgency)
-  return <section className="box padded">
-    <div className="spread wrap"><h1>经营任务<span className="count">{tasks.length} 项</span></h1>
-      <select aria-label="筛选任务门店" value={id} onChange={e=>setId(e.target.value)}>
-        <option value="">全部授权门店</option>
-        {stores.map(s=><option key={s.hotelId} value={s.hotelId}>{nameOf(s)}</option>)}
-      </select>
-      <Segments options={['进行中','超时','延期审批','已恢复']} value={filter} select={setFilter} />
+  return <section className="box mg-tasks" aria-label="经营任务列表">
+    <div className="spread wrap mg-filter">
+      <div className="row wrap"><Segments options={['进行中','超时','延期审批','已恢复']} value={filter} select={setFilter} />
+        <small aria-live="polite">{tasks.length} 项</small></div>
+      <div className="mg-fields">
+        <input type="search" aria-label="搜索门店或任务" placeholder="搜索门店或任务" value={search} onChange={e=>setSearch(e.target.value)}/>
+        <select aria-label="筛选任务门店" value={id} onChange={e=>setId(e.target.value)}>
+          <option value="">全部授权门店</option>
+          {stores.map(s=><option key={s.hotelId} value={s.hotelId}>{nameOf(s)}</option>)}
+        </select>
+        <select aria-label="筛选责任岗位" value={role} onChange={e=>setRole(e.target.value)}>
+          <option value="">全部责任岗位</option>{roles.map(r=><option key={r}>{r}</option>)}
+        </select>
+      </div>
     </div>
-    <Tasks tasks={tasks} open={open}/>
+    {!tasks.length?<p className="empty">当前范围内暂无任务</p>:<div className="prior">
+      <div className="mg-job mg-label"><span>任务</span><span>门店</span><span>责任岗位</span>
+        <span>处理时间</span><span>状态</span><span>操作</span></div>
+      {tasks.map((t,i)=>{
+        const recovered=t.status==='RECOVERED'
+        const due=recovered?'恢复 '+time(t.recoveredAt):t.handledAt||t.status==='EXCEPTION'
+          ?'复查 '+time(t.nextCheckAt):time(t.handleDueAt)+' 前'
+        const state=<Badge color={recovered?'green':t.overdue?'red':t.status==='PENDING'?'amber':'blue'}>
+          {taskState[t.status]}{t.overdue&&' · 超时'}{t.extensionPending&&' · 延期待审批'}</Badge>
+        return <details key={t.hotelId+'/'+t.id} open={i===0}>
+          <summary className="mg-job">
+            <span className="mg-subject"><Icon name="chevron" size={16}/><strong>{t.title}</strong></span>
+            <span>{t.hotelCode} · {t.hotelName}</span><span>{t.ownerRole}</span><span>{due}</span>
+            <span>{state}</span><span className="mg-toggle" aria-hidden="true"/>
+          </summary>
+          <div className="mg-evidence">
+            <div><strong><Badge color={levelColor(t.level)}>{t.level}</Badge> {[t.stayDate,t.roomType].filter(Boolean).join(' · ')||'排查依据'}</strong>
+              <p>{t.evidence}</p></div>
+            <div><strong>排查建议</strong><p>{t.action}</p></div>
+            <button className="action primary" onClick={()=>open(t)}>{recovered?'查看记录':'处理任务'}</button>
+          </div>
+        </details>
+      })}
+    </div>}
   </section>
 }
 

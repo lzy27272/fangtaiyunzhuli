@@ -70,11 +70,11 @@ test('overview mounts a gated shortcut in the header and a compact entry on the 
   assert.match(rows, /monitored\.includes\(summary\) && <PeerEntryButton hotel=\{summary\.hotel\} onOpen=\{onOpen\} compact/)
 })
 
-test('store workbench offers the authorized peer tab second and mounts the monitor for it', () => {
-  const detail = consolePage.slice(consolePage.indexOf('export function StoreDetailPage'))
-  assert.match(detail, /hasPeerMonitor\(data\.cloudViews\)/)
-  assert.match(detail, /\['overview', '门店概览'\],\s*\.\.\.\([^?]+\?\s*\[\['meituan-peers', '美团竞对'\][\s\S]*?\['store-forecast', '出租率预测'\]/)
-  assert.match(detail, /tab === 'meituan-peers' && <Suspense[^\n]*\s*<MeituanPeerPanel [^>]*hotel=\{hotel\} refresh=\{peerRevision\}/)
+test('operations provides peer monitoring independently of cloud status, under the authorized store', () => {
+  const hub=source('CompetitionHub')
+  assert.match(source('AnalysisWorkspace'),/peer\?<CompetitionHub/)
+  assert.match(hub,/lifecycleStatus\s*!==\s*'DELETED'/)
+  assert.match(hub,/<MeituanPeerPanel/)
   assert.match(source('MeituanPeerPanel'), /<PeerMonitor context=\{hotel\}/)
   assert.match(source('operations/PeerMonitor'), /!history\.peerMonitor\?\.enabled/)
   assert.match(source('MeituanPeerPanel'), /refresh=\{refresh\} standalone/)

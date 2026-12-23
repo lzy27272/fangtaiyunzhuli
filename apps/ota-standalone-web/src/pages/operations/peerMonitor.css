@@ -137,3 +137,128 @@
   .joint-ops .pm .badge { white-space: normal; }
   .joint-ops .pm-hour button { width: 25px; }
 }
+.joint-ops .pm-totals .pm-triplet {
+  display: grid;
+  grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 10px;
+  margin-top: 12px;
+}
+.joint-ops .pm-triplet button {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  padding: 12px 16px;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  text-align: left;
+}
+.joint-ops .pm-triplet button[aria-pressed=true], .joint-ops .pm-triplet button:enabled:hover {
+  color: var(--g);
+  background: #ecf7f1;
+  border-color: #90bcac;
+}
+.joint-ops .pm-triplet button:disabled { opacity: 1; color: var(--fg); cursor: default; }
+.joint-ops .pm-triplet button span { color: var(--muted); font-size: 13px; }
+.joint-ops .pm-triplet strong { font-size: 21px; }
+.joint-ops .pm-triplet b { margin-left: auto; }
+.joint-ops .pm-shortfall { padding-block: 50px; display: grid; justify-items: center; gap: 12px; text-align: center; }
+.joint-ops .pm-shortfall > svg { color: var(--amber); }
+.joint-ops .pm-shortfall .row { justify-content: center; }
+.joint-ops .pm-picker {
+  width: min(740px,94vw);
+  padding: 0;
+  background: white;
+  color: var(--fg);
+  max-height: 88dvh;
+  border: none;
+  border-radius: 14px;
+  overscroll-behavior: contain;
+}
+.joint-ops .pm-picker::backdrop { background: #102c234d; }
+.joint-ops .pm-picker>.spread { position: sticky; padding: 12px 20px; background: white; z-index: 1; }
+.joint-ops .pm-picker>.spread:first-child { top: 0; }
+.joint-ops .pm-picker>.spread:last-child { bottom: 0; border-top: 1px solid var(--hair); }
+.joint-ops .pm-picker .box { border: none; padding: 0 20px 16px; }
+.joint-ops .pm-picker .search, .joint-ops .pm-picker .search input { width: 100%; }
+.joint-ops .pm-picker .row:has(.search) { flex: 1 0 100%; }
+.joint-ops .pm-picker .pm-choices { grid-template-columns: repeat(4,minmax(0,1fr)); }
+.joint-ops .pm-picker label { min-height: 38px; }
+.joint-ops .pm-compact-head { display: none; }
+.joint-ops .pm-preview td:first-child .text { white-space: normal; justify-content: flex-start; text-align: left; }
+.joint-ops .pm-preview .pm-table .pm-own td:first-child { color: var(--g); }
+@container (max-width: 870px) {
+  .joint-ops .pm-triplet button { gap: 4px; padding: 9px 10px; flex-direction: column; }
+  .joint-ops .pm-triplet b { margin-left: 0; }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-compact-head,
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table tr {
+    display: grid; grid-template-columns: 34% minmax(0,1fr); padding: 10px 12px; align-items: center;
+    font-size: 13px; gap: 5px;
+  }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-compact-head { background: #f7faf8; color: var(--muted); font-size: 12px; }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table td:first-child {
+    grid-column: 1; padding: 0; font-size: 13px; text-align: left; justify-self: start;
+  }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table td:not(:first-child,:is(.pm-current,.pm-missing)),
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table .pm-mobile { display: none; }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table td.pm-missing { grid-column: 2; }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table td.pm-current { text-align: right; }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-table td:first-child small { display: block; }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-compact-head div,
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-vals {
+    display: grid;
+    grid-template-columns: repeat(2,minmax(0,1fr)) minmax(0,1.2fr);
+    gap: 4px; font-size: 12px; text-align: right;
+  }
+  .joint-ops :is(.pm-preview,.pm-detail) .pm-vals span:first-child { font-size: 13px; font-weight: 560; }
+  .joint-ops .pm-ranks { display: grid; grid-template-columns: repeat(2,1fr); padding: 14px; }
+  .joint-ops .pm-ranks > b { grid-column: 1/-1; }
+  .joint-ops .pm-ranks b { display: block; }
+}
+@container (max-width: 600px) {
+  .joint-ops .pm-totals>.spread>.row:last-child>small { display: none; }
+  .joint-ops .pm-totals .pm-triplet { gap: 5px; }
+  .joint-ops .pm-triplet button { font-size: 13px; padding: 8px; }
+  .joint-ops .pm-triplet button span { font-size: 12px; }
+  .joint-ops .pm-triplet strong { font-size: 18px; }
+  .joint-ops .pm-picker .pm-choices { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .joint-ops .pm-picker .box { padding-inline: 14px; }
+  .joint-ops .pm-picker>.spread { padding-inline: 14px; }
+  .joint-ops .pm-picker .search input { width: 100%; }
+  .joint-ops .pm-picker .text { min-height: 32px; }
+  .joint-ops .pm-picker .pm-choices label { min-height: 42px; }
+  .joint-ops .pm-key .row { gap: 5px 12px; }
+  .joint-ops .pm-active { gap: 6px; }
+  .joint-ops .pm .pm-active .segment button { font-size: 12px; }
+  .joint-ops .pm-hour select { font-size: 12px; padding: 3px 1px; }
+  .joint-ops .pm-hour button { width: 23px; }
+  .joint-ops .pm .pm-note { padding: 10px 12px; }
+}
+@container (max-width: 334px) {
+  .joint-ops .pm-triplet button { padding: 6px 3px; }
+  .joint-ops .pm-totals .pm-triplet { gap: 3px; }
+  .joint-ops .pm-triplet strong { font-size: 16px; }
+}
+.joint-ops .pm-serial { display: none; }
+@container (max-width: 600px) {
+  .joint-ops .pm-period:has(.pm-serial) .segment, .joint-ops .pm-day, .joint-ops .pm-chart>.spread:first-child small { display: none; }
+  .joint-ops .pm-period .pm-serial { display: block; padding-inline: 5px; }
+  .joint-ops .pm-period:has(.pm-serial) { flex: 1 0 100%; justify-content: space-between; }
+  .joint-ops .pm-period input[type=date] { padding-inline: 4px; }
+  .joint-ops .pm-period > input, .joint-ops .pm-period > select { font-size: 12px; }
+  .joint-ops .pm-picker>.box>.spread>.row:first-child b { display: none; }
+  .joint-ops .pm-picker>.box>.spread>.row:first-child { width: 100%; }
+  .joint-ops .pm-picker>.box>.spread>.row:has(.search) { flex-wrap: nowrap; }
+  .joint-ops .pm-picker .search { flex: 1; min-width: 0; }
+  .joint-ops .pm-picker .text { white-space: nowrap; }
+  .joint-ops .pm-chart .pm-key { margin: 9px 0; gap: 6px; }
+  .joint-ops .pm-chart .pm-key .row { flex-basis: 100%; gap: 4px 9px; }
+  .joint-ops .pm-chart .pm-key span { gap: 3px; }
+  .joint-ops .pm-chart .pm-key i { width: 8px; height: 8px; }
+}
+@container (max-width: 335px) {
+  .joint-ops .pm-period:has(.pm-serial) .pm-hour button { display: none; }
+  .joint-ops .pm-totals>.spread>.row>small { display: none; }
+  .joint-ops .pm-chart .spread h2 { font-size: 15px; }
+}

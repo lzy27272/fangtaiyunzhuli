@@ -34,10 +34,49 @@ function Records({ title, labels, children }: { title: string; labels: string[];
   </div>
 }
 
-function PmsProjection({ pms, historical }: { pms: OccupancyForecast; historical: boolean }) {
+function OccupancyTrend({ hours, historical }: { hours: OccupancyForecast['hours']; historical: boolean }) {
+  const series = [
+    { field: 'currentPct', label: '实际采样', color: '#087e5a' },
+    { field: 'predictedPct', label: historical ? '各时点回算收盘' : '各时点预测收盘', color: '#477db7' },
+  ] as const
+  const valid = (n: number | null): n is number => n != null && Number.isFinite(n) && n >= 0 && n <= 100
+  const rows = [...hours].filter(r => Number.isInteger(r.hour) && r.hour >= 0 && r.hour <= 24).sort((a,b) => a.hour - b.hour)
+  if (!rows.some(r => r.observedAt && series.some(s => valid(r[s.field])))) return null
+  const start = rows[0].hour
+  const duration = Math.max(1, rows[rows.length - 1].hour - start)
+  const x = (hour: number) => (hour - start) / duration * 100
+  return <figure className="mg-trend">
+    <figcaption><b>{historical ? '营业日' : '今日'}出租率走势</b>
+      {series.map(s => <span key={s.field} style={{color:s.color}}>{s.label}</span>)}
+    </figcaption>
+    <div className="mg-plot" role="img" aria-label="按小时比较实际采样出租率和当时预计的收盘出租率，缺少采样时断开。具体数值见逐时明细。">
+      {[0,25,50,75,100].map(n=><span key={n} className="mg-axis" style={{bottom:n+'%'}}>{n}%</span>)}
+      {rows.map(r => (r.hour-start)%Math.ceil(duration/5)===0 &&
+        <span key={r.hour} className="mg-tick" style={{left:x(r.hour)+'%'}}>{hourOf(r.hour)}</span>)}
+      {series.map(({ field, label, color }) => {
+        const points = rows.flatMap(r => r.observedAt && valid(r[field]) ? [{hour:r.hour,value:r[field]}] : [])
+        return <div key={field} className={field} style={{color}}>
+          <svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+            {points.map((p,i) => {
+              const prev = points[i-1]
+              return prev && prev.hour + 1 === p.hour && <line key={p.hour} x1={x(prev.hour)} x2={x(p.hour)}
+                y1={100-prev.value} y2={100-p.value} vectorEffect="non-scaling-stroke" stroke="currentColor" strokeWidth="2.5"
+                strokeDasharray={field==='predictedPct'?'5 4':undefined}/>
+            })}
+          </svg>
+          {points.map(p=><i key={p.hour} title={hourOf(p.hour)+' · '+label+' '+pct(p.value)}
+            style={{left:x(p.hour)+'%',bottom:p.value+'%'}}/>)}
+        </div>
+      })}
+    </div>
+  </figure>
+}
+
+export function PmsProjection({ pms, historical }: { pms: OccupancyForecast; historical: boolean }) {
   const { predictedPct, currentPct, actualPct, biasPp, addRooms, sampleDays } = pms
   return <section className="sfc-box" aria-label="全渠道出租率">
     <div className="sfc-projection">
+      <OccupancyTrend hours={pms.hours} historical={historical}/>
       <div className="sfc-primary">
         <span>{historical ? '回算' : '预计'} 24:00 出租率</span>
         <strong>{pct(predictedPct)}</strong>

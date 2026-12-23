@@ -86,6 +86,7 @@ import { ZhuzheShadowStatusPanel } from './ZhuzheShadowStatusPanel'
 import { StoreDeletionButton } from './StoreDeletionButton'
 import { StoreSettingsButton } from './StoreSettingsButton'
 import { StoreForecastOverview } from './StoreForecastOverview'
+import { classify, readDirectory, StoreDirectory, type DirectoryReport } from './StoreDirectory'
 import { hasPeerMonitor, PeerEntryButton } from './MeituanPeerEntry'
 const MeituanPeerPanel = lazy(() => import('./MeituanPeerPanel'))
 const OccupancyReviewPanel = lazy(() => import('./OccupancyReviewPanel').then((module) => ({ default: module.OccupancyReviewPanel })))
@@ -124,7 +125,7 @@ const PMS_LABELS = {
 const pmsDisplayName = (hotel: SimulationHotelView) =>
   hotel.pmsSystemCode === 'OTHER'
     ? hotel.pmsSystemName
-    : PMS_LABELS[hotel.pmsSystemCode]
+    : PMS_LABELS[hotel.pmsSystemCode] || hotel.pmsSystemName || '待核对'
 
 const formatTime = (value?: string | null) => {
   if (!value) return '尚未上报'
@@ -387,6 +388,8 @@ export function StoreOverviewPage({
   onCreate,
   onOpen,
   onOpenException,
+  onCompetition,
+  onGroup,
   onRefreshDirectory,
 }: {
   hotels: SimulationHotelView[]
@@ -400,20 +403,31 @@ export function StoreOverviewPage({
     options?: StoreOpenOptions,
   ) => void
   onOpenException: () => void
+  onCompetition?: () => void
+  onGroup?: () => void
   onRefreshDirectory: () => void
 }) {
   const [summaries, setSummaries] = useState<HotelSummary[]>([])
   const [loading, setLoading] = useState(false)
-  const [search, setSearch] = useState('')
-  const [filter, setFilter] = useState<'ALL' | 'NORMAL' | 'ATTENTION'>('ALL')
+  const [report,setReport] = useState<DirectoryReport>()
+  const [reportError,setReportError] = useState(false)
+  const [forecasts,setForecasts] = useState(false)
 
   const refresh = useCallback(async (signal: AbortSignal) => {
+    setReport(undefined)
+    setReportError(false)
     if (!hotels.length) {
       setSummaries([])
       setLoading(false)
       return
     }
     setLoading(true)
+    // The aggregate endpoint can read several cloud channels. Wait for its
+    // response before starting the bounded per-store status queue.
+    const current = await readDirectory(hotels,signal).catch(()=>undefined)
+    if (signal.aborted) return
+    setReport(current)
+    setReportError(!current)
     const rows = await loadOverviewRows(hotels, signal)
     if (signal.aborted) return
     setSummaries(previous => rows.map(row => {
@@ -427,42 +441,25 @@ export function StoreOverviewPage({
   }, [hotels])
 
   useEffect(() => {
-    if (loadingDirectory) return
+    if (loadingDirectory || directoryError) return
     const controller = new AbortController()
     void refresh(controller.signal)
     return () => controller.abort()
-  }, [refresh, loadingDirectory])
+  }, [refresh, loadingDirectory, directoryError])
 
-  const filtered = useMemo(() => summaries.filter((summary) => {
-    const query = search.trim().toLowerCase()
-    const matchesSearch = !query
-      || summary.hotel.hotelName.toLowerCase().includes(query)
-      || summary.hotel.hotelCode.toLowerCase().includes(query)
-      || pmsDisplayName(summary.hotel).toLowerCase().includes(query)
-    const needsAttention = Boolean(directTarget(summary))
-    return matchesSearch && (filter === 'ALL' || (filter === 'ATTENTION' ? needsAttention : !needsAttention))
-  }), [filter, search, summaries])
-
-  const abnormalCount = summaries.filter((summary) => directTarget(summary)).length
   const monitored = summaries.filter(s => !s.cloudReadError && hasPeerMonitor(s.cloudViews) &&
     hotels.some(h => h.tenantId === s.hotel.tenantId && h.hotelId === s.hotel.hotelId && h.lifecycleStatus !== 'DELETED'))
-  const latest = summaries
-    .map((summary) => summary.monitor?.cutoffAt)
-    .filter((value): value is string => Boolean(value))
-    .sort()
-    .at(-1)
-
+  const visible = hotels.filter(h=>h.lifecycleStatus!=='DELETED')
   return (
     <section className="console-page store-overview-page">
-      <div className="page-title-row">
-        <div>
-          <p className="section-kicker">门店经营总览</p>
-          <h1>门店总览</h1>
-          <p>查看授权门店的出租率预测、渠道采集和播报状态。</p>
-        </div>
-        <div className="title-actions">
-          {monitored.length === 1 && <PeerEntryButton hotel={monitored[0].hotel} onOpen={onOpen} />}
-          {monitored.length > 1 && <select className="quiet-button" aria-label="美团竞对" value=""
+      <div className="dir-title">
+        <h1>门店总览 <small>{visible.length} 家门店</small></h1>
+        <div className="dir-tools-main">
+          {report && <small>{new Date(report.now).toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit',timeZone:'Asia/Shanghai'})} 刷新</small>}
+          <button className="quiet-button" type="button" disabled={loadingDirectory} onClick={onRefreshDirectory} aria-label="刷新门店经营和采集状态"><Icon name="refresh" size={16}/></button>
+          {onCompetition && visible.length>0 && <button className="quiet-button" type="button" onClick={onCompetition}><Icon name="chart" size={16}/>竞争圈分析</button>}
+          {!onCompetition && monitored.length === 1 && <PeerEntryButton hotel={monitored[0].hotel} onOpen={onOpen} />}
+          {!onCompetition && monitored.length > 1 && <select className="quiet-button" aria-label="美团竞对" value=""
             onChange={event => {
               const match = monitored.find(s => s.hotel.hotelId === event.target.value)
               if (match) onOpen(match.hotel, 'meituan-peers')
@@ -470,85 +467,63 @@ export function StoreOverviewPage({
             <option disabled value="">美团竞对</option>
             {monitored.map(s => <option key={s.hotel.hotelId} value={s.hotel.hotelId}>{s.hotel.hotelCode} · {s.hotel.hotelName}</option>)}
           </select>}
-          {canCreate ? <button className="primary-button" type="button" onClick={onCreate}><Icon name="plus" />新增门店</button> : null}
+          {canCreate && <button className="primary-button" type="button" onClick={onCreate} aria-label="新增门店"><Icon name="plus"/><span>新增门店</span></button>}
         </div>
       </div>
-
-      <div className="connection-banner">
-        <span className="connection-dot" />
-        <div><strong>云端状态已连接</strong><small>门店权限由服务端隔离，敏感登录资料不在此页显示</small></div>
-        <span>最近数据：{formatTime(latest)}</span>
-        <button className="quiet-button" type="button" disabled={loadingDirectory} onClick={onRefreshDirectory}><Icon name="refresh" />刷新</button>
-      </div>
-
-      <div className="summary-strip">
-        <div><span>可见门店</span><strong>{hotels.length}</strong><small>已按账号权限过滤</small></div>
-        <div><span>正常门店</span><strong>{Math.max(0, summaries.length - abnormalCount)}</strong><small>当前无阻断异常</small></div>
-        <button type="button" className={abnormalCount ? 'attention' : ''} onClick={onOpenException}>
-          <span>需要处理</span><strong>{abnormalCount}</strong><small>进入异常处理中心</small>
-        </button>
-      </div>
-
-      {!loadingDirectory && !directoryError && hotels.length > 0 && <StoreForecastOverview
-        hotels={hotels}
-        onOpen={hotel => {
-          onOpen(hotel, 'store-forecast')
-          window.scrollTo({ top: 0, behavior: 'instant' })
-        }}
-      />}
-
-      <div className="table-toolbar">
-        <div className="segmented-control">
-          <button className={filter === 'ALL' ? 'active' : ''} onClick={() => setFilter('ALL')} type="button">全部 {summaries.length}</button>
-          <button className={filter === 'NORMAL' ? 'active' : ''} onClick={() => setFilter('NORMAL')} type="button">正常</button>
-          <button className={filter === 'ATTENTION' ? 'active' : ''} onClick={() => setFilter('ATTENTION')} type="button">需处理 {abnormalCount}</button>
-        </div>
-        <label className="search-field"><Icon name="search" /><input aria-label="搜索门店" placeholder="搜索门店或 PMS" value={search} onChange={(event) => setSearch(event.target.value)} /></label>
-      </div>
-
-      {loading || loadingDirectory ? <LoadingState label="正在汇总门店运行状态…" /> : null}
-      {directoryError ? <div className="inline-message error" role="alert">{directoryError}</div> : null}
-      {!loading && !loadingDirectory && filtered.length === 0 ? <EmptyState title="没有符合条件的门店" detail="调整筛选条件，或由平台管理员新增门店。" /> : null}
-
-      <div className="store-list">
-        {filtered.map((summary) => {
-          const zhuzhePilot = isZhuzhePilotStore(summary.hotel)
-          const pms = pmsState(summary)
-          const broadcast = broadcastState(summary)
-          const otaSources = platformStatuses(summary.otaSources, summary.cloudViews, summary.cloudReadError)
-          const direct = directTarget(summary)
-          const openIncidents = summary.incidents.filter((item) => !/CLOSED|RESOLVED/i.test(item.status)).length
-          const rowTone = pms.tone === 'error'
-            || otaSources.some((source) => source.state.tone === 'error')
-            || broadcast.tone === 'error'
-            ? 'error'
-            : direct ? 'warning' : 'ok'
-          return (
-            <article className={`store-row has-${rowTone}`} key={summary.hotel.hotelId}>
-              <button className="store-main" type="button" onClick={() => onOpen(summary.hotel)}>
-                <span className="store-avatar">{storeMonogram(summary.hotel.hotelName)}</span>
-                <span><strong>{summary.hotel.hotelCode} · {summary.hotel.hotelName}</strong><small>{pmsDisplayName(summary.hotel)} · {businessCodeLabel(summary.hotel.lifecycleStatus, '状态待确认')}</small></span>
-              </button>
-              <div className="source-statuses">
-                {monitored.includes(summary) && <PeerEntryButton hotel={summary.hotel} onOpen={onOpen} compact />}
-                <button aria-label={`打开 PMS 页面，当前${pms.label}`} className="channel-status-link" onClick={() => {
-                  if (zhuzhePilot) onOpen(summary.hotel, 'overview')
-                  else onOpen(summary.hotel, pmsRepairState(summary).required ? 'repair' : 'collection', { collectionSection: 'pms' })
-                }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
-                {otaSources.map((source) => {
-                  const state = source.state
-                  return <button aria-label={`打开${sourceDisplayName(source.platformCode)}配置，当前${state.label}`} className="channel-status-link" key={source.platformCode} onClick={() => onOpen(summary.hotel, 'collection', { collectionSection: 'ota', otaAttentionSourceId: source.sourceId, otaAttentionPlatformCode: source.platformCode })} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={state.tone}>{sourceDisplayName(source.platformCode)} · {state.label}</Status></button>
-                })}
-                {summary.cloudReadError || cloudStatusUnavailable(summary.cloudViews)
-                  ? <span role="status"><Status tone="warning">云端采集 · 状态读取失败</Status></span> : null}
-                <button aria-label={`打开${broadcast.tab === 'collection' ? '采集配置' : '播报设置'}，当前${broadcast.label}`} className="channel-status-link" onClick={() => onOpen(summary.hotel, broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
-              </div>
-              <div className="store-meta"><strong>{formatTime(zhuzhePilot ? summary.monitor?.pmsReadOnlyHealth?.observedAt : summary.monitor?.cutoffAt)}</strong><small>{openIncidents ? `${openIncidents}项异常待处理` : zhuzhePilot ? '最近成功采集' : '最近检查'}</small></div>
-              <button className={`row-action${direct ? ' direct' : ''}`} type="button" onClick={() => onOpen(summary.hotel, direct?.tab, direct?.options)}>{direct ? <><Icon name="arrow" />一键直达<small>{direct.label}</small></> : <>进入门店<Icon name="chevron" /></>}</button>
-            </article>
-          )
-        })}
-      </div>
+      {directoryError ? <div className="inline-message error" role="alert">{directoryError}</div>
+        : loadingDirectory ? <LoadingState label="正在读取授权门店…" />
+        : !visible.length ? <EmptyState title="暂无可见门店" detail="请联系管理员核对门店和账号授权。"/>
+        : <>
+          {reportError && <div role="alert" className="inline-message error">经营数据暂不可用，请刷新重试。仍可查看门店及渠道状态。</div>}
+          <div className="store-list">
+            <StoreDirectory report={report} checking={loading || !summaries.length} onOpen={onOpen} onGroup={onGroup}
+              onException={onOpenException} rows={visible.map(hotel=>{
+                const system = pmsDisplayName(hotel)
+                const summary = summaries.find(s=>s.hotel.hotelId===hotel.hotelId && s.hotel.tenantId===hotel.tenantId)
+                if (!summary || loading) return {hotel,system}
+                const zhuzhePilot = isZhuzhePilotStore(summary.hotel)
+                const pms = pmsState(summary)
+                const broadcast = broadcastState(summary)
+                const otaSources = platformStatuses(summary.otaSources, summary.cloudViews, summary.cloudReadError)
+                const health = classify(summary,pms,broadcast,otaSources)
+                const direct = directTarget(summary)
+                const openIncidents = summary.incidents.filter(item=>!/CLOSED|RESOLVED/i.test(item.status)).length
+                return { hotel,system,health,
+                  action: direct && !['PAUSED','UNKNOWN'].includes(health.state)
+                    ? <button type="button" className="dir-action" title={direct.label} aria-label={hotel.hotelCode+' 一键直达'+direct.label}
+                        onClick={()=>onOpen(summary.hotel, direct?.tab, direct?.options)}>{health.state==='SETUP'?'配置':'处理'} <Icon name="chevron" size={14}/></button>
+                    : undefined,
+                  detail: <>
+                    <div className="dir-hotel-note">
+                      <span className="store-avatar">{storeMonogram(hotel.hotelName)}</span>
+                      {system} · {businessCodeLabel(hotel.lifecycleStatus,'状态待确认')} · 最近检查 {formatTime(zhuzhePilot?summary.monitor?.pmsReadOnlyHealth?.observedAt:summary.monitor?.cutoffAt)}
+                      {openIncidents>0 && <button type="button" className="text-link" onClick={onOpenException}>{openIncidents} 条事件待处理</button>}
+                      <button type="button" className="text-link" onClick={()=>onOpen(hotel,'store-forecast')}>预测依据</button>
+                      {direct && <button type="button" className="text-link" onClick={()=>onOpen(summary.hotel,direct.tab,direct.options)}>{direct.label}</button>}
+                    </div>
+                    <div className="source-statuses">
+                      {monitored.includes(summary) && <PeerEntryButton hotel={summary.hotel} onOpen={onOpen} compact />}
+                      <button aria-label={`打开 PMS 页面，当前${pms.label}`} className="channel-status-link" onClick={() => {
+                        if (zhuzhePilot) onOpen(summary.hotel, 'overview')
+                        else onOpen(summary.hotel, pmsRepairState(summary).required ? 'repair' : 'collection', { collectionSection: 'pms' })
+                      }} type="button"><PlatformIcon name="PMS" /><Status tone={pms.tone}>PMS · {pms.label}</Status></button>
+                      {otaSources.map((source) => {
+                        const state = source.state
+                        return <button aria-label={`打开${sourceDisplayName(source.platformCode)}配置，当前${state.label}`} className="channel-status-link" key={source.platformCode} onClick={() => onOpen(summary.hotel, 'collection', { collectionSection: 'ota', otaAttentionSourceId: source.sourceId, otaAttentionPlatformCode: source.platformCode })} type="button"><PlatformIcon name={source.platformCode as PlatformIconName} /><Status tone={state.tone}>{sourceDisplayName(source.platformCode)} · {state.label}</Status></button>
+                      })}
+                      {summary.cloudReadError || cloudStatusUnavailable(summary.cloudViews)
+                        ? <span role="status"><Status tone="warning">云端采集 · 状态读取失败</Status></span> : null}
+                      <button aria-label={`打开${broadcast.tab === 'collection' ? '采集配置' : '播报设置'}，当前${broadcast.label}`} className="channel-status-link" onClick={() => onOpen(summary.hotel, broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
+                    </div>
+                  </>,
+                }
+              })}/>
+          </div>
+          <details className="dir-more" onToggle={e=>setForecasts(e.currentTarget.open)}>
+            <summary>渠道采样与出租率试验</summary>
+            {forecasts && <StoreForecastOverview hotels={visible} onOpen={hotel=>onOpen(hotel,'store-forecast')}/>}
+          </details>
+        </>}
     </section>
   )
 }
@@ -579,6 +554,9 @@ const emptyDetail: DetailData = {
 }
 
 export function StoreDetailPage({
+  onNavigate,
+  onBroadcastChange,
+  onAccounts,
   hotel,
   initialTab = 'overview',
   initialCollectionSection = 'overview',
@@ -594,6 +572,9 @@ export function StoreDetailPage({
   onHotelDeleted,
 }: {
   hotel: SimulationHotelView
+  onNavigate?: (hotel:SimulationHotelView,tab:StoreTab)=>void
+  onAccounts?: ()=>void
+  onBroadcastChange?: (active:boolean)=>void
   initialTab?: StoreTab
   initialCollectionSection?: CollectionSection
   initialOtaAttentionSourceId?: string | null
@@ -615,6 +596,7 @@ export function StoreDetailPage({
       ? 'repair'
       : initialTab
   const [tab, setTab] = useState<StoreTab>(authorizedInitialTab)
+  useEffect(()=>onBroadcastChange?.(tab==='broadcast'),[onBroadcastChange,tab])
   useEffect(() => {
     if (tab !== 'meituan-peers') return
     const link = new URL(window.location.href)
@@ -964,6 +946,8 @@ export function StoreDetailPage({
     window.requestAnimationFrame(() => {
       window.requestAnimationFrame(() => {
         const target = document.getElementById('fliggy-traffic-panel')
+        const details=target?.closest('details')
+        if(details)details.open=true
         target?.scrollIntoView({ behavior: 'smooth', block: 'center' })
         target?.focus({ preventScroll: true })
       })
@@ -998,29 +982,7 @@ export function StoreDetailPage({
     return () => window.cancelAnimationFrame(frame)
   }, [loading, tab])
 
-  return (
-    <section className="console-page store-detail-page">
-      <button className="back-link" type="button" onClick={onBack}>‹ 返回门店总览</button>
-      <div className="page-title-row compact-title">
-        <div><p className="section-kicker">{hotel.hotelCode} · 门店工作台</p><h1>{hotel.hotelName}</h1><p>{pmsDisplayName(hotel)} · 账号仅可读取授权门店</p></div>
-        <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
-          if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
-          if (tab === 'store-forecast') setForecastRevision((current) => current + 1)
-          if (tab === 'meituan-peers') setPeerRevision(current => current + 1)
-          void refresh()
-        }}><Icon name="refresh" />刷新状态</button>
-          {canConfigure ? (
-            <StoreSettingsButton key={contextKey} hotel={hotel} onConfigureCollection={() => openCollection('overview')}
-              onSaved={updated => {
-                onHotelChanged(updated)
-                setNotice(`门店名称已更新为「${updated.hotelName}」，编号 ${updated.hotelCode} 保持不变。`)
-              }} />
-          ) : <button className="quiet-button" type="button" onClick={openRepair}><Icon name="shield" />{repairTabLabel}</button>}
-          {canDelete && onHotelDeleted ? <StoreDeletionButton key={contextKey} hotel={hotel} canDelete={canDelete} onDeleted={onHotelDeleted} /> : null}
-        </div>
-      </div>
-
-      <div className="store-health-bar">
+  const healthBar=<div className="store-health-bar">
         <button className="channel-status-link" onClick={() => {
           if (zhuzhePilot) setTab('overview')
           else if (pmsRepair.required || !canConfigure) openRepair()
@@ -1037,10 +999,42 @@ export function StoreDetailPage({
           ? <span role="status"><Status tone="warning">云端采集 · 状态读取失败</Status></span> : null}
         <button className="channel-status-link" onClick={() => setTab(broadcast.tab)} type="button"><PlatformIcon name="BROADCAST" /><Status tone={broadcast.tone}>播报 · {broadcast.label}</Status></button>
       </div>
+  const adminHome=!!onNavigate&&canConfigure&&tab==='overview'
+  const openOperationSettings=(target:'rooms'|'targets')=>{
+    setTab('operations')
+    window.requestAnimationFrame(()=>document.getElementById('settings-'+target)?.scrollIntoView({block:'start'}))
+  }
+  return (
+    <section className="console-page store-detail-page" data-admin-home={adminHome}>
+      {onNavigate&&canConfigure?<div className="store-breadcrumb">
+        {!adminHome&&tab!=='broadcast'&&<button className="text-link" onClick={()=>setTab('overview')}>‹ 门店资料</button>}
+        <button type="button" className="text-link" onClick={()=>onNavigate(hotel,'overview')}>经营概览 <Icon name="chevron" size={14}/></button>
+      </div>:<><button className="back-link" type="button" onClick={onBack}>‹ 返回门店总览</button>
+        {onNavigate&&<button type="button" className="text-link" onClick={()=>onNavigate(hotel,'overview')}>经营概览</button>}</>}
+      <div className="page-title-row compact-title">
+        {canConfigure&&onNavigate?<h2>{adminHome?'基本资料':tab==='broadcast'?'播报设置':tab==='repair'?repairTabLabel:tab==='collection'?'渠道与账号':'房型与销售目标'}</h2>:<div><p className="section-kicker">{hotel.hotelCode} · 门店管理</p><h1>{hotel.hotelName}</h1><p>{pmsDisplayName(hotel)} · 账号仅可读取授权门店</p></div>}
+        <div className="title-actions"><button className="quiet-button" type="button" onClick={() => {
+          if (zhuzhePilot && canConfigure) setShadowPanelVersion((current) => current + 1)
+          if (tab === 'store-forecast') setForecastRevision((current) => current + 1)
+          if (tab === 'meituan-peers') setPeerRevision(current => current + 1)
+          void refresh()
+        }}><Icon name="refresh" />刷新状态</button>
+          {canConfigure ? (
+            <StoreSettingsButton key={contextKey} hotel={hotel} onConfigureCollection={() => openCollection('overview')}
+              onSaved={updated => {
+                onHotelChanged(updated)
+                setNotice(`门店名称已更新为「${updated.hotelName}」，编号 ${updated.hotelCode} 保持不变。`)
+              }} />
+          ) : <button className="quiet-button" type="button" onClick={openRepair}><Icon name="shield" />{repairTabLabel}</button>}
+          {canDelete && onHotelDeleted && !onNavigate ? <StoreDeletionButton key={contextKey} hotel={hotel} canDelete={canDelete} onDeleted={onHotelDeleted} /> : null}
+        </div>
+      </div>
 
-      <nav className="store-tabs" aria-label="门店功能">
+      {(!onNavigate||!canConfigure)&&healthBar}
+
+      {(!onNavigate||!canConfigure||(!adminHome&&tab!=='broadcast'))&&<nav className="store-tabs" aria-label="门店功能">
         {([
-          ['overview', '门店概览'],
+          ['overview', '门店资料'],
           ...((!data.cloudReadError && hasPeerMonitor(data.cloudViews)) || tab === 'meituan-peers'
             ? [['meituan-peers', '美团竞对'] as [StoreTab, string]] : []),
           ['store-forecast', '出租率预测'],
@@ -1055,8 +1049,9 @@ export function StoreDetailPage({
             : []),
           ['operations', '运营配置'],
           ['broadcast', canConfigure ? '播报设置' : '播报记录'],
-        ] as Array<[StoreTab, string]>).map(([code, label]) => <button key={code} className={tab === code ? 'active' : ''} onClick={() => setTab(code)} type="button">{label}</button>)}
-      </nav>
+        ] as Array<[StoreTab, string]>).filter(([code])=>!onNavigate||!['meituan-peers','store-forecast','occupancy','hourly-forecast'].includes(code))
+          .map(([code, label]) => <button key={code} className={tab === code ? 'active' : ''} onClick={() => code==='broadcast' && onNavigate ? onNavigate(hotel,code) : setTab(code)} type="button">{label}</button>)}
+      </nav>}
 
       {error ? <div className="inline-message error" role="alert">{error}</div> : null}
       {notice ? <div className="inline-message success" role="status">{notice}</div> : null}
@@ -1068,11 +1063,27 @@ export function StoreDetailPage({
 
       {!loading && tab === 'overview' ? (
         <div className="detail-overview">
+          {onNavigate&&<dl className="store-info-grid">
+            <div><dt>门店编号</dt><dd>{hotel.hotelCode}</dd></div>
+            <div><dt>门店名称</dt><dd>{hotel.hotelName}</dd></div>
+            <div><dt>PMS 系统</dt><dd>{pmsDisplayName(hotel)}</dd></div>
+            <div><dt>数据采集</dt><dd>{hotel.collectionEnabled?'已启用':'未启用'}</dd></div>
+          </dl>}
+          {adminHome&&<section className="store-options">
+            <h2>门店配置</h2>
+            <button type="button" onClick={()=>openCollection('overview')}><Icon name="settings"/><span>渠道与账号<small>PMS、OTA 登录与采集设置</small></span><Icon name="chevron"/></button>
+            <button type="button" onClick={()=>openOperationSettings('rooms')}><Icon name="hotel"/><span>房型与预警<small>房型对应关系、热销房型和售罄提醒</small></span><Icon name="chevron"/></button>
+            <button type="button" onClick={()=>openOperationSettings('targets')}><Icon name="chart"/><span>销售目标<small>每日目标、计算规则和生效日期</small></span><Icon name="chevron"/></button>
+            {onAccounts&&<button type="button" onClick={onAccounts}><Icon name="shield"/><span>门店访问权限<small>查看授权人员与可操作范围</small></span><Icon name="chevron"/></button>}
+          </section>}
           {pmsRepair.required ? <button className="issue-banner" type="button" onClick={openRepair}><Icon name="alert" size={22} /><span><strong>PMS需要修复处理</strong><small>{pmsRepair.reasons.map((reason) => PMS_REPAIR_REASON_LABEL[reason]).join('；') || 'PMS状态暂时不可用'}</small></span><span>一键直达<Icon name="chevron" /></span></button> : null}
           {data.incidents.some((item) => item.type !== 'PMS_REPAIR_REQUIRED' && !/CLOSED|RESOLVED/i.test(item.status)) ? (
             <button className="issue-banner" type="button" onClick={onOpenExceptions}><Icon name="alert" size={22} /><span><strong>{data.incidents.filter((item) => item.type !== 'PMS_REPAIR_REQUIRED' && !/CLOSED|RESOLVED/i.test(item.status)).length}项其他问题需要处理</strong><small>查看异常原因及安全处理入口</small></span><span>进入异常处理<Icon name="chevron" /></span></button>
           ) : null}
 
+          <details className="store-samples" open={!onNavigate || !canConfigure}>
+          <summary>采集数据与渠道明细</summary>
+          {adminHome&&healthBar}
           <div className="section-heading overview-data-heading">
             <div><h2>{zhuzhePilot ? '住哲 PMS 经营数据' : '总数据预览'}</h2><p>{zhuzhePilot ? '住哲报表只读数据，按各报表的营业日或房态日期展示。' : 'PMS 与 OTA 最近一次成功采集结果；手工采集仅更新数据，不自动群发。'}</p></div>
             <div className="overview-data-actions">
@@ -1126,6 +1137,7 @@ export function StoreDetailPage({
             onOpenSource={openOtaSource}
             sources={data.otaSources}
           />
+          </details>
 
           <div className="two-column-section">
             <section className="content-panel">
@@ -1140,6 +1152,8 @@ export function StoreDetailPage({
               <div className="broadcast-summary"><Status tone={broadcast.tone}>{broadcast.label}</Status><dl><div><dt>最新数据时间</dt><dd>{formatTime(lastCollectionAt)}</dd></div><div><dt>最新简报状态</dt><dd>{businessCodeLabel(latestBrief?.deliveryStatus, '尚未生成')}</dd></div><div><dt>最近企微送达</dt><dd>{formatTime(latestDelivered?.createdAt)}</dd></div></dl></div>
             </section>
           </div>
+          {adminHome&&canDelete&&onHotelDeleted&&<details className="store-samples"><summary>删除门店</summary>
+            <StoreDeletionButton key={contextKey} hotel={hotel} canDelete={canDelete} onDeleted={onHotelDeleted} /></details>}
         </div>
       ) : null}
 
@@ -1185,7 +1199,7 @@ export function StoreDetailPage({
       {!loading && tab === 'collection' && !canConfigure ? <div className="embedded-legacy-page"><OtaSourceConfigPanel attentionPlatformCode={otaAttentionPlatformCode} attentionRequestSequence={collectionNavigationSequence} attentionSourceId={otaAttentionSourceId} canConfigure={false} canRepairLogin context={context} onStatusChanged={() => void refresh()} /></div> : null}
 
       {!loading && tab === 'operations' ? (
-        <div className="operations-layout">
+        <div className="operations-layout" id="settings-rooms">
           {data.roomTypes ? (
             <HotSellingRoomConfigPanel
               canConfigure={canRevenueConfigure}
@@ -1199,7 +1213,7 @@ export function StoreDetailPage({
           ) : (
             <EmptyState title="房型配置暂不可用" detail="房型配置服务读取失败，请刷新后重试；这不等同于 PMS 尚未采集。" />
           )}
-          <div className="embedded-legacy-page"><MappingTargetPage context={context} canConfigure={canRevenueConfigure} showProductMappings={false} /></div>
+          <div className="embedded-legacy-page" id="settings-targets"><MappingTargetPage context={context} canConfigure={canRevenueConfigure} showProductMappings={false} /></div>
         </div>
       ) : null}
 

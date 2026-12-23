@@ -23,27 +23,28 @@ function Rank({ rank, size }: { rank: number | null; size: number }) {
   return <span className={'cb-rank ' + tone(rank, size)}>{rank ? <>{rank}<small>/ {size}</small></> : '—'}</span>
 }
 
-function Summary({ data }: { data: Comparison }) {
-  const { own, average, size, priceCount, peers, qunarPending } = data
+function Summary({ data, date }: { data: Comparison; date: string }) {
+  const { own, average, size, priceCount, qunarPending } = data
+  const amount = (row: HotelRow, k: Metric) => {
+    if (row.values[k] == null) return '—'
+    if (units[k] === '元') return '¥' + format(row, k).replace(/\.00$/, '')
+    return format(row, k) + (k === 'quantity' ? ' 间夜' : ' 单')
+  }
   return <section className="cb-panel">
     <div className="cb-bar">
-      <div className="cb-heading"><h2>本店与同行</h2>携程后台综合经营 · {peers.length} 家同行</div>
-      <div className="cb-legend"><span className="best">前 30%</span><span className="mid">中间 40%</span><span className="low">后 30%</span></div>
+      <h2>综合经营表现</h2><span className="cb-heading">{date} · {size} 家酒店</span>
     </div>
-    <div className="cb-cards">
+    <div className="cb-combined">
       {overviewKeys.map(k => {
         const total = k === 'adr' ? priceCount : size
-        return <article className={'cb-card ' + tone(own.ranks[k], total)} key={k}>
-          <div className="cb-caption"><b>{titles[k]} <small>{units[k]}</small></b><Gap data={data} metric={k} /></div>
-          <div className="cb-figures">
-            <Rank rank={own.ranks[k]} size={total} />
-            <div className="cb-pair">
-              <div>本店<b>{format(own, k)}</b></div><div>同行<span>{format(average, k)}</span></div>
-            </div>
-          </div>
+        return <article key={k}>
+          <div><span>{titles[k]}</span><small>{own.ranks[k] ? '第 ' + own.ranks[k] + ' 名' + (total === size ? '' : ' / ' + total) : '排名待核验'}</small></div>
+          <strong>{amount(own, k)}</strong>
+          <div><span>同行均值 {amount(average, k)}</span><Gap data={data} metric={k}/></div>
         </article>
       })}
     </div>
+    <details className="cb-comparison"><summary>携程与去哪儿 · 访客、转化率及评分对比</summary>
     <div className="cb-channels" aria-label="渠道对比">
       <div className="cb-channel-head">
         <b>渠道对比</b>
@@ -64,6 +65,7 @@ function Summary({ data }: { data: Comparison }) {
         </div>)}
       </div>)}
     </div>
+    </details>
   </section>
 }
 
@@ -124,22 +126,23 @@ const labels: Record<Tab, string> = {
 }
 const titlesWithChannel = (k: Metric, tab: Tab) => (tab === 'dual' ? channel(k) : '') + titles[k]
 
-export function CompetitionResults({ data, code, date, collectedAt, historical }: {
-  data: Comparison; code: string; date: string; collectedAt: string | null; historical?: boolean
+export function CompetitionResults({ data, code, date, collectedAt, historical, initialTab = 'overall', onTabChange }: {
+  data: Comparison; code: string; date: string; collectedAt: string | null; historical?: boolean; initialTab?: Tab; onTabChange?: (next: Tab) => void
 }) {
-  const [tab, setTab] = useState<Tab>('overall')
-  const [sort, setSort] = useState<Metric>('amount')
+  const { own, average, peers, size, qunarPending } = data
+  const canSort = (k: Metric) => own.values[k] != null || peers.some(r => r.values[k] != null)
+  const [tab, setTab] = useState<Tab>(initialTab)
+  const [sort, setSort] = useState<Metric>(() => tabs[initialTab].keys.find(canSort) ?? tabs[initialTab].keys[0])
   const [desc, setDesc] = useState(true)
   const [page, setPage] = useState(1)
   const [search, setSearch] = useState('')
-  const { own, average, peers, size, qunarPending } = data
   const columns = tabs[tab].keys
   const visible = sortedPeers(peers, search, sort, desc)
   const rows = [own, average, ...visible.slice((page - 1) * pageSize, page * pageSize)]
   const max = peers.reduce((v, r) => Math.max(v, r.values[sort] ?? 0), 0)
-  const canSort = (k: Metric) => own.values[k] != null || peers.some(r => r.values[k] != null)
   function choose(next: Tab) {
     setTab(next)
+    onTabChange?.(next)
     setSort(tabs[next].keys.find(canSort) ?? tabs[next].keys[0])
     setPage(1); setDesc(true); setSearch('')
   }
@@ -148,10 +151,10 @@ export function CompetitionResults({ data, code, date, collectedAt, historical }
   }
   const note = qunarPending && (tab === 'qunar' || tab === 'dual') ? '去哪儿访客与转化率待核验' : labels[tab]
   return <>
-    <Summary data={data} />
+    <Summary data={data} date={date} />
     <section className="cb-panel cb-details">
       <div className="cb-bar">
-        <div className="cb-heading"><h2>同行明细</h2>共 {size} 家，含本店</div>
+        <div className="cb-heading"><h2>竞争圈排名</h2>共 {size} 家，含本店</div>
         <label className="cb-search">
           <Icon name="search" size={16} />
           <input type="search" value={search} placeholder="搜索酒店名称或编号" aria-label="搜索酒店名称或编号" onChange={event => { setSearch(event.target.value); setPage(1) }} />

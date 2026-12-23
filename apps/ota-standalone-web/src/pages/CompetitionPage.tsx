@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { SimulationHotelView } from '../api/business'
 import { loadCompetition } from '../api/competition'
 import { Icon } from '../components/ConsoleUi'
-import { buildCompetition, reportDates, type Report } from '../domain/competition'
+import { buildCompetition, reportDates, type Report, type Tab } from '../domain/competition'
 import { CompetitionResults } from './CompetitionResults'
 import './competition.css'
 
@@ -32,28 +32,17 @@ function IndicatorHelp() {
   </>
 }
 
-const scope = (h: SimulationHotelView) => JSON.stringify([h.tenantId, h.hotelId])
-
-export default function CompetitionPage({ hotels, initialHotelCode }: {
-  hotels: SimulationHotelView[]; initialHotelCode?: string
+export default function CompetitionPage({ hotel, tab, onTabChange, refreshKey }: {
+  hotel: SimulationHotelView; tab: Tab; onTabChange: (tab: Tab) => void; refreshKey?: number
 }) {
-  const choices = hotels.filter(h => h.lifecycleStatus !== 'DELETED')
-  const [selected, setSelected] = useState(() => {
-    // The directory does not include per-channel bindings. Prefer the authorized pilot when available.
-    const first = initialHotelCode ? choices.find(h => h.hotelCode === initialHotelCode)
-      : choices.find(h => h.hotelCode === '002' && h.collectionEnabled)
-        ?? choices.find(h => h.collectionEnabled) ?? choices[0]
-    return first ? scope(first) : ''
-  })
   const [date, setDate] = useState(() => reportDates().latest)
   const [revision, setRevision] = useState(0)
   const [response, setResponse] = useState<{ key: string; report: Report | null }>()
-  const hotel = choices.find(h => scope(h) === selected)
   const { latest, yesterday } = reportDates()
   const valid = /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= yesterday
-  const key = JSON.stringify([selected, date, revision])
+  const key = JSON.stringify([hotel.tenantId, hotel.hotelId, date, revision, refreshKey])
   useEffect(() => {
-    if (!hotel || !valid) return
+    if (!valid) return
     const controller = new AbortController()
     void loadCompetition(hotel, date, controller.signal)
       .then(report => { if (!controller.signal.aborted) setResponse({ key, report }) })
@@ -61,10 +50,8 @@ export default function CompetitionPage({ hotels, initialHotelCode }: {
     return () => controller.abort()
   }, [hotel, date, key, valid])
   const result = response?.key === key ? response.report : undefined
-  const comparison = hotel && result ? buildCompetition(result, hotel.hotelName) : null
-  const reason = !choices.length ? '暂无已授权门店。'
-    : !hotel ? '此门店不在授权列表内，请选择其他门店。'
-    : !valid ? '请选择昨天或更早的营业日。'
+  const comparison = result ? buildCompetition(result, hotel.hotelName) : null
+  const reason = !valid ? '请选择昨天或更早的营业日。'
     : result === undefined ? '正在读取竞争圈日报…'
     : result === null ? '竞争圈日报读取失败，请刷新重试。'
     : result.status === 'PENDING' && date > latest ? '昨日数据将在北京时间 08:00 开始采集。'
@@ -72,24 +59,18 @@ export default function CompetitionPage({ hotels, initialHotelCode }: {
 
   return <section className="competition-board">
     <div className="cb-toolbar">
-      <h1>竞争圈分析</h1>
-      <label className="cb-store"><Icon name="hotel" size={19} />
-        <select aria-label="门店" value={hotel ? selected : ''} onChange={event => setSelected(event.target.value)}>
-          {!hotel && <option value="">选择门店</option>}
-          {choices.map(h => <option key={scope(h)} value={scope(h)}>{h.hotelCode} · {h.hotelName}</option>)}
-        </select>
-      </label>
+      <h2>竞争圈日报</h2>
       <div className="cb-actions">
         <IndicatorHelp />
         <input type="date" aria-label="营业日" value={date} max={yesterday} onChange={event => setDate(event.target.value)} />
-        <button className="cb-refresh" aria-label="刷新" title="刷新" type="button" onClick={() => setRevision(n => n + 1)}><Icon name="refresh" /></button>
-        {comparison && hotel && <button type="submit" form="cb-export" className="cb-primary">
+        {refreshKey == null && <button className="cb-refresh" aria-label="刷新" title="刷新" type="button" onClick={() => setRevision(n => n + 1)}><Icon name="refresh" /></button>}
+        {comparison && <button type="submit" form="cb-export" className="cb-primary">
           <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8"><path d="M12 3v12m-6-6 6 6 6-6M4 15v5h16v-5"/></svg>导出明细
         </button>}
       </div>
     </div>
-    {hotel && comparison && result
-      ? <CompetitionResults key={key} data={comparison} code={hotel.hotelCode} date={date} collectedAt={result.collectedAt} historical={result.historical} />
+    {comparison && result
+      ? <CompetitionResults key={key} initialTab={tab} onTabChange={onTabChange} data={comparison} code={hotel.hotelCode} date={date} collectedAt={result.collectedAt} historical={result.historical} />
       : <div className="cb-panel cb-empty" role="status"><strong>{reason}</strong>
         <div>每天北京时间 08:00 采集前一营业日。已授权门店的历史日报可按日期查询。</div>
       </div>}

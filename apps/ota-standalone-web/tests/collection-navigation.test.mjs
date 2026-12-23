@@ -25,57 +25,36 @@ const { CollectionNavigation } = component('components/CollectionNavigation.tsx'
   './ConsoleUi': ui,
 })
 
-test('collection submenu routes to five internal functions and retains the original collector link', () => {
-  const html = renderToStaticMarkup(createElement(CollectionNavigation, { active: false, onOpen: () => {} }))
-  assert.match(html, /<details class="collection-navigation">/u)
-  assert.match(html, /<summary>[\s\S]*采集[\s\S]*<\/summary>/u)
-  for (const label of ['采集总览', '竞争圈分析', '采集配置', '采集记录', '采集设置']) assert.match(html, new RegExp(`<button type="button">${label}</button>`))
-  assert.match(html, /<a href="https:\/\/www\.sfgzt\.cn\/ota-collector\/" target="_blank" rel="noopener noreferrer">原采集助手/u)
-  assert.equal((html.match(/<a /gu) ?? []).length, 1)
-  assert.doesNotMatch(html, /iframe|\?token=|\?password=|javascript:/iu)
+test('collection is a direct authenticated entry with two tabs and keeps the collector tool', () => {
+  const opened=[]
+  const props={active:true,onOpen:tab=>opened.push(tab)}
+  const button=CollectionNavigation(props)
+  button.props.onClick()
+  assert.deepEqual(opened,['overview'])
+  assert.match(renderToStaticMarkup(createElement(CollectionNavigation,props)),/class="active".*采集管理/u)
+  const content=source('pages/CloudCollectionPage.tsx')
+  const tabs=content.slice(content.indexOf('const TABS:'),content.indexOf('type HotelSnapshot'))
+  assert.deepEqual([...tabs.matchAll(/label: '([^']+)'/g)].map(m=>m[1]),['采集总览','采集记录'])
+  assert.doesNotMatch(content,/competition|竞争圈分析/i)
+  assert.ok(content.includes('https://www.sfgzt.cn/ota-collector/'))
+  assert.match(content,/canConfigure && tab === 'settings'/)
+  assert.match(content,/onTabChange\('config'\)/)
 })
 
-test('collection entry is in authenticated global navigation and is not admin-only', () => {
-  const app = source('App.tsx')
-  const nav = app.slice(app.indexOf('aria-label="全局导航"'), app.indexOf('</nav>'))
-  assert.match(nav, /门店总览[\s\S]*<CollectionNavigation active=[\s\S]*onOpen=\{openCollection\} \/>[\s\S]*异常处理/u)
-  assert.ok(nav.indexOf('<CollectionNavigation') < nav.indexOf('{platformAdmin ?'))
-  assert.match(app, /page === 'collection'[\s\S]*<CloudCollectionPage hotels=\{hotels\}/u)
-  assert.doesNotMatch(source('components/CollectionNavigation.tsx'), /fetch\(|window\.open|localStorage|sessionStorage|token|password/u)
-})
-
-test('Escape and focus leaving the submenu close it without intercepting link navigation', () => {
-  const menu = CollectionNavigation({ active: false, onOpen: () => {} })
-  let focused = false, prevented = false
-  const target = { open: true, contains: (node) => node === 'inside', querySelector: () => ({ focus: () => { focused = true } }) }
-  menu.props.onBlur({ currentTarget: target, relatedTarget: 'inside' })
-  assert.equal(target.open, true)
-  menu.props.onBlur({ currentTarget: target, relatedTarget: null })
-  assert.equal(target.open, false)
-  target.open = true
-  menu.props.onKeyDown({ key: 'Enter', currentTarget: target, preventDefault: () => { prevented = true } })
-  assert.equal(target.open, true)
-  assert.equal(prevented, false)
-  menu.props.onKeyDown({ key: 'Escape', currentTarget: target, preventDefault: () => { prevented = true } })
-  assert.equal(target.open, false)
-  assert.equal(focused, true)
-  assert.equal(prevented, true)
-})
-
-test('internal collection item opens the requested tab without leaving the page', () => {
-  let selected = '', closed = false
-  const menu = CollectionNavigation({ active: true, onOpen: tab => { selected = tab } })
-  const buttons = menu.props.children[1].props.children[0]
-  const target = { currentTarget: { closest: () => ({ set open(value) { closed = value === false } }) } }
-  buttons[1].props.onClick(target)
-  assert.equal(selected, 'competition')
-  buttons[3].props.onClick(target)
-  assert.equal(selected, 'records')
-  assert.equal(closed, true)
-})
-
-test('mobile collection submenu stays in navigation flow and both controls have a focus indicator', () => {
-  const css = source('console.css')
-  assert.match(css, /@media \(max-width: 820px\) \{\s*\.collection-navigation[\s\S]*?\.collection-submenu \{ position: static; width: auto;/u)
-  assert.match(css, /\.collection-navigation > summary:focus-visible, \.collection-submenu a:focus-visible/u)
+test('four primary destinations, settings permissions and deep link compatibility',()=>{
+  const app=source('App.tsx')
+  const nav=app.slice(app.indexOf('aria-label="全局导航"'),app.indexOf('</nav>'))
+  assert.match(nav,/门店总览[\s\S]*经营分析[\s\S]*<CollectionNavigation active=[\s\S]*待办中心/)
+  assert.doesNotMatch(nav,/platformAdmin|人员与权限|竞争圈分析/)
+  assert.match(app,/platformAdmin&&<button[^>]*settings-trigger/)
+  assert.match(app,/page === 'people' && platformAdmin/)
+  assert.match(app,/section:'peers',channel:'daily',code:competitionTarget.code/)
+  assert.match(app,/section:'peers',channel:'meituan',code:peerCode/)
+  assert.match(app,/case 'overview': return openAnalysis/)
+  assert.match(app,/page === 'collection'[\s\S]*<CloudCollectionPage hotels=\{hotels\}/u)
+  const analysis=source('pages/AnalysisWorkspace.tsx')
+  assert.match(analysis,/经营概览[\s\S]*OTA 渠道[\s\S]*竞争圈分析[\s\S]*预测与复盘[\s\S]*房型房态[\s\S]*订单与收益/)
+  assert.match(analysis,/badTarget\?[\s\S]*peer\?<CompetitionHub/)
+  assert.match(analysis,/named.length===1/)
+  assert.doesNotMatch(source('components/CollectionNavigation.tsx'),/fetch\(|window\.open|localStorage|sessionStorage|token|password/u)
 })

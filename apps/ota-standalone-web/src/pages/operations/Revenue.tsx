@@ -84,16 +84,32 @@ function EntryForm({store,admin,update,busy,date}:Props) {
 export function Revenue(props:Props) {
   const { store:s,admin }=props
   const p=s.pms
-  return <>
+  return <div className="mg-revenue">
+    {(!p.observedAt||p.businessDate!==props.date||p.basis?.includes('已过时'))&&
+      <p role="status" className="note">PMS {p.observedAt?'营业日 '+p.businessDate+' · ':''}{p.basis||'暂无已核验数据'}</p>}
+    <section className="box padded mg-income">
+      <div>
+        <div className="row wrap"><h2>{p.businessDate===props.date?'今日房费收入':'营业日房费收入'}</h2>
+          <strong>{money(p.revenue)}</strong>
+          {valid(p.completion)&&<span className="badge green">已完成 {pct(p.completion)}</span>}
+        </div>
+        {valid(p.completion)&&<div className="track"><i style={{width:Math.min(100,Math.max(0,p.completion))+'%'}}/></div>}
+        <div className="spread wrap mute"><span>{!valid(p.gap)?'房费缺口':p.gap<0?'超出':p.gap===0?'已达标':'还差'} <b>{money(valid(p.gap)?Math.abs(p.gap):null)}</b></span>
+          <span>目标 {money(p.target)}</span></div>
+      </div>
+      <div>平均房价<strong>{money(p.adr)}</strong></div>
+      <div>每间可售房收入<strong>{money(p.revpar)}</strong></div>
+    </section>
     <div className="panes">
       <OrderChange store={s}/>
-      <section className="box padded">
+      <section className="box padded mg-estimate">
         <h2>达标压力与日终预测</h2>
-        <Pair name="当前房费缺口">{money(p.gap)}</Pair>
+        <Pair name="当前剩余可售">{fmt(p.available,' 间')}</Pair>
+        <Pair name="预计日终房费">{money(p.forecast)}</Pair>
         <Pair name="预计剩余净增">{sign(p.remaining,' 间夜')}</Pair>
         <Pair name="预计新增房费">{money(valid(p.forecast)&&valid(p.revenue)?p.forecast-p.revenue:null)}</Pair>
         <Pair name="预计日终差额">{money(projectedDifference(p))}</Pair>
-        <Pair name="按预计增售量达标所需均价">{money(p.requiredAdr)}</Pair>
+        <div className="mg-answer"><Pair name="按预计增售量达标所需均价">{money(p.requiredAdr)}</Pair></div>
         <Pair name="余房全部售出时达标所需均价">{money(p.selloutAdr)}</Pair>
         <Pair name="预计出租率 / ADR / RevPAR">{pct(p.forecastOcc)} / {money(p.forecastAdr)} / {money(p.forecastRevpar)}</Pair>
         <p className="subtle">{p.explanation}</p>
@@ -132,5 +148,5 @@ export function Revenue(props:Props) {
     <EntryForm {...props}/>
     {admin&&<details className="box padded space"><summary>本店操作记录</summary>
       <Table headers={['时间','摘要']} rows={s.history.map(e=>[time(e.at),<p className="long">{e.summary}</p>])}/></details>}
-  </>
+  </div>
 }

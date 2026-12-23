@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Operations, Store, Task } from '../../api/operations'
 import { Icon } from '../../components/ConsoleUi'
-import { Badge, fmt, labels, levelColor, money, nameOf, Note, openTasks, pct, platforms, projectedDifference, Segments, sign, Summary, Table, time, valid } from './common'
+import { Badge, fmt, labels, levelColor, money, nameOf, Note, openTasks, pct, platforms, projectedDifference, Segments, sign, Table, time, valid } from './common'
 import { byUrgency, Tasks } from './Tasks'
 
 type Select = (store:Store)=>void
@@ -28,23 +28,24 @@ export function SalesChart({ source, explain }: { source:Operations['group'] | S
   const x = (hour:number)=>78+hour*22
   const y = (n:number)=>191-(n-min)*158/(max-min)
   return <section className="box padded chart">
-    <div className="spread boxhd"><h2>{'summary' in source?'今日':'营业日'}销售进度</h2>
+    <div className="spread boxhd"><h2>{kind?'出租率变化':valid(target)?'房费目标达成进度':'房费收入进度'}</h2>
       <Segments options={['房费','出租率']} value={kind} select={setKind}/></div>
     <div className="chartPane">
       <div className="legend wrap"><span><b/>当日实绩</span>
+        {!kind&&valid(p.completion)&&<strong className="green">达成 {pct(p.completion)}</strong>}
         {valid(projected) && <span><b className="dash"/>日终预测</span>}{valid(target)&&<span><b className="target"/>营业目标</span>}
       </div>
       {!last ? <p className="empty">暂无可比的日内快照</p> :
       <svg className="graph" viewBox="0 0 634 235" role="img" aria-label={'当日实绩 '+last.label+'，日终预测 '+format(projected)}>
         {[0,1,2,3,4].map(i=>{
           const value=min+(max-min)*i/4
-          return <g key={i}><line x1={78} x2={606} y1={y(value)} y2={y(value)} stroke="#e5ebe7"/>
+          return <g key={i}><line x1={78} x2={606} y1={y(value)} y2={y(value)} stroke="#e0e9e5" strokeDasharray={i?"4 4":undefined}/>
             <text x={69} y={y(value)+4} fill="#526960" textAnchor="end">{!kind&&value>=10000?fmt(value/10000,'万',1):fmt(value,kind?'%':'',0)}</text></g>
         })}
         {[0,4,8,12,16,20,24].map(h=><text textAnchor="middle" key={h} x={x(h)} y="214" fill="#536d62">{h}:00</text>)}
         {valid(target)&&<line x1={78} x2={606} y1={y(target)} y2={y(target)} stroke="#b47a23" strokeDasharray="5 4"/>}
         {data.map((d,i)=>i>0&&d.covered===data[i-1].covered&&<line key={i} x1={x(data[i-1].h)} x2={x(d.h)}
-          y1={y(data[i-1].value)} y2={y(d.value)} stroke="#007557" strokeWidth={3}/>)}
+          y1={y(data[i-1].value)} y2={y(d.value)} stroke="#007557" strokeWidth={3} strokeLinecap="round"/>)}
         {valid(projected)&& <g>
           <line x1={x(last.h)} x2={606} y1={y(last.value)} y2={y(projected)} stroke="#198963" strokeWidth={2} strokeDasharray="5 4"/>
           <text x={606} y={y(projected)-9} fill="#016844" textAnchor="end">{format(projected)}</text>
@@ -132,24 +133,67 @@ function Compare({stores,select,rankings,day}: {stores:Store[]; select:Select; r
   </section>
 }
 
+function GroupNumbers({data}:{data: Operations}) {
+  const {stores,group:{summary:p}}=data
+  const comparable=stores.filter(s=>s.pms.businessDate===data.date && valid(s.pms.forecastGap))
+  const under=comparable.filter(s=>s.pms.forecastGap!>0).length
+  const items=[
+    ['今日房费收入',money(p.revenue),'目标 '+money(p.target)],
+    ['房费达成率',pct(p.completion),valid(p.gap)?(p.gap>0?'距目标 ':'超出目标 ')+money(Math.abs(p.gap)):'目标待核验'],
+    ['当前出租率',pct(p.occ),'预计收盘 '+pct(p.forecastOcc)],
+    ['预计未达标',comparable.length?under+' 家':'—',comparable.length?'可比 '+comparable.length+' 家':'暂无可比预测'],
+  ]
+  return <div className="dir-group-kpis">
+    {items.map(([label,value,detail],i)=><div key={label}>
+      <span>{label}</span><strong className={i===0?'green':i===3&&under?'amber':''}>{value}</strong><small>{detail}</small>
+    </div>)}
+  </div>
+}
+
+function LeadingStores({data,select,rankings}:{data:Operations;select:Select;rankings:()=>void}) {
+  const list=data.group.rankings.find(group=>group.label.startsWith('目标完成率'))?.rows??[]
+  const known=list.flatMap(({hotelId,value})=>{
+    const s=data.stores.find(row=>row.hotelId===hotelId)
+    return s&&s.pms.businessDate===data.date&&valid(value)?[{s,value}]:[]
+  })
+  return <section className="box dir-leading">
+    <div className="spread boxhd">
+      <h2>重点门店排名</h2>
+      <button className="text" onClick={rankings}>查看全部榜单 <Icon name="chevron" size={14}/></button>
+    </div>
+    {!known.length ? <p className="empty">暂无当日房费与目标均可比的门店</p>:<>
+      <div className="dir-leading-grid dir-leading-label">
+        <span>门店</span><span>房费收入</span><span>营业日目标</span><span>房费达成率</span><span>当前出租率</span><span>预计收盘</span>
+      </div>
+      {known.slice(0,3).map(({s,value})=>
+        <button className="dir-leading-grid" key={s.hotelId} onClick={()=>select(s)}>
+          <span><i>{1+known.findIndex(k=>k.value===value)}</i>{nameOf(s)}<Icon name="chevron" size={14}/></span>
+          <span>{money(s.pms.revenue)}</span><span>{money(s.pms.target)}</span>
+          <span><span className="track"><i style={{width:Math.max(0,Math.min(100,value))+'%'}}/></span>{pct(value)}</span>
+          <span>{pct(s.pms.occ)}</span><span>{pct(s.pms.forecastOcc)}</span>
+        </button>)}
+    </>}
+  </section>
+}
+
 export function Overview({ data, select, tasks, open, explain, rankings }: {
   data:Operations; select:Select; tasks:()=>void; open:(t:Task)=>void; explain:()=>void; rankings:()=>void
 }) {
   const {stores,group}=data
   const pending=stores.flatMap(openTasks).sort(byUrgency)
-  const under=stores.filter(s=>valid(s.pms.forecastGap)&&s.pms.forecastGap>0).length
   return <>
-    <Summary p={group.summary} group={{under,comparable:stores.filter(s=>valid(s.pms.forecastGap)).length}}/>
-    <p className="subtle">{group.summary.basis}</p>
+    <GroupNumbers data={data}/>
+    <p className="subtle">{group.summary.basis}预计日终差额 {money(projectedDifference(group.summary))}</p>
     <div className="split">
       <SalesChart source={group} explain={explain}/>
       <section className="box padded"><div className="spread boxhd">
-        <h2>今日优先处理<span className="count">{pending.length} 项</span></h2>
+        <h2>经营任务<span className="count">{pending.length} 项</span></h2>
         <button className="text" onClick={tasks}>全部任务 <Icon name="chevron"/></button></div>
         <Tasks tasks={pending.slice(0,3)} open={open}/>
       </section>
     </div>
-    <Compare stores={stores} select={select} rankings={rankings} day={data.date}/>
+    <LeadingStores data={data} select={select} rankings={rankings}/>
+    <div className="space"><Compare stores={stores} select={select} rankings={rankings} day={data.date}/></div>
   </>
 }
 

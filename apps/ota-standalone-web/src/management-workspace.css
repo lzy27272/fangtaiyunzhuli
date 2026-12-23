@@ -1,0 +1,149 @@
+/* Forecast and review sit below an existing set of labeled navigation controls. */
+.workspace-forecast :is(.store-forecast,.hourly-forecast,.occupancy-review) {
+  min-width:0; gap:16px; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+.workspace-forecast :is(.store-forecast>.sfc-heading,.occupancy-review>.section-heading,.hourly-header) h2 {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap;
+}
+.workspace-forecast :is(.sfc-box,.hourly-card,.occupancy-live,.occupancy-summary,.occupancy-review .content-panel) {
+  border-radius:14px; box-shadow:none;
+}
+.workspace-forecast :is(.sfc-box,.hourly-card,.occupancy-review .content-panel) {padding:clamp(14px,1.7vw,24px)}
+.workspace-forecast .sfc-primary {border-radius:10px; background:#ecf7f2; color:var(--console-green)}
+.workspace-forecast .sfc-primary small {color:#4c6a60}
+.workspace-forecast .sfc-primary strong {font-size:clamp(28px,2.6vw,40px); line-height:1.2}
+.workspace-forecast :is(.sfc-heading,.hourly-header,.occupancy-review>.section-heading) p {font-size:13px; line-height:1.55}
+.workspace-forecast :is(.sfc-controls,.sfc-buttons,.hourly-controls,.hourly-controls label) {min-width:0; max-width:100%}
+.workspace-forecast :is(.sfc-controls,.sfc-buttons) button {min-height:36px}
+.workspace-forecast .sfc-scroll thead th {background:#f5f8f6}
+.workspace-forecast .sfc-projection .sfc-metrics {grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}
+@media (min-width:981px) {
+  .workspace-forecast .sfc-projection {grid-template-columns:minmax(0,1fr) minmax(230px,26%)}
+  .workspace-forecast .sfc-primary {order:1}
+}
+
+.store-forecast .mg-trend {margin:0; min-width:0}
+.store-forecast .mg-trend figcaption {display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; font-size:13px}
+.store-forecast .mg-trend figcaption b {margin-right:auto; font-size:16px}
+.store-forecast .mg-trend figcaption span::before {content:''; display:inline-block; width:18px; margin-right:6px; border-top:2px solid; vertical-align:middle}
+.store-forecast .mg-trend figcaption span:last-child::before {border-top-style:dashed}
+.store-forecast .mg-plot {height:clamp(138px,15vw,205px); margin:24px 20px 32px 44px; position:relative; font-size:12px; color:var(--sfc-muted)}
+.store-forecast .mg-axis {position:absolute; width:100%; text-indent:-42px; line-height:0; border-bottom:1px dashed #d8e4df}
+.store-forecast .mg-tick {position:absolute; top:calc(100% + 10px); transform:translateX(-50%)}
+.store-forecast .mg-plot svg {position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none}
+.store-forecast .mg-plot i {position:absolute; width:8px; height:8px; border-radius:50%; background:currentColor; transform:translate(-50%,50%)}
+.store-forecast .mg-plot .predictedPct i {width:6px; height:6px; border-radius:1px}
+.store-forecast .mg-trend~.sfc-metrics {grid-column:1/-1; order:2}
+@media (min-width:981px) {
+  .store-forecast .sfc-projection:has(.mg-trend) {grid-template-columns:minmax(0,1fr) minmax(230px,26%)}
+  .store-forecast .mg-trend+.sfc-primary {min-height:170px; align-content:center}
+}
+@media (max-width:600px) {
+  .store-forecast .mg-trend figcaption b {flex-basis:100%}
+  .store-forecast .mg-plot {font-size:11px; margin-left:36px; margin-right:14px}
+  .store-forecast .mg-axis {text-indent:-35px}
+}
+
+/* The same 15 dates remain accessible on a narrow screen, with room names pinned. */
+.joint-ops .mg-rooms .future {align-items:center}
+.joint-ops .mg-room-key {display:flex; align-items:center; gap:8px 16px; flex-wrap:wrap; margin:14px 0; color:var(--muted); font-size:13px}
+.joint-ops .mg-room-key span {display:inline-flex; gap:6px; align-items:center}
+.joint-ops .mg-room-key span:first-child {margin-right:auto}
+.joint-ops .mg-room-key span:not(:first-child)::before {content:''; width:11px; height:11px; border-radius:3px; background:var(--cell)}
+.joint-ops .mg-rooms .enough {--cell:#d1eddf; --ink:#14543b}
+.joint-ops .mg-rooms .many {--cell:#b5e1ce; --ink:#0d4b36}
+.joint-ops .mg-rooms .few {--cell:#ffe5b6; --ink:#784004}
+.joint-ops .mg-rooms .none {--cell:#f8ccc4; --ink:#923523}
+.joint-ops .mg-matrix {overflow:auto; max-width:100%; scrollbar-color:#b3c9be transparent}
+.joint-ops .mg-matrix table {border-collapse:separate; border-spacing:3px; white-space:normal}
+.joint-ops .mg-matrix :is(td,th) {background:white; padding:0; border:none; text-align:center; min-width:54px}
+.joint-ops .mg-matrix th:first-child {
+  position:sticky; left:0; min-width:112px; width:12%; padding:6px 8px 6px 0; text-align:left; color:var(--fg); font-weight:620;
+}
+.joint-ops .mg-matrix button {width:100%; min-height:39px; border-radius:6px; background:var(--cell,#f4f7f6); color:var(--ink,var(--muted)); font-weight:600}
+.joint-ops .mg-matrix button:is(:hover,:focus-visible,.selected) {box-shadow:inset 0 0 0 2px var(--g); outline:none}
+.joint-ops .mg-matrix thead button {flex-direction:column; padding:6px 0; gap:1px; font-size:12px; background:white}
+.joint-ops .mg-matrix button[aria-pressed=true] {background:var(--g); color:white}
+.joint-ops .mg-matrix tfoot td {font-weight:640}
+.joint-ops .mg-matrix tfoot tr:last-child td {font-weight:450; font-size:12px; color:var(--muted)}
+.joint-ops .mg-rooms .reason {margin-bottom:0}
+
+/* Revenue, order counts and overnight stays retain their different units. */
+.joint-ops .mg-revenue {min-width:0}
+.joint-ops .mg-income {display:grid; grid-template-columns:minmax(0,2.5fr) 1fr 1fr; align-items:center; gap:22px; font-size:13px}
+.joint-ops .mg-income>div+div {padding-left:clamp(12px,2.2vw,32px); border-left:1px solid var(--hair); color:var(--muted)}
+.joint-ops .mg-income strong {display:block; font-size:clamp(22px,2.2vw,32px); color:var(--fg); line-height:1.35}
+.joint-ops .mg-income>div+div strong {font-size:clamp(20px,1.8vw,26px); margin-top:6px}
+.joint-ops .mg-income .track {height:9px; margin:14px 0 9px}
+.joint-ops .mg-income .track i {background:var(--g)}
+.joint-ops .mg-income b {color:var(--fg)}
+.joint-ops .mg-bars {margin:24px 0; display:grid; gap:17px}
+.joint-ops .mg-bars>div {display:grid; grid-template-columns:35px minmax(0,1fr) minmax(78px,auto); align-items:center; gap:10px}
+.joint-ops .mg-bars .track {height:22px; background:#f2f6f4}
+.joint-ops .mg-bars .track i {background:var(--g)}
+.joint-ops .mg-bars>div+div .track i {background:#dc905e}
+.joint-ops .mg-bars strong {font-size:17px; text-align:right}
+.joint-ops .mg-estimate .kv {padding:8px 0}
+.joint-ops .mg-answer .kv {padding:12px 14px; border:0; color:var(--gd); background:#eaf6ef; border-radius:8px; margin:8px 0; align-items:center}
+.joint-ops .mg-answer .kv strong {font-size:21px}
+.joint-ops .mg-revenue>.storeTable+.storeTable {margin-top:16px}
+
+/* Task rows support expansion without triggering a workflow action. */
+.joint-ops .mg-tasks {margin-top:14px; border-radius:14px}
+.joint-ops .mg-filter {padding:16px 20px}
+.joint-ops .mg-filter>.row {min-width:0}
+.joint-ops .mg-fields {display:flex; gap:8px; max-width:100%; min-width:0}
+.joint-ops .mg-fields>* {font-size:13px; max-width:190px}
+.joint-ops .mg-tasks .prior {grid-template-columns:minmax(0,1fr)}
+.joint-ops .mg-tasks .mg-job {
+  display:grid; grid-template-columns:minmax(0,2fr) 1.2fr .8fr 1.1fr 1fr 44px; gap:12px; align-items:center;
+  font-weight:450; color:var(--text); list-style:none; padding:17px 20px; font-size:14px;
+}
+.joint-ops .mg-tasks .mg-label {background:#f4f8f6; color:var(--muted); padding-block:11px; font-size:13px}
+.joint-ops .mg-job::-webkit-details-marker {display:none}
+.joint-ops .mg-job:hover:not(.mg-label) {background:#f8faf9}
+.joint-ops .mg-job .badge {white-space:normal}
+.joint-ops .mg-subject {display:flex; gap:7px; align-items:center; color:var(--fg)}
+.joint-ops .mg-subject svg {flex:none; color:var(--muted)}
+.joint-ops details[open] .mg-subject svg {transform:rotate(90deg); color:var(--g)}
+.joint-ops .mg-toggle {color:var(--g); font-weight:620; font-size:13px}
+.joint-ops .mg-toggle::after {content:'展开'}
+.joint-ops details[open] .mg-toggle::after {content:'收起'}
+.joint-ops .mg-evidence {
+  display:grid; grid-template-columns:1fr 1fr auto; align-items:start; gap:22px;
+  margin:0 20px 16px; padding:18px; background:#f3f8f5; border-radius:10px;
+}
+.joint-ops .mg-evidence p {color:var(--muted); margin-top:6px; font-size:13px; line-height:1.7}
+.joint-ops .mg-evidence .action.primary {display:inline-flex; width:auto; align-self:center; padding:10px 16px}
+@media (max-width:860px) {
+  .joint-ops .mg-income {grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px}
+  .joint-ops .mg-income>div:first-child {grid-column:1/-1}
+  .joint-ops .mg-income>div:nth-child(2) {padding-left:0; border:0}
+  .joint-ops .mg-tasks .mg-label,.joint-ops .mg-toggle {display:none}
+  .joint-ops .mg-tasks .mg-job:not(.mg-label) {display:flex; flex-wrap:wrap; gap:6px 12px; font-size:12px; color:var(--muted); padding:14px}
+  .joint-ops .mg-subject {font-size:14px; flex:1 1 50%}
+  .joint-ops .mg-job>span:nth-child(5) {order:1; max-width:46%; text-align:center}
+  .joint-ops .mg-job::after {content:''; flex-basis:100%; order:2}
+  .joint-ops .mg-job>span:nth-child(n+2):nth-child(-n+4) {order:3}
+  .joint-ops .mg-evidence {grid-template-columns:1fr; gap:12px; margin:0 12px 12px; padding:14px}
+  .joint-ops .mg-filter {padding:12px 14px; border-bottom:1px solid var(--hair)}
+  .joint-ops .mg-fields {flex:1 1 100%; display:grid; grid-template-columns:repeat(2,minmax(0,1fr))}
+  .joint-ops .mg-fields>* {max-width:100%; width:100%}
+  .joint-ops .mg-fields input {grid-column:1/-1}
+}
+@media (max-width:600px) {
+  .workspace-forecast :is(.store-forecast,.hourly-forecast,.occupancy-review) {gap:12px}
+  .workspace-forecast .sfc-projection .sfc-metrics {grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px}
+  .workspace-forecast .sfc-projection .sfc-metrics>div:nth-child(odd) {border:0; padding-left:0}
+  .workspace-forecast .sfc-primary {grid-template-columns:1fr auto; align-items:center; padding:12px}
+  .workspace-forecast .sfc-primary small {grid-column:1/-1}
+  .workspace-forecast .sfc-controls input {max-width:100%; min-width:0}
+  .joint-ops .mg-room-key {gap:6px 10px; font-size:12px}
+  .joint-ops .mg-room-key span:first-child {flex-basis:100%}
+  .joint-ops .mg-matrix :is(td,th) {min-width:46px; font-size:12px}
+  .joint-ops .mg-matrix th:first-child {min-width:78px}
+  .joint-ops .mg-income .row {gap:6px 9px}
+  .joint-ops .mg-tasks .segment button {padding:6px 7px}
+  .joint-ops .mg-revenue .kv {font-size:13px}
+  .joint-ops .mg-revenue>.storeTable+.storeTable {margin-top:12px}
+}

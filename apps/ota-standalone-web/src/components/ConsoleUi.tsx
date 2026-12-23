@@ -97,7 +97,7 @@ export function Brand({ compact = false }: { compact?: boolean }) {
   return (
     <div className={`console-brand${compact ? ' compact' : ''}`}>
       <span className="brand-mark"><Icon name="hotel" size={18} /></span>
-      <span><strong>四方馆</strong>{compact ? null : <small>酒店经营中心</small>}</span>
+      <span><strong>四方馆</strong>{compact ? null : <small>盯盘助手</small>}</span>
     </div>
   )
 }

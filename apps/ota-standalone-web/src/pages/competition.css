@@ -15,15 +15,15 @@
 }
 .competition-board button { cursor: pointer; }
 .competition-board button:disabled { opacity: .45; cursor: default; }
-.cb-toolbar, .cb-actions, .cb-store, .cb-bar, .cb-heading, .cb-legend, .cb-caption, .cb-figures, .cb-pair div,
+.cb-toolbar, .cb-actions, .cb-bar, .cb-heading,
 .cb-search, .cb-tabs, .cb-tabs button, .cb-foot, .cb-pager, .cb-channel > b, .cb-channel-head > b {
   display: flex; align-items: center; gap: 10px;
 }
-.cb-toolbar, .cb-bar, .cb-foot, .cb-caption, .cb-figures, .cb-pair div { justify-content: space-between; }
+.cb-toolbar, .cb-bar, .cb-foot { justify-content: space-between; }
 .cb-toolbar { gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
-.cb-store { min-width: 0; flex: 1; font-size: 16px; font-weight: 600; border-left: 1px solid #ccdad3; padding-left: 15px; }
-.cb-store svg { color: var(--cb-green); flex-shrink: 0; }
-.cb-store select { min-width: 0; max-width: 100%; text-overflow: ellipsis; cursor: pointer; }
+
+
+
 .cb-actions { margin-left: auto; gap: 9px; }
 .cb-actions input, .competition-board .cb-refresh, .competition-board .cb-primary, .competition-board .cb-info {
   display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 38px;
@@ -45,33 +45,26 @@
 .competition-board dialog .cb-actions { justify-content: flex-end; flex-wrap: wrap; }
 .cb-panel { background: white; border: 1px solid var(--cb-line); border-radius: 12px; box-shadow: 0 2px 4px #18362a06; margin-bottom: 16px; overflow: hidden; }
 .cb-bar { padding: 17px 20px; flex-wrap: wrap; }
-.cb-heading, .cb-source, .cb-legend, .cb-foot, .cb-empty { color: var(--cb-muted); font-size: 13px; }
+.cb-heading, .cb-source, .cb-foot, .cb-empty { color: var(--cb-muted); font-size: 13px; }
 .cb-heading { gap: 13px; }
 .cb-heading h2 { display: flex; align-items: center; gap: 13px; }
 .cb-heading h2::after { content: ""; height: 14px; width: 1px; background: var(--cb-line); }
 .cb-empty { padding: 40px 12px; text-align: center; }
 .cb-empty strong { display: block; font-size: 16px; color: #142b27; margin-bottom: 8px; }
-.cb-legend { gap: 16px; font-size: 12px; }
-.cb-legend span::before { content: ""; display: inline-block; vertical-align: 1px; width: 8px; height: 8px; margin-right: 6px; background: var(--mark); border-radius: 50%; }
+
 .competition-board .best { --tone: #137650; --bg: #e8f6ee; --bd: #cde9db; --mark: #1b9b69; }
 .competition-board .mid { --tone: #945d0c; --bg: #fff7e6; --bd: #f3e5c7; --mark: #e3a024; }
 .competition-board .low { --tone: #b3493f; --bg: #fff1ee; --bd: #f7dbd6; --mark: #d76658; }
 .competition-board .unranked { --tone: #70827d; --bg: #f0f3f3; --bd: #d8e2de; }
-.cb-cards { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; margin: 0 20px 18px; }
-.cb-card { border-radius: 10px; background: var(--bg); border: 1px solid var(--bd); padding: 13px 15px 15px; }
-.cb-caption { gap: 3px; white-space: nowrap; font-size: 15px; }
-.cb-caption small { font-weight: 400; color: #63746e; font-size: 12px; }
+
 .cb-gap { white-space: nowrap; font-size: 13px; color: var(--cb-muted); }
 .cb-gap small { margin-right: 5px; }
 .cb-gap.up { color: #087757; }
 .cb-gap.down { color: #ba473e; }
-.cb-figures { margin-top: 12px; gap: 9px; }
+
 .cb-rank { display: inline-flex; align-items: baseline; justify-content: center; gap: 4px; line-height: 1; white-space: nowrap; color: var(--tone); font-size: 36px; font-weight: 700; }
 .cb-rank small { font-size: 17px; font-weight: 500; }
-.cb-pair { flex: 1; max-width: 164px; padding-left: 13px; border-left: 1px solid #132c2424; line-height: 1.6; }
-.cb-pair div { color: #5b6e66; font-size: 13px; gap: 5px; white-space: nowrap; }
-.cb-pair b { font-size: 16px; color: #142b27; }
-.cb-pair span { font-size: 15px; }
+
 .cb-mobile { display: none; }
 .cb-channels { margin: 0 20px 18px; border: 1px solid var(--cb-line); border-radius: 9px; overflow: hidden; }
 .cb-channel-head, .cb-channel { display: grid; grid-template-columns: 10% 28% 32% 30%; text-align: center; }
@@ -131,13 +124,11 @@
 .cb-pager span { margin-right: 6px; }
 .cb-source { font-size: 12px; }
 @media (max-width: 1350px) {
-  .cb-card { padding: 12px; }
-  .cb-caption { font-size: 14px; }
+
   .cb-gap small { display: none; }
   .cb-rank { font-size: 30px; }
   .cb-rank small { font-size: 15px; }
-  .cb-pair { padding-left: 9px; }
-  .cb-pair b { font-size: 15px; }
+
   .cb-channel, .cb-grid td { font-size: 14px; }
   .cb-channel > b, .cb-channel-head > b { padding-left: 9px; gap: 6px; }
   .cb-channel .cb-rank { font-size: 17px; padding: 5px; min-width: 58px; }
@@ -145,9 +136,7 @@
   .cb-grid td, .cb-grid th { padding: 0 9px; }
 }
 @media (max-width: 1120px) {
-  .cb-cards { grid-template-columns: repeat(2, minmax(0,1fr)); }
-  .cb-pair { max-width: 210px; }
-  .cb-store { min-width: 180px; }
+
   .cb-actions { gap: 6px; }
   .cb-tabs > span { display: none; }
   .cb-channels { border: 0; border-radius: 0; }
@@ -169,27 +158,20 @@
   .cb-actions .cb-info { margin-right: auto; padding: 0; }
 }
 @media (max-width: 760px) {
-  .cloud-collection-page:has(.competition-board) .cloud-collection-tabs { flex-wrap: nowrap; gap: 2px; overflow-x: auto; }
-  .cloud-collection-page:has(.competition-board) .cloud-collection-tabs button { flex: 1 0 auto; padding: 8px 3px; font-size: 12px; }
-  .cb-toolbar { gap: 10px; margin-bottom: 12px; }
+      .cb-toolbar { gap: 10px; margin-bottom: 12px; }
   .competition-board h1 { font-size: 21px; }
   .competition-board h2 { font-size: 16px; }
-  .cb-store { min-width: 0; padding-left: 9px; font-size: 14px; }
-  .cb-store svg, .cb-caption small, .cb-tabs button > svg, .cb-tabs button > [aria-hidden=true]:not(.platform-icon) { display: none; }
+
+
   .cb-actions { justify-content: space-between; flex-wrap: wrap; }
   .cb-actions .cb-info { margin-right: 0; font-size: 12px; }
   .cb-actions input, .competition-board .cb-primary { padding: 0 8px; font-size: 13px; }
   .cb-bar, .cb-details .cb-bar { padding: 13px 11px 10px; gap: 8px; }
-  .cb-heading, .cb-legend { font-size: 12px; }
+  .cb-heading { font-size: 12px; }
   .cb-heading, .cb-heading h2 { gap: 8px; }
-  .cb-cards { gap: 8px; margin: 0 10px 15px; }
-  .cb-card { padding: 9px; }
-  .cb-caption { font-size: 13px; }
+
   .cb-gap { font-size: 11px; }
-  .cb-figures { flex-direction: column; align-items: flex-start; margin-top: 7px; gap: 4px; }
-  .cb-pair { border: 0; width: 100%; padding: 0; }
-  .cb-pair div, .cb-pair span { font-size: 13px; }
-  .cb-pair b { font-size: 14px; }
+
   .cb-channels { margin: 0 10px 12px; }
   .cb-channel { font-size: 12px; }
   .cb-channel-values b { font-size: 14px; }
@@ -223,7 +205,7 @@
   .cb-pager span { margin: 0; }
 }
 @media (max-width: 390px) {
-  .cb-caption { flex-wrap: wrap; }
+
   .cb-grid tr { column-gap: 3px; }
   .cb-grid td:nth-child(n+3) span { font-size: 12px; }
   .cb-grid.cb-overall tr { grid-template-columns: 1.35fr 1fr 1fr 1fr; }
@@ -231,4 +213,56 @@
   .cb-search { width: 132px; }
   .cb-search svg { display: none; }
   .cb-search input { font-size: 11px; }
+}
+.competition-hub { min-width: 0; }
+.competition-hub .hub-bar, .competition-hub .hub-store, .hub-switch, .competition-hub .hub-bar button {
+  display: flex; align-items: center; gap: 8px;
+}
+.competition-hub .hub-bar { flex-wrap: wrap; margin: 14px 0; }
+.competition-hub .hub-bar button, .competition-hub .hub-store {
+  color: #475e56; background: transparent; padding: 7px 12px; min-height: 38px; border-radius: 8px;
+  border: 1px solid transparent; font: inherit; font-size: 14px; cursor: pointer;
+}
+.competition-hub .hub-bar .hub-refresh { margin-left: auto; padding: 0 10px; color: #086c50; }
+.competition-hub .hub-bar .hub-refresh, .competition-hub .hub-store { border-color: #cbd9d2; background: white; }
+.competition-hub .hub-store { min-width: 0; max-width: min(350px,100%); }
+.competition-hub .hub-store select {
+  border: none; min-width: 0; max-width: 100%; background: white; font: inherit; font-weight: 600;
+  min-height: auto; padding: 0; text-overflow: ellipsis; cursor: pointer;
+}
+.competition-hub .hub-bar button[aria-pressed=true] { background: white; color: #006b4c; border-color: #81b6a3; font-weight: 650; }
+.competition-hub .hub-bar button:hover { background: #eaf4ef; }
+.competition-hub .hub-missing { margin: 16px 0; padding: 36px 16px; background: white; border: 1px solid #dfe9e4; border-radius: 12px; text-align: center; }
+.competition-board .cb-combined { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); row-gap: 16px; margin-bottom: 16px; }
+.cb-combined article { padding: 0 20px; border-right: 1px solid var(--cb-line); overflow-wrap: anywhere; }
+.cb-combined article:last-child { border-right: none; }
+.cb-combined article > div { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; }
+.cb-combined article > div:first-child { justify-content: space-between; font-weight: 600; }
+.cb-combined article > div:last-child { font-size: 12px; color: var(--cb-muted); }
+.cb-combined article strong { display: block; font-size: 25px; margin: 8px 0 6px; }
+.cb-combined .cb-gap small { display: none; }
+.cb-combined article small { color: var(--cb-green); font-size: 12px; }
+.cb-comparison summary { border-top: 1px solid var(--cb-line); padding: 12px 20px; cursor: pointer; color: var(--cb-green); font-size: 13px; }
+.cb-comparison[open] .cb-channels { margin-top: 6px; }
+@media (max-width: 1060px) {
+  .competition-board .cb-combined { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .cb-combined article:nth-child(even) { border-right: none; }
+}
+@media (max-width: 760px) {
+  .competition-hub .cb-toolbar > h2 { display: none; }
+  .competition-hub .hub-store { flex: 1 0 100%; max-width: none; }
+  .competition-hub .hub-store select { flex: 1; }
+  .competition-hub .hub-bar { gap: 6px; margin: 10px 0; }
+  .competition-hub .hub-switch { gap: 1px; }
+  .competition-hub .hub-bar button { gap: 5px; font-size: 13px; padding-inline: 7px; min-height: 40px; }
+  .competition-hub .hub-bar .hub-refresh { padding-inline: 7px; }
+  .competition-hub .hub-switch button .platform-icon { flex-shrink: 0; }
+  .cb-combined article { padding: 0 11px; }
+  .cb-combined article strong { font-size: 20px; }
+  .cb-combined article > div:first-child { font-size: 13px; }
+  .cb-comparison summary { padding: 12px; }
+}
+@media (max-width: 355px) {
+  .competition-hub .hub-bar button { font-size: 12px; gap: 4px; padding-inline: 4px; }
+  .competition-hub .hub-bar .hub-refresh { padding-inline: 6px; }
 }

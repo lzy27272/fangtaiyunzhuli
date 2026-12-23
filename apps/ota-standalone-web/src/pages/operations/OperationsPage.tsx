@@ -9,10 +9,16 @@ import { TaskDetail, TaskList } from './Tasks'
 import { Policy } from './Policy'
 import { Revenue } from './Revenue'
 import { PeerMonitor } from './PeerMonitor'
+import type { StoreDashboardProps } from './StoreDashboard'
+import type { Area } from '../AnalysisWorkspace'
 import './operations.css'
+import './storeDashboard.css'
 import './peerMonitor.css'
 
 type Props={
+  area?:Area|'policy'|'tasks'; refreshKey?:number; editMappings?:boolean
+  onJump?:StoreDashboardProps['jump']; onPolicy?:(hotel?:SimulationHotelView,mappings?:boolean)=>void
+  onTask?:(code?:string,taskId?:string)=>void
   hotels:SimulationHotelView[]; platformAdmin:boolean; initialTarget:{ code:string;taskId?:string }|null
   onOpenHotel:(hotel:SimulationHotelView)=>void; onOpenCollection:()=>void
 }
@@ -46,9 +52,9 @@ function Forecast({stores}:{stores:Store[]}) {
   </>
 }
 
-export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpenHotel,onOpenCollection}:Props) {
+export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpenHotel,onOpenCollection,area,refreshKey=0,onJump,onTask,onPolicy,editMappings}:Props) {
   const [data,setData]=useState<Operations>()
-  const [view,setView]=useState<View>(summary)
+  const [view,setView]=useState<View>(area==='tasks'?{page:'tasks'}:summary)
   const [panel,setPanel]=useState<Panel>()
   const [tab,setTab]=useState(0)
   const [mappings,setMappings]=useState(false)
@@ -58,7 +64,10 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
   const target=useRef(initialTarget)
   const sequence=useRef(0)
   const writing=useRef(false)
-  const allowed=(s:Store)=>hotels.find(h=>h.hotelId===s.hotelId && h.hotelCode===s.hotelCode)
+  const allowed=(s:Store)=>{
+    const matches=hotels.filter(h=>h.hotelId===s.hotelId && h.lifecycleStatus!=='DELETED')
+    return matches.length===1 && matches[0].hotelCode===s.hotelCode ? matches[0] : undefined
+  }
   const store=data?.stores.find(s=>s.hotelId===view.id)
   const hotel=store&&allowed(store)
   const admin=platformAdmin&&data?.admin===true
@@ -77,15 +86,15 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
         const matches=result.stores.filter(s=>s.hotelCode===link.code)
         const s=matches.length===1?matches[0]:undefined
         if(s&&(!link.taskId || s.tasks.some(t=>t.hotelId===s.hotelId&&t.id===link.taskId))) {
-          setView({page:link.taskId?'task':'store',id:s.hotelId,taskId:link.taskId})
-        } else setError('任务不存在或当前账号无该门店权限，请核对链接。')
+          setView({page:link.taskId?'task':area==='tasks'?'tasks':'store',id:s.hotelId,taskId:link.taskId})
+        } else {setView({page:link.taskId?'task':'store'});setError('任务不存在或当前账号无该门店权限，请核对链接。')}
         target.current=null
       }
     }).catch(()=>{
       if(seq===sequence.current) {setData(undefined);setError('经营数据读取失败，请确认登录及门店授权后重试。')}
     }).finally(()=>{if(seq===sequence.current) setBusy(false)})
     return ()=>{sequence.current++;controller.abort()}
-  },[refresh])
+  },[refresh,refreshKey,area])
   const update:Update=async command=>{
     if(writing.current || busy || invalid || !data) return false
     if(!admin&&(command.action==='configure'||command.action==='record'&&command.entry.type!=='action'))return false
@@ -111,9 +120,17 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
     setError('');setPanel(undefined);setTab(0);setMappings(false);setView(v)
     window.scrollTo(0,0)
   }
-  const select=(s:Store)=>go({page:'store',id:s.hotelId})
-  const tasks=()=>go({page:'tasks',id:store?.hotelId})
-  const open=(t:Task)=>go({page:'task',id:t.hotelId,taskId:t.id})
+  const select=(s:Store)=>{
+    const h=allowed(s)
+    if(h&&area)onOpenHotel(h)
+    else go({page:'store',id:s.hotelId})
+  }
+  const tasks=()=>onTask?onTask(store?.hotelCode):go({page:'tasks',id:store?.hotelId})
+  const open=(t:Task)=>{
+    const target=data?.stores.find(s=>s.hotelId===t.hotelId)
+    if(onTask&&target)onTask(target.hotelCode,t.id)
+    else go({page:'task',id:t.hotelId,taskId:t.id})
+  }
   const refreshButton=<button className="btn" disabled={busy} onClick={()=>setRefresh(v=>v+1)}><Icon name="refresh"/>{busy?'更新中':'刷新'}</button>
   const feedback=error&&<p className="feedback" role="alert">{error}</p>
   if(!data||invalid||!data.stores.length)return <div className="joint-ops">
@@ -124,8 +141,8 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
   const inspect=()=>setPanel('coverage')
   const tabs=['经营分析','房型与未来 14 天','订单与收益',...(admin?['经营策略']:[])]
   return <section className="joint-ops" aria-busy={busy} aria-label="经营分析">
-    {view.page!=='summary'&&<div className="spread">
-      <button className="back" onClick={()=>view.page==='task'?tasks():go(summary)}>‹ {view.page==='task'?'返回经营任务':'返回集团驾驶舱'}</button>
+    {view.page!=='summary'&&(!area||area==='tasks')&&<div className="spread">
+      {area==='tasks'&&view.page==='tasks'?<h2>经营任务</h2>:<button className="back" onClick={()=>view.page==='task'?tasks():go(summary)}>‹ {view.page==='task'?'返回经营任务':'返回集团驾驶舱'}</button>}
       {['tasks','task'].includes(view.page)&&refreshButton}
     </div>}
     {!panel&&feedback}
@@ -133,7 +150,12 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
       view.page==='task'? task&&store ? <TaskDetail key={store.hotelId+task.id} task={task} busy={busy} now={data.now}
         admin={admin} update={update} investigate={()=>select(store)}/> : <Note>任务不存在或已无门店权限。</Note> :
       view.page==='store'&&!store ? <Note>该门店不在当前授权范围。</Note> : <>
-        <div className="title spread wrap">
+        {area&&area!=='policy'?<div className="workspace-tools">
+          <span>{data.date} · {store?'PMS '+time(store.pms.observedAt):'PMS 覆盖 '+data.group.covered+' / '+data.stores.length+' 家'}</span>
+          {admin&&<button className="text" onClick={()=>onPolicy?.(hotel)}>经营策略</button>}
+          <button className="text" onClick={inspect}>数据覆盖</button>
+          <button className="text" onClick={()=>setPanel('brief')}>简报预览</button>
+        </div>:!area&&<div className="title spread wrap">
           <div><h1>{store?nameOf(store):'集团经营驾驶舱'}</h1>
             <div className="under">
               {store?<><span>营业日 {store.pms.businessDate}</span><span>PMS {time(store.pms.observedAt)}</span><span>{store.pms.basis}</span></>:
@@ -149,8 +171,14 @@ export default function OperationsPage({hotels,platformAdmin,initialTarget,onOpe
             {refreshButton}<button className="btn" onClick={inspect}>数据覆盖</button>
             <button className="primary" onClick={()=>setPanel('brief')}><Icon name="radio"/>简报预览</button>
           </div>
-        </div>
-        {!store?<Overview data={data} open={open} select={select} tasks={tasks} explain={explain} rankings={()=>setPanel('rankings')}/>:
+        </div>}
+        {area==='policy'?admin?<section className="box padded"><h2>{store?'本店经营策略':'集团与区域策略'}</h2>
+          <Policy data={data} store={store} busy={busy} update={update} mappings={editMappings}/></section>:<Note>当前账号无经营策略管理权限。</Note>:
+          !store?<Overview data={data} open={open} select={select} tasks={tasks} explain={explain} rankings={()=>setPanel('rankings')}/>:
+          area==='rooms'?<Inventory store={store} date={data.date} open={open} configure={admin?()=>onPolicy?.(hotel,true):undefined}/>:
+          area==='revenue'?<Revenue store={store} admin={admin} update={update} busy={busy} date={data.date}/>:
+          area?<Analysis store={store} inspect={inspect} explain={explain} tasks={tasks} open={open} mode={area==='ota'?'ota':'overview'}
+            context={hotel} date={data.date} refresh={refreshKey+refresh} jump={onJump}/>:
           <div key={store.hotelId}>
             <div className="tabs">{tabs.map((label,i)=><button className={i===tab?'on':''} key={i} onClick={()=>{setTab(i);setMappings(false)}}>{label}</button>)}</div>
             {tab===0&&<><Summary p={store.pms} day={data.date}/><div className="space">
