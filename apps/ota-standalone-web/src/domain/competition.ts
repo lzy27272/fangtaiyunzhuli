@@ -5,12 +5,16 @@ export const tabs = {
   overall: { title: '综合经营', keys: overviewKeys },
   ctrip: { title: '携程', keys: ctripKeys },
   qunar: { title: '去哪儿', keys: qunarKeys },
-  dual: { title: '双渠道对比', keys: [...ctripKeys, ...qunarKeys] },
+  dual: { title: '双渠道对比', keys: [
+    'totalDetailNum', 'convertionRate', 'ctripEstimatedOrders', 'commentScore',
+    'qunarDetailVisitors', 'qunarDetailCR', 'qunarEstimatedOrders', 'qunarCommentScore',
+  ] },
 } as const
 export type Tab = keyof typeof tabs
-const keys = [...overviewKeys, ...ctripKeys, ...qunarKeys] as const
+const keys = [...overviewKeys, ...tabs.dual.keys] as const
 export type Metric = typeof keys[number]
-type SourceMetric = Exclude<Metric, 'adr'>
+const calculated = ['adr', 'ctripEstimatedOrders', 'qunarEstimatedOrders'] as const
+type SourceMetric = Exclude<Metric, typeof calculated[number]>
 export type CompetitionRecord = { hotelId: number; hotelName: string }
   & Record<SourceMetric | `${SourceMetric}Rank`, number | null>
 export type Report = {
@@ -21,12 +25,14 @@ export type Report = {
 }
 export const titles: Record<Metric, string> = {
   amount: '离店销售额', quantity: '离店间夜', adr: '成交均价', bookOrderNum: '预订订单',
+  ctripEstimatedOrders: '详情订单（估）', qunarEstimatedOrders: '详情订单（估）',
   totalDetailNum: '详情访客', convertionRate: '详情转化率', commentScore: '点评评分',
   qunarDetailVisitors: '详情访客', qunarDetailCR: '详情转化率', qunarCommentScore: '点评评分',
 }
 export const units: Partial<Record<Metric, string>> = { amount: '元', adr: '元', bookOrderNum: '单' }
 export const channel = (key: Metric) => key.startsWith('qunar') ? '去哪儿'
-  : ctripKeys.some(k => k === key) ? '携程' : ''
+  : key === 'ctripEstimatedOrders' || ctripKeys.some(k => k === key) ? '携程' : ''
+export const isEstimatedOrder = (key: Metric) => key === 'ctripEstimatedOrders' || key === 'qunarEstimatedOrders'
 export const isScore = (key: Metric) => key === 'commentScore' || key === 'qunarCommentScore'
 export const isRate = (key: Metric) => key === 'convertionRate' || key === 'qunarDetailCR'
 
@@ -51,6 +57,29 @@ function mean(values: number[]) {
 }
 const numeric = (value: number | null): value is number => typeof value === 'number' && Number.isFinite(value)
 
+// Only display an estimate if exactly one whole count produces the reported
+// two-decimal percentage. The provider's combined orders have a different scope.
+function estimateDetailOrders(visitors: number | null, rate: number | null) {
+  if (!numeric(visitors) || !Number.isSafeInteger(visitors) || visitors <= 0 ||
+      !numeric(rate) || rate < 0 || rate > 100) return null
+  const basisPoints = Math.round(rate * 100)
+  if (Math.abs(rate * 100 - basisPoints) > 1e-8) return null
+  const count = Math.round(visitors * basisPoints / 10000)
+  const matches = (n: number) => n >= 0 && n <= visitors && Math.round(n * 10000 / visitors) === basisPoints
+  return matches(count) && !matches(count - 1) && !matches(count + 1) ? count : null
+}
+
+function rankCalculated(hotels: HotelRow[], key: typeof calculated[number]) {
+  const values = hotels.map(row => row.values[key]).filter(numeric).sort((a, b) => b - a)
+  const ranks = new Map<number, number>()
+  values.forEach((v, i) => { if (!ranks.has(v)) ranks.set(v, i + 1) })
+  for (const row of hotels) {
+    const value = row.values[key]
+    if (value != null) row.ranks[key] = ranks.get(value) ?? null
+  }
+  return values.length
+}
+
 export function buildCompetition(report: Report, storeName: string) {
   const { rows, hotelId } = report
   if (report.status !== 'SUCCESS' || !hotelId || !Array.isArray(rows) || rows.length < 2 ||
@@ -62,11 +91,13 @@ export function buildCompetition(report: Report, storeName: string) {
     const own = String(r.hotelId) === hotelId
     const values = metrics(k => {
       if (k === 'adr') return numeric(r.amount) && numeric(r.quantity) && r.quantity > 0 ? r.amount / r.quantity : null
+      if (k === 'ctripEstimatedOrders') return estimateDetailOrders(r.totalDetailNum, r.convertionRate)
+      if (k === 'qunarEstimatedOrders') return qunarPending ? null : estimateDetailOrders(r.qunarDetailVisitors, r.qunarDetailCR)
       if (qunarPending && (k === 'qunarDetailVisitors' || k === 'qunarDetailCR')) return null
       return numeric(r[k]) ? r[k] : null
     })
     const ranks = metrics(k => {
-      if (values[k] == null || k === 'adr') return null
+      if (values[k] == null || k === 'adr' || isEstimatedOrder(k)) return null
       const rank = r[`${k}Rank`]
       return numeric(rank) && Number.isInteger(rank) && rank > 0 && rank <= size ? rank : null
     })
@@ -75,10 +106,9 @@ export function buildCompetition(report: Report, storeName: string) {
   const own = hotels.find(r => r.kind === 'own')
   if (!own) return null
   const peers = hotels.filter(r => r.kind === 'peer')
-  const prices = hotels.flatMap(row => row.values.adr == null ? [] : [row.values.adr]).sort((a, b) => b - a)
-  const priceRanks = new Map<number, number>()
-  prices.forEach((price, index) => { if (!priceRanks.has(price)) priceRanks.set(price, index + 1) })
-  for (const row of hotels) if (row.values.adr != null) row.ranks.adr = priceRanks.get(row.values.adr) ?? null
+  const priceCount = rankCalculated(hotels, 'adr')
+  rankCalculated(hotels, 'ctripEstimatedOrders')
+  rankCalculated(hotels, 'qunarEstimatedOrders')
   const priced = peers.filter(r => r.values.adr != null)
   const nights = priced.reduce((sum, r) => sum + r.values.quantity!, 0)
   const average: HotelRow = {
@@ -87,7 +117,7 @@ export function buildCompetition(report: Report, storeName: string) {
       ? nights ? priced.reduce((sum, r) => sum + r.values.amount!, 0) / nights : null
       : mean(peers.map(r => r.values[k]).filter(numeric))),
   }
-  return { own, average, peers, size, priceCount: prices.length, qunarPending }
+  return { own, average, peers, size, priceCount, qunarPending }
 }
 export type Comparison = NonNullable<ReturnType<typeof buildCompetition>>
 

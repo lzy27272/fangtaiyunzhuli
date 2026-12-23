@@ -84,6 +84,52 @@ test('tab exports include filtered hotels, distinguish channels, preserve unknow
   assert.equal(data.average.values.amount, 250)
 })
 
+test('dual detail estimates stay independent from combined orders even when their sum exceeds the reported total', () => {
+  const report = fixture()
+  Object.assign(report.rows[1], { totalDetailNum: 244, convertionRate: 4.10,
+    qunarDetailVisitors: 170, qunarDetailCR: 12.94, bookOrderNum: 33 })
+  Object.assign(report.rows[0], { totalDetailNum: 427, convertionRate: 4.92,
+    qunarDetailVisitors: 294, qunarDetailCR: 11.56, bookOrderNum: 46 })
+  Object.assign(report.rows[2], { totalDetailNum: 217, convertionRate: 0, qunarDetailVisitors: 0 })
+  const { own, peers, average } = buildCompetition(report, '本店')
+  const estimates = r => [r.values.ctripEstimatedOrders, r.values.qunarEstimatedOrders]
+  assert.deepEqual(estimates(own), [10, 22])
+  assert.deepEqual(estimates(peers[0]), [21, 34])
+  assert.deepEqual(estimates(peers[1]), [0, null])
+  assert.deepEqual(estimates(average), [10.5, 34])
+  assert.equal(own.values.bookOrderNum, 33)
+  assert.equal(peers[0].values.bookOrderNum, 46)
+  const { tsv, csv } = exportTable(report.businessDate, 'dual', [own, ...peers])
+  const [titles, store] = tsv.split('\r\n').map(line => line.split('\t'))
+  assert.equal(store[titles.indexOf('携程详情订单（估）')], '10')
+  assert.equal(store[titles.indexOf('去哪儿详情订单（估）')], '22')
+  assert.match(csv, /携程详情订单（估）排名.*去哪儿详情订单（估）排名/u)
+  assert.doesNotMatch(csv, /预订订单|同程/u)
+  for (const tab of ['overall', 'ctrip', 'qunar']) {
+    assert.doesNotMatch(exportTable(report.businessDate, tab, [own]).csv, /（估）/u)
+  }
+})
+
+test('unavailable, inconsistent and ambiguous estimates stay missing, valid zeros and ties rank with the owner', () => {
+  const report = fixture()
+  for (const [totalDetailNum, convertionRate] of [[null, 0], [0, 0], [20, null], [20, 101],
+    [20, -1], [20.5, 0], [3, 10], [25000, 10], [30, 3.333]]) {
+    Object.assign(report.rows[1], { totalDetailNum, convertionRate })
+    const { own, qunarPending } = buildCompetition(report, '本店')
+    assert.equal(qunarPending, true)
+    assert.equal(own.values.ctripEstimatedOrders, null)
+    assert.equal(own.values.qunarEstimatedOrders, null)
+    assert.equal(own.ranks.ctripEstimatedOrders, null)
+  }
+  Object.assign(report.rows[1], { totalDetailNum: 3, convertionRate: 100 })
+  const { own, peers } = buildCompetition(report, '本店')
+  assert.equal(own.ranks.ctripEstimatedOrders, 1)
+  assert.equal(peers[1].ranks.ctripEstimatedOrders, 1)
+  assert.equal(peers[0].ranks.ctripEstimatedOrders, 3)
+  assert.equal(sortedPeers(peers, '', 'ctripEstimatedOrders', true)[0].id, '3')
+  assert.equal(sortedPeers(peers, '', 'ctripEstimatedOrders', false)[0].id, '1')
+})
+
 test('report GET is tenant/hotel scoped and a response from another day is never accepted', async () => {
   const context = { tenantId: 'tt', hotelId: 'hh' }
   const gate = new AbortController()

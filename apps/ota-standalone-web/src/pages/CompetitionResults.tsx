@@ -1,7 +1,7 @@
 import { useRef, useState, type CSSProperties } from 'react'
 import { Icon, PlatformIcon } from '../components/ConsoleUi'
 import {
-  channel, ctripKeys, exportTable, format, gap, isRate, isScore, overviewKeys, qunarKeys,
+  channel, ctripKeys, exportTable, format, gap, isEstimatedOrder, isRate, isScore, overviewKeys,
   sortedPeers, tabs, titles, units, type Comparison, type HotelRow, type Metric, type Tab,
 } from '../domain/competition'
 
@@ -122,9 +122,10 @@ function Pager({ page, total, change }: { page: number; total: number; change: (
 const pageSize = 6
 const labels: Record<Tab, string> = {
   overall: '综合数据未拆分渠道，均价按间夜加权', ctrip: '转化率采用携程详情页口径',
-  qunar: '转化率采用去哪儿详情页口径', dual: '同一酒店双渠道并排展示',
+  qunar: '转化率采用去哪儿详情页口径', dual: '订单按各渠道详情访客 × 详情转化率估算，合计可能与综合订单不同。',
 }
 const titlesWithChannel = (k: Metric, tab: Tab) => (tab === 'dual' ? channel(k) : '') + titles[k]
+const dualLabel = (k: Metric) => isEstimatedOrder(k) ? '订单（估）' : isScore(k) ? '评分' : isRate(k) ? '转化率' : '访客'
 
 export function CompetitionResults({ data, code, date, collectedAt, historical, initialTab = 'overall', onTabChange }: {
   data: Comparison; code: string; date: string; collectedAt: string | null; historical?: boolean; initialTab?: Tab; onTabChange?: (next: Tab) => void
@@ -166,8 +167,11 @@ export function CompetitionResults({ data, code, date, collectedAt, historical, 
             : <PlatformIcon name={id === 'ctrip' ? 'CTRIP' : 'QUNAR'} size={19} />}
           {tabs[id].title}
         </button>)}
-        <span>{note}</span>
+        {tab !== 'dual' && <span>{note}</span>}
       </div>
+      {tab === 'dual' && <div className="cb-estimate-note">
+        {labels.dual}{qunarPending && ' 去哪儿数据待核验，暂不估算订单。'}
+      </div>}
       <label className="cb-mobile cb-sort">排名依据
         <select aria-label="排名依据" value={sort} onChange={e => sortBy(e.target.value as Metric)}>
           {columns.filter(canSort).map(k => <option key={k} value={k}>{titlesWithChannel(k, tab)}</option>)}
@@ -176,7 +180,9 @@ export function CompetitionResults({ data, code, date, collectedAt, historical, 
       <table className={'cb-grid cb-' + tab} aria-label={tabs[tab].title + '排行'}>
         <thead>
           <tr><th>排名</th><th>酒店名称</th>{columns.map(k => {
-            const name = <>{tab === 'dual' && <span className={channel(k) === '携程' ? 'cb-ct' : 'cb-qn'}>{channel(k)}<br /></span>}{titles[k]}{units[k] && '（' + units[k] + '）'}</>
+            const name = tab === 'dual'
+              ? <><span className={channel(k) === '携程' ? 'cb-ct' : 'cb-qn'}>{channel(k)}</span><br />{dualLabel(k)}</>
+              : <>{titles[k]}{units[k] && '（' + units[k] + '）'}</>
             return <th key={k} aria-sort={sort === k ? desc ? 'descending' : 'ascending' : undefined}>
               {canSort(k) ? <button type="button" onClick={() => sortBy(k)}>{name}<span aria-hidden="true">{sort === k ? desc ? ' ↓' : ' ↑' : ' ↕'}</span></button> : name}
             </th>
@@ -192,7 +198,7 @@ export function CompetitionResults({ data, code, date, collectedAt, historical, 
               </td>
               {columns.map(k => {
                 const bar = k === sort && r.kind === 'peer' && !isScore(k) && r.values[k] != null && max > 0
-                return <td key={k} data-label={titlesWithChannel(k, tab)} className={sort === k ? 'cb-highlight' : undefined}>
+                return <td key={k} data-label={tab === 'dual' ? channel(k) + '\n' + dualLabel(k) : titles[k]} className={sort === k ? 'cb-highlight' : undefined}>
                   <span className={bar ? 'cb-meter' : undefined}
                     style={bar ? { '--fraction': Math.max(0, (r.values[k] ?? 0) * 95 / max) + '%' } as CSSProperties : undefined}>
                     {isScore(k) && r.values[k] != null && <span className="cb-star" aria-hidden="true">★</span>}
