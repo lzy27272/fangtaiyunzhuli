@@ -22,14 +22,17 @@ function load(path, rewrites = [], modules = {}) {
 const ctripCloud = load('domain/ctripCloud.ts')
 const cloudOperatingData = load('domain/cloudOperatingData.ts', [], { './ctripCloud': ctripCloud })
 const reviewDashboard = load('pages/otaReviewDashboard.ts')
-const { verifiedDatasets, rowState, accountUpsertFields, jointMetricStatus } = load('pages/CloudCollectionPage.tsx', [
+const { verifiedDatasets, rowState, accountUpsertFields, jointMetricStatus, lastTask, hasHistory } = load('pages/CloudCollectionPage.tsx', [
+  ['function lastTask(', 'export function lastTask('],
+  ['const hasHistory =', 'export const hasHistory ='],
   ['const jointMetricStatus =', 'export const jointMetricStatus ='],
   ['const verifiedDatasets =', 'export const verifiedDatasets ='],
   ['const rowState =', 'export const rowState ='],
   ['const accountUpsertFields =', 'export const accountUpsertFields ='],
 ], { '../domain/cloudOperatingData': cloudOperatingData, './otaReviewDashboard': reviewDashboard })
 const { DataSummary, CloudFrame, cloudSessionActive, cloudInteractionReady, createCloudResponseGuard,
-  MeituanProgress, nextMeituanAction } = load('pages/OtaCloudBrowserPanel.tsx', [
+  MeituanProgress, nextMeituanAction, canReadDouyinHome } = load('pages/OtaCloudBrowserPanel.tsx', [
+  ['const canReadDouyinHome =', 'export const canReadDouyinHome ='],
   ['function MeituanProgress(', 'export function MeituanProgress('],
   ['function nextMeituanAction(', 'export function nextMeituanAction('],
   ['function DataSummary(', 'export function DataSummary('],
@@ -116,8 +119,8 @@ test('verified live Meituan today counts without status credit only business whi
   assert.equal(Object.hasOwn(todayDataset, 'status'), false)
   assert.equal(verifiedDatasets(onlyBusiness, todayClock).join(','), '今日经营')
   const state = rowState({ hotel, platformCode: 'MEITUAN', view: onlyBusiness, accountError: false, cloudError: false }, todayClock)
-  assert.equal(state.text, '今日部分数据已核验')
-  assert.equal(state.tone, 'warning')
+  assert.equal(state.text, '今日实时三项已核验')
+  assert.equal(state.tone, 'ok')
   assert.equal(onlyBusiness.latest.status, 'PARTIAL')
   const zeroCounts = { ...todayDataset, cards: todayDataset.cards.map(card => ({ ...card, value: 0, displayValue: '0' })) }
   assert.equal(verifiedDatasets(todayView(zeroCounts), todayClock).join(','), '今日经营')
@@ -178,8 +181,8 @@ test('a newer manual Meituan read supersedes an older automatic failure, but equ
     view: { ...latest, lastAutomaticAttempt: { status: 'FAILED',
       finishedAt: '2026-12-10T11:58:00Z', errorCode: 'MEITUAN_DATA_HTTP_403' } } }
   assert.equal(row.view.lastAutomaticAttempt.status, 'FAILED', 'the recent-task record is not rewritten')
-  assert.equal(rowState(row, todayClock).text, '今日部分数据已核验')
-  assert.equal(rowState(row, todayClock).tone, 'warning')
+  assert.equal(rowState(row, todayClock).text, '今日实时三项已核验')
+  assert.equal(rowState(row, todayClock).tone, 'ok')
   for (const finishedAt of ['2026-12-10T11:59:00Z', '2026-12-10T12:00:00Z']) {
     const failed = { ...row, view: { ...row.view, lastAutomaticAttempt: {
       ...row.view.lastAutomaticAttempt, finishedAt } } }
@@ -225,14 +228,63 @@ test('Ctrip needs five current complete sources for green; partial and prior-day
   assert.equal(rowState({ ...row, view: sameTimeFailure }, todayClock).text, '最近一轮失败')
 })
 
-test('Fliggy and Douyin login trials never claim business collection is complete', () => {
+test('Fliggy and Douyin ignore unrelated order and review data', () => {
   for (const platformCode of ['FLIGGY', 'DOUYIN']) {
     const trial = { ...view, platformCode }
     assert.equal(verifiedDatasets(trial).length, 0)
-    assert.equal(rowState({ hotel, platformCode, view: trial, accountError: false, cloudError: false }).text, '登录接入测试中')
+    assert.equal(rowState({ hotel, platformCode, view: trial, accountError: false, cloudError: false }).text,
+      platformCode === 'FLIGGY' ? '登录接入测试中' : '待手动读取经营汇总')
     const html = renderToStaticMarkup(createElement(DataSummary, { view: trial }))
-    assert.match(html, /经营数据采集待适配/u)
+    assert.match(html, platformCode === 'FLIGGY' ? /经营数据采集待适配/u : /手动读取经营汇总/u)
     assert.doesNotMatch(html, /本月好评 3 条|非取消订单 20 笔|该来源已核验/u)
+  }
+})
+
+const douyin = { platformCode: 'DOUYIN', sessionId: 'interactive', binding: { propertyName: '测试店' }, status: 'PARTIAL',
+  latest: { status: 'PARTIAL', completedAt: '2026-12-10T16:07:00Z', datasets: { DOUYIN_HOME: {
+    businessDate: '2026-12-11', sourceUpdatedAt: '2026-12-10T16:05:00Z',
+    data: { dealAmount: 110.36, dealRoomNights: 3, redeemedAmount: 60, redeemedRoomNights: 2, refundAmount: 0, productVisitors: 142 },
+  } } } }
+
+test('Douyin reading is manual and restricted to a verified, idle interactive login', () => {
+  assert.equal(canReadDouyinHome(douyin), true)
+  assert.equal(canReadDouyinHome({ ...douyin, status: 'READY' }), true)
+  for (const invalid of [{ status: 'LOGIN_REQUIRED' }, { status: 'STORE_MISMATCH' }, { status: 'STORE_UNVERIFIED' },
+    { status: 'SESSION_SAVED' }, { status: 'COLLECTION_FAILED' }, { platformCode: 'FLIGGY' }, { busy: true },
+    { binding: null }, { binding: { propertyName: ' ' } }, { lastErrorCode: 'DOUYIN_DATA_SCOPE_UNVERIFIED' }]) {
+    assert.equal(canReadDouyinHome({ ...douyin, ...invalid }), false)
+  }
+  for (const action of ['open', 'inspect', 'bind']) assert.equal(nextMeituanAction(action, { ...douyin, status: 'READY' }), null)
+})
+
+test('Douyin home displays only the six dated Shanghai aggregates and records a manual partial read', () => {
+  const html = renderToStaticMarkup(createElement(DataSummary, { view: douyin }))
+  assert.match(html, /抖音经营汇总 · 2026-12-11.*00:05:00（北京时间）.*订单和评价明细待核验/u)
+  for (const [name, value] of [['成交金额', '110.36元'], ['成交间夜', '3间夜'], ['核销金额', '60.00元'],
+    ['核销间夜', '2间夜'], ['退款金额', '0.00元'], ['商品访问人数', '142人']]) {
+    assert.ok(html.includes(`<dt>${name}</dt><dd>${value}</dd>`))
+  }
+  assert.doesNotMatch(html, /已完成采集|自动采集|已完整读取|经营数据采集待适配/u)
+  const row = { platformCode: 'DOUYIN', hotel, view: douyin }
+  assert.equal(rowState(row).text, '2026-12-11 经营汇总')
+  assert.equal(verifiedDatasets(douyin).join(','), '手动读取经营汇总')
+  assert.equal(lastTask(row, false).result, 'PARTIAL')
+  assert.equal(lastTask(row, false).slot, '')
+  assert.equal(lastTask(row, false).at, douyin.latest.completedAt)
+  assert.equal(hasHistory(row), false)
+  const failed = { ...douyin, status: 'COLLECTION_FAILED' }
+  assert.match(renderToStaticMarkup(createElement(DataSummary, { view: failed })), /本次读取失败，以下为上次结果/u)
+  assert.equal(lastTask({ ...row, view: failed }, false).result, 'FAILED')
+})
+
+test('Douyin withholds invalid, unbound or undated home snapshots without zero-filling', () => {
+  const home = douyin.latest.datasets.DOUYIN_HOME
+  const snapshot = patch => ({ ...douyin, latest: { ...douyin.latest, datasets: { DOUYIN_HOME: { ...home, ...patch } } } })
+  for (const invalid of [{ ...douyin, binding: null }, { ...douyin, latest: { ...douyin.latest, status: 'COMPLETE' } },
+    snapshot({ sourceUpdatedAt: 'invalid' }), snapshot({ businessDate: '2026-12-10' }), snapshot({ data: {} }),
+    ...[null, '80', Infinity, -1, NaN].map(productVisitors => snapshot({ data: { ...home.data, productVisitors } }))]) {
+    assert.equal(verifiedDatasets(invalid).length, 0)
+    assert.doesNotMatch(renderToStaticMarkup(createElement(DataSummary, { view: invalid })), /<dd>|Invalid Date/u)
   }
 })
 

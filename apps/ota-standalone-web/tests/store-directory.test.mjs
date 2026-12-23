@@ -47,3 +47,15 @@ test('paused and unconfigured sources remain distinct from failures and unknown 
   assert.equal(classify({...summary,incidents:[incident]},ready,{tone:'error',label:'播报异常'},[failure]).faults,2)
   assert.equal(classify({...summary,incidents:[{...incident,status:'RESOLVED'}]},ready,ready,[]).state,'NORMAL')
 })
+
+test('verified Meituan live counts do not create a fault, but login, source errors and open incidents still do',()=>{
+  const view={platformCode:'MEITUAN',binding:{propertyName:'测试店'},status:'SESSION_SAVED'}
+  const check=(label,tone='ok',extra={})=>classify({...summary,cloudViews:[view],...extra},ready,ready,[{platformCode:'MEITUAN',state:{label,tone}}])
+  const label='登录采集 · 今日实时三项已核验，预订时段无可用样本'
+  assert.equal(check(label).state,'NORMAL')
+  assert.equal(check('登录采集 · 今日部分数据已核验').faults,0)
+  assert.equal(check(label,'ok',{cloudViews:[{...view,status:'LOGIN_REQUIRED'}]}).label,'美团需登录')
+  assert.equal(check(label,'ok',{incidents:[{sourceCode:'MEITUAN',type:'LOGIN',status:'OPEN'}]}).faults,1)
+  for (const warning of ['今日数据待更新','今日本轮未更新','部分来源未更新','部分数据已形成'])
+    assert.equal(check(warning,'warning').label,'美团采集异常')
+})

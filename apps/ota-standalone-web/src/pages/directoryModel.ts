@@ -32,7 +32,8 @@ export function classify(summary: HotelSummary, pms: State, broadcast: State,
     const view = summary.cloudViews?.find(v=>v.platformCode === platformCode)
     if ((summary.cloudReadError && view) || view?.status==='UNAVAILABLE' || /状态读取失败/.test(state.label)) flags.add('UNKNOWN')
     else if (state.tone==='muted' && /暂停|停用/.test(state.label)) flags.add('PAUSED')
-    else if (state.tone==='error' || /待修复|部分数据|未更新|待更新|未形成/.test(state.label) ||
+    else if (state.tone==='error' || /待修复|未更新|待更新|未形成/.test(state.label) ||
+      (state.tone!=='ok' && /部分数据/.test(state.label)) ||
       (view?.binding && ['LOGIN_REQUIRED','STORE_UNVERIFIED'].includes(view.status))) {
       const source = ({CTRIP:'携程',MEITUAN:'美团',FLIGGY:'飞猪',DOUYIN:'抖音',QUNAR:'去哪儿',TONGCHENG:'同程'} as Record<string,string>)[platformCode] || '渠道'
       fault(platformCode, source + (view?.status==='LOGIN_REQUIRED' ? '需登录' : '采集异常'))

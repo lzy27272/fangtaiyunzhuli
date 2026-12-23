@@ -171,6 +171,89 @@ export const inspectDouyinBinding = async page => {
   return selected ? { state: 'READY', ...selected } : { state: 'STORE_UNVERIFIED' }
 }
 
+// Read only the six public business totals in the selected store's Today panel.
+// The home identity check reloads the page, so read all fields in one DOM snapshot.
+const homeFields = [
+  ['成交金额', 'dealAmount', true], ['成交间夜', 'dealRoomNights', false],
+  ['核销金额', 'redeemedAmount', true], ['核销间夜', 'redeemedRoomNights', false],
+  ['退款金额', 'refundAmount', true], ['商品访问人数', 'productVisitors', false],
+]
+const readDouyinHomePanel = async page => page.getByText('经营数据', { exact: true }).evaluate(title => {
+  const visible = node => node && node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+  const active = button => visible(button) && /__item--active--/.test(button.closest('li')?.className ?? '')
+  if (!active(title)) return null
+  let panel = title
+  for (let level = 0; level < 7; level++) {
+    panel = panel.parentElement
+    if (!panel || panel.tagName === 'BODY') break
+    const today = [...panel.querySelectorAll('li > button')].filter(node => node.innerText.trim() === '今天' && active(node))
+    if (today.length !== 1) continue
+    const cards = [...panel.querySelectorAll('span[class*="DataOverview"][class*="__item__label--"]')]
+      .filter(node => visible(node) && visible(node.nextElementSibling))
+    if (!cards.length) continue
+    const stamps = panel.innerText.split('\n').map(v => v.trim()).filter(v => /^\d{1,2}:\d{2}\s*更新$/u.test(v))
+    if (stamps.length !== 1 || cards.length !== 6) return null
+    return { period: '今天', stamp: stamps[0], values: cards.map(node =>
+      [node.innerText.trim().slice(0, 20), node.nextElementSibling.innerText.trim()]) }
+  }
+  return null
+}, undefined, { timeout: 2200 }).catch(() => null)
+
+export const projectDouyinHome = (panel, observedAt) => {
+  const stamp = /^([01]?\d|2[0-3]):([0-5]\d)\s*更新$/u.exec(panel?.stamp ?? '')
+  if (!stamp || panel.period !== '今天' || !Array.isArray(panel.values) || panel.values.length !== homeFields.length
+    || !panel.values.every(pair => Array.isArray(pair) && pair.length === 2 && pair.every(v => typeof v === 'string'))) {
+    throw new Error('DOUYIN_DATA_HOME_UNVERIFIED')
+  }
+  const businessDate = new Date(observedAt.getTime() + 8 * 3600000).toISOString().slice(0, 10)
+  const source = new Date(businessDate + 'T' + stamp[1].padStart(2, '0') + ':' + stamp[2] + ':00+08:00')
+  const age = observedAt.getTime() - source.getTime()
+  if (age < 0 || age > 90 * 60000) throw new Error('DOUYIN_DATA_HOME_STALE')
+  const fields = new Map(panel.values), data = {}
+  for (const [label, key, currency] of homeFields) {
+    const raw = fields.get(label)
+    if (raw === undefined || (currency && !/^[¥￥]/u.test(raw))) throw new Error('DOUYIN_DATA_HOME_UNVERIFIED')
+    const digits = currency ? raw.replace(/^[¥￥]\s*/u, '') : raw
+    if (!/^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:,\d{3})+)(?:\.\d{1,2})?$/u.test(digits)
+      || (!currency && digits.includes('.'))) throw new Error('DOUYIN_DATA_HOME_UNVERIFIED')
+    const value = Number(digits.replaceAll(',', ''))
+    if (value > Number.MAX_SAFE_INTEGER / 100) throw new Error('DOUYIN_DATA_HOME_UNVERIFIED')
+    data[key] = value
+  }
+  return { businessDate, sourceUpdatedAt: source.toISOString(), data }
+}
+
+export const collectDouyinHome = async ({ page, binding, assertScope, now = () => new Date() }) => {
+  if (!safeSelectedId(binding?.poiId) || !safeSelectedName(binding?.propertyName) || typeof assertScope !== 'function') {
+    throw new Error('DOUYIN_DATA_BINDING_UNVERIFIED')
+  }
+  await assertScope()
+  const initial = homeScope(page)
+  if (!initial) throw new Error('DOUYIN_DATA_SCOPE_UNVERIFIED')
+  let previous
+  for (let attempt = 0; attempt < 10; attempt++) {
+    if (attempt) await new Promise(resolve => setTimeout(resolve, 350))
+    if (homeScope(page)?.href !== initial.href || !await visibleSelectedPoi(page, binding.propertyName)) {
+      throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+    }
+    const panel = await readDouyinHomePanel(page)
+    if (panel && previous && JSON.stringify(panel) === JSON.stringify(previous)) {
+      const observed = now()
+      const data = projectDouyinHome(panel, observed)
+      if (homeScope(page)?.href !== initial.href) throw new Error('DOUYIN_DATA_SCOPE_MISMATCH')
+      await assertScope()
+      if (homeScope(page)?.href !== initial.href
+        || new Date(now().getTime() + 8 * 3600000).toISOString().slice(0, 10) !== data.businessDate) {
+        throw new Error('DOUYIN_DATA_SCOPE_UNVERIFIED')
+      }
+      return { status: 'PARTIAL', completedAt: observed.toISOString(), readyForAlerts: false,
+        datasets: { DOUYIN_HOME: data }, missing: ['orders', 'reviews'] }
+    }
+    previous = panel
+  }
+  throw new Error('DOUYIN_DATA_HOME_UNVERIFIED')
+}
+
 export const douyinCloudDataRequest = (response, page, expectedPoiId) => {
   const request = response?.request?.()
   const url = safeUrl(response?.url?.())

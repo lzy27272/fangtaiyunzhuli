@@ -3,7 +3,7 @@ import { listOtaCloudAccounts, loadOtaCloudBrowsers, saveOtaCloudAccount,
   type OtaCloudAccountView, type OtaCloudBrowserView, type OtaCloudPlatformCode,
   type SimulationHotelView } from '../api/business'
 import { Icon, PlatformIcon } from '../components/ConsoleUi'
-import { cloudOperatingState, currentCloudDataView, verifiedMeituanToday } from '../domain/cloudOperatingData'
+import { cloudOperatingState, currentCloudDataView, douyinHome, verifiedMeituanToday } from '../domain/cloudOperatingData'
 import { OtaCloudBrowserPanel } from './OtaCloudBrowserPanel'
 import { ChannelHistoryPanel } from './ChannelHistoryPanel'
 import { previousDayGoodCount } from './otaReviewDashboard'
@@ -11,7 +11,7 @@ import { previousDayGoodCount } from './otaReviewDashboard'
 export type CollectionTab = 'overview' | 'config' | 'records' | 'settings'
 const PLATFORMS: OtaCloudPlatformCode[] = ['CTRIP', 'MEITUAN', 'FLIGGY', 'DOUYIN']
 const NAMES: Record<OtaCloudPlatformCode, string> = { CTRIP: '携程', MEITUAN: '美团', FLIGGY: '飞猪', DOUYIN: '抖音' }
-const loginOnlyPlatform = (platformCode: OtaCloudPlatformCode) => platformCode === 'FLIGGY' || platformCode === 'DOUYIN'
+const loginOnlyPlatform = (platformCode: OtaCloudPlatformCode) => platformCode === 'FLIGGY'
 const DATASETS: Record<string, string> = { TODAY: '今日经营', YESTERDAY: '昨日经营', LAST_7_DAYS: '近7天',
   LAST_30_DAYS: '近30天', BOOKING_HOURS: '预订时段', inventory: '房态', reviews: '评价', traffic: '流量',
   ordersByBooking: '预订订单', ordersByArrival: '入住订单', orders: '订单', REVIEW: '评价', ORDER: '订单' }
@@ -26,7 +26,7 @@ type Selection = { hotelId: string; platformCode: OtaCloudPlatformCode }
 
 const context = (hotel: SimulationHotelView) => ({ tenantId: hotel.tenantId, hotelId: hotel.hotelId })
 const historyKey = (row: ChannelRow) => [row.hotel.tenantId, row.hotel.hotelId, row.platformCode].join(':')
-const hasHistory = (row: ChannelRow) => !loginOnlyPlatform(row.platformCode) && row.view?.binding?.propertyName?.trim()
+const hasHistory = (row: ChannelRow) => (row.platformCode === 'MEITUAN' || row.platformCode === 'CTRIP') && row.view?.binding?.propertyName?.trim()
   && row.hotel.lifecycleStatus !== 'DELETED'
 const timestamp = (value?: string | null) => value && Number.isFinite(Date.parse(value))
   ? new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai' }) : '尚无记录'
@@ -42,6 +42,7 @@ const jointMetricStatus = (view?: OtaCloudBrowserView) => {
 const shanghaiDay = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
 const verifiedDatasets = (view?: OtaCloudBrowserView, nowMs = Date.now()) => {
   if (!view?.binding?.propertyName?.trim() || !Number.isFinite(nowMs) || loginOnlyPlatform(view.platformCode)) return []
+  if (view.platformCode === 'DOUYIN') return douyinHome(view) ? ['手动读取经营汇总'] : []
   const completed = Date.parse(view.latest?.completedAt ?? '')
   if (!Number.isFinite(completed) || completed > nowMs + 60_000
     || nowMs - completed > 3 * 3600_000 || shanghaiDay(completed) !== shanghaiDay(nowMs)) return []
@@ -165,7 +166,7 @@ const CHANNEL_FILTERS = { ALL: '全部', ATTENTION: '需处理', READY: '正常'
 const RESULTS = { SUCCESS: '成功', PARTIAL: '部分成功', FAILED: '失败', RUNNING: '正在运行', RETRY: '等待重试', WRITE_FAILED: '保存失败', UNKNOWN: '待确认', NONE: '暂无记录' }
 type Result = keyof typeof RESULTS
 type ChannelFilter = keyof typeof CHANNEL_FILTERS
-const sourceStatus = { NOT_RUN: '未执行', CAPTURED_UNVERIFIED: '待核验', SUCCESS: '成功', SKIPPED_CURRENT: '仍有效', PARTIAL: '部分成功', FAILED: '失败' }
+const sourceStatus = { NOT_RUN: '未执行', CAPTURED_UNVERIFIED: '待核验', NO_SAMPLE: '暂无可用样本', SUCCESS: '成功', SKIPPED_CURRENT: '仍有效', PARTIAL: '部分成功', FAILED: '失败' }
 
 function channelGroup(row: ChannelRow, state: ReturnType<typeof rowState>): ChannelFilter {
   if (state.tone === 'ok') return 'READY'
@@ -178,6 +179,14 @@ function channelGroup(row: ChannelRow, state: ReturnType<typeof rowState>): Chan
 
 function lastTask(row: ChannelRow, joint: boolean) {
   const view = row.view
+  if (row.platformCode === 'DOUYIN' && !joint && !row.cloudError && view?.status !== 'UNAVAILABLE') {
+    const home = douyinHome(view)
+    const result: Result = view?.status === 'COLLECTING' ? 'RUNNING' : view?.status === 'COLLECTION_FAILED' ? 'FAILED'
+      : home ? 'PARTIAL' : 'NONE'
+    return { result, slot: '', tone: result === 'FAILED' ? 'error' : result === 'PARTIAL' ? 'warning' : 'muted',
+      at: result === 'PARTIAL' ? view?.latest?.completedAt : undefined,
+      detail: result === 'PARTIAL' ? '手动读取经营汇总' : '仅支持手动读取经营汇总' }
+  }
   const attempt = joint ? view?.lastMetricAttempt : view?.lastAutomaticAttempt
   const result: Result = row.cloudError || view?.status === 'UNAVAILABLE' ? 'UNKNOWN'
     : attempt?.status ?? 'NONE'
@@ -295,7 +304,7 @@ function CollectionChannels({ hotels, canConfigure, tab, onTabChange, initialHot
     setEditing({ hotelId: row.hotel.hotelId, platformCode: row.platformCode }); onTabChange('settings')
   }
   const backToList = () => {
-    if (active?.platformCode === 'MEITUAN') setRevision(value => value + 1)
+    if (active?.platformCode === 'MEITUAN' || active?.platformCode === 'DOUYIN') setRevision(value => value + 1)
     setSelected(null); setEditing(null); onTabChange('overview')
     const previous = returnScrollY.current
     if (previous !== null) window.requestAnimationFrame(() => window.scrollTo({ top: previous, behavior: 'instant' }))

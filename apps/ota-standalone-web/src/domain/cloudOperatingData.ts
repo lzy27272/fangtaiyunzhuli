@@ -8,6 +8,24 @@ export type PlatformOperatingStatus = { platformCode: OtaPlatformCode; sourceId:
 const day = (ms: number) => new Date(ms + 8 * 3600_000).toISOString().slice(0, 10)
 const time = (value?: string | null) => Date.parse(value ?? '')
 
+export const douyinHomeFields = [
+  ['dealAmount', '成交金额', '元'], ['dealRoomNights', '成交间夜', '间夜'],
+  ['redeemedAmount', '核销金额', '元'], ['redeemedRoomNights', '核销间夜', '间夜'],
+  ['refundAmount', '退款金额', '元'], ['productVisitors', '商品访问人数', '人'],
+] as const
+type DouyinHome = {
+  businessDate: string; sourceUpdatedAt: string
+  data: Record<typeof douyinHomeFields[number][0], number>
+}
+
+export function douyinHome(view?: OtaCloudBrowserView) {
+  if (view?.platformCode !== 'DOUYIN' || !view.binding?.propertyName?.trim() || view.latest?.status !== 'PARTIAL') return null
+  const home = view.latest.datasets?.DOUYIN_HOME as DouyinHome | undefined
+  if (!home?.data || typeof home.sourceUpdatedAt !== 'string' || !Number.isFinite(time(home.sourceUpdatedAt))
+    || day(time(home.sourceUpdatedAt)) !== home.businessDate) return null
+  return douyinHomeFields.every(([key]) => Number.isFinite(home.data[key]) && home.data[key] >= 0) ? home : null
+}
+
 export const boundCloudViews = (views: OtaCloudBrowserView[]) => views.filter(view =>
   Boolean(view.binding?.propertyName?.trim()))
 
@@ -103,20 +121,26 @@ export const currentCloudDataView = (view: OtaCloudBrowserView, now = Date.now()
 
 export const cloudOperatingState = (view: OtaCloudBrowserView, now = Date.now()): CloudOperatingState | null => {
   if (!view.binding) return null
-  if (view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN')
+  if (view.platformCode === 'FLIGGY')
     return { tone: 'warning', label: '登录采集 · 经营数据待适配' }
   if (view.platformCode === 'CTRIP') {
     const state = ctripCloudState(view, now)
     return state ? { ...state, label: `登录采集 · ${state.label}` } : null
   }
-  if (view.platformCode !== 'MEITUAN') return null
+  if (view.platformCode !== 'MEITUAN' && view.platformCode !== 'DOUYIN') return null
   if (view.status === 'UNAVAILABLE') return { tone: 'error', label: '登录采集 · 云端连接异常' }
   if (view.status === 'STORE_MISMATCH') return { tone: 'error', label: '登录采集 · 门店不匹配' }
+  if (view.status === 'STORE_CONFIRMATION_REQUIRED' || !view.binding.propertyName?.trim()) return meituanPendingState(view)
   if (view.status === 'LOGIN_REQUIRED' || view.status === 'STORE_UNVERIFIED')
     return { tone: 'warning', label: '登录采集 · 等待登录核对' }
   if (view.busy || view.status === 'COLLECTING') return { tone: 'info', label: '登录采集 · 正在读取' }
   if (view.status === 'COLLECTION_FAILED' || view.latest?.status === 'COLLECTION_FAILED')
     return { tone: 'error', label: '登录采集 · 本次采集失败' }
+  if (view.platformCode === 'DOUYIN') {
+    const home = douyinHome(view)
+    if (!home) return { tone: 'warning', label: '登录采集 · 待手动读取经营汇总' }
+    return { tone: 'info', label: '登录采集 · ' + home.businessDate + ' 经营汇总' }
+  }
   const completed = time(view.latest?.completedAt)
   const failed = time(view.lastAutomaticAttempt?.finishedAt ?? view.lastAutomaticAttempt?.attemptedAt)
   if (view.lastAutomaticAttempt?.status === 'FAILED'
@@ -132,9 +156,35 @@ export const cloudOperatingState = (view: OtaCloudBrowserView, now = Date.now())
     return { tone: 'warning', label: '登录采集 · 今日本轮未更新' }
   if (verifiedMeituanToday(view, now)) {
     const updated = time((view.latest.datasets.TODAY as { sourceUpdatedAt?: string }).sourceUpdatedAt)
-    return now - updated > 70 * 60_000
-      ? { tone: 'warning', label: '登录采集 · 今日数据待更新' }
-      : { tone: 'warning', label: '登录采集 · 今日部分数据已核验' }
+    // The Meituan pilot always returns PARTIAL, even when all three live counts are verified.
+    // Keep the status scoped to those counts and report genuine source failures separately.
+    const issues = view.latest.sourceIssues ?? {}
+    const bookingEmpty = issues.BOOKING_HOURS === 'MEITUAN_DATA_BOOKING_OWN_EMPTY'
+    const attempt = !Number.isFinite(failed) || failed >= completed ? view.lastAutomaticAttempt : null
+    const sourceFailed = Object.entries(issues).some(([key, code]) => code && !(bookingEmpty && key === 'BOOKING_HOURS'))
+      || Object.entries(attempt?.sources ?? {}).some(([key, source]) =>
+        (source.status === 'FAILED' || source.errorCode)
+        && !(bookingEmpty && key === 'BOOKING_HOURS' && source.errorCode === issues.BOOKING_HOURS))
+      || (attempt?.errorCode && !(bookingEmpty && attempt.errorCode === issues.BOOKING_HOURS))
+    if (issues.TODAY) return { tone: 'warning', label: '登录采集 · 今日本轮未更新' }
+    const label = '登录采集 · 今日实时三项已核验' + (bookingEmpty ? '，预订时段无可用样本' : '')
+    if (sourceFailed || view.lastErrorCode || view.metricHistoryError)
+      return { tone: 'warning', label: label + '，部分来源未更新' }
+    if (now - updated > 70 * 60_000) {
+      // Routine reads start at even Shanghai hours, minute 25. Never call an older sample live.
+      const last = view.lastAutomaticAttempt
+      const slot = time(last?.slotKey + ':00:00+08:00')
+      const next = slot + (120 + 25) * 60_000
+      if (view.automationEnabled && last?.sources?.TODAY?.status === 'SUCCESS'
+        && (last.status === 'PARTIAL' || last.status === 'SUCCESS')
+        && updated >= slot && now < next && now - updated <= 130 * 60_000) {
+        const stamp = new Date(updated + 8 * 3600_000).toISOString().slice(11, 16)
+        return { tone: 'info', label: '登录采集 · 上次核验 ' + stamp + '，等待下轮采集'
+          + (bookingEmpty ? '，预订时段无可用样本' : '') }
+      }
+      return { tone: 'warning', label: '登录采集 · 今日数据待更新' }
+    }
+    return { tone: 'ok', label }
   }
   return { tone: 'warning', label: '登录采集 · 部分来源待核验' }
 }

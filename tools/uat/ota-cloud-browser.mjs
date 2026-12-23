@@ -9,7 +9,7 @@ import { resolve, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { collectCtripData } from '../labs/ota-browser/ctrip-data-engine.mjs'
 import { inspectFliggyBinding, collectFliggyData } from '../labs/ota-browser/fliggy-cloud-adapter.mjs'
-import { inspectDouyinBinding, collectDouyinData } from '../labs/ota-browser/douyin-cloud-data.mjs'
+import { inspectDouyinBinding, collectDouyinHome } from '../labs/ota-browser/douyin-cloud-data.mjs'
 import { projectMeituanLoginReviewSummary } from './meituan-login-review.mjs'
 import { collectMeituanBusiness, collectMeituanReviews } from '../labs/ota-browser/meituan-data-engine.mjs'
 import { readMeituanRealtime, readMeituanBookingHours, readMeituanRoomNights,
@@ -260,7 +260,7 @@ const meituanDataCenter = async page => {
 export const collectCloudData = async ({ page, pilot, binding, profileId, assertScope, progress, liveOnly,
   includeCompetition, includeYesterdayExposure }) => {
   if (pilot.platformCode === 'FLIGGY') return collectFliggyData({ page, binding, assertScope })
-  if (pilot.platformCode === 'DOUYIN') return collectDouyinData({ page, binding, assertScope })
+  if (pilot.platformCode === 'DOUYIN') return collectDouyinHome({ page, binding, assertScope })
   if (pilot.platformCode === 'CTRIP') return collectCtripData({ page, hotelId: binding.hotelId,
     profileId, assertScope, progress, liveOnly, includeCompetition, includeYesterdayExposure, maxPages: 300 })
   const frame = await meituanDataCenter(page)
@@ -934,7 +934,9 @@ export const createCloudBrowserManager = ({ root, chromium, now = () => Date.now
             : { status: 'FAILED', errorCode: result.sourceIssues.TODAY }
           if (includeBooking) sources.BOOKING_HOURS = result.datasets.BOOKING_HOURS
             ? { status: 'SUCCESS', updatedAt: new Date(now()).toISOString() }
-            : { status: 'FAILED', errorCode: result.sourceIssues.BOOKING_HOURS }
+            : result.sourceIssues.BOOKING_HOURS === 'MEITUAN_DATA_BOOKING_OWN_EMPTY'
+              ? { status: 'NO_SAMPLE' }
+              : { status: 'FAILED', errorCode: result.sourceIssues.BOOKING_HOURS }
           await saveLatest(result.datasets)
           archive(pilot, saved.binding, result, slotKey)
           recorded = true

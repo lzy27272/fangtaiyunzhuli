@@ -3,9 +3,47 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { cloudError } from '../../../tools/uat/ota-cloud-browser-policy.mjs'
 import { DOUYIN_CLOUD_PORTAL, inspectDouyinBinding, douyinCloudFirstPartyAllowed, douyinCloudNetworkAllowed,
-  collectDouyinData, douyinSelectedPoiFromJson } from '../../../tools/labs/ota-browser/douyin-cloud-data.mjs'
+  collectDouyinData, douyinSelectedPoiFromJson, collectDouyinHome, projectDouyinHome } from '../../../tools/labs/ota-browser/douyin-cloud-data.mjs'
 
 const binding = { poiId: '123456', propertyName: '合成测试酒店' }
+const homeTime = new Date('2026-12-23T15:32:30Z')
+const todayPanel = () => ({ period: '今天', stamp: '23:32 更新', values: [
+  ['成交间夜', '6'], ['成交金额', '¥1,664.25'], ['核销金额', '￥0'], ['退款金额', '¥178'],
+  ['商品访问人数', '39'], ['核销间夜', '0'],
+] })
+test('Douyin today panel keeps six labeled values including verified zeroes', () => {
+  assert.deepEqual(projectDouyinHome(todayPanel(), homeTime), {
+    businessDate: '2026-12-23', sourceUpdatedAt: '2026-12-23T15:32:00.000Z',
+    data: { dealAmount: 1664.25, dealRoomNights: 6, redeemedAmount: 0, redeemedRoomNights: 0,
+      refundAmount: 178, productVisitors: 39 } })
+  for (const stamp of ['21:00 更新', '23:33 更新', '昨天', '24:00 更新']) {
+    assert.throws(() => projectDouyinHome({ ...todayPanel(), stamp }, homeTime), /DOUYIN_DATA_HOME_/)
+  }
+  for (const pair of [['成交间夜', '—'], ['成交间夜', '1万'], ['成交间夜', '1.5'], ['成交金额', '¥2'], ['订单量', '2']]) {
+    const panel = todayPanel()
+    panel.values[0] = pair
+    assert.throws(() => projectDouyinHome(panel, homeTime), /HOME_UNVERIFIED/)
+  }
+  assert.throws(() => projectDouyinHome({ ...todayPanel(), period: '昨天' }, homeTime), /HOME_UNVERIFIED/)
+})
+test('Douyin manual snapshot is partial, rechecks bound home, and stops on store changes', async () => {
+  const url = () => 'https://life.douyin.com/p/home'
+  const page = { url, mainFrame: () => ({ url }), evaluate: async () => true,
+    getByText: () => ({ evaluate: async () => todayPanel() }) }
+  let checks = 0
+  const options = { page, binding, now: () => homeTime, assertScope: async () => { checks++ } }
+  const result = await collectDouyinHome(options)
+  assert.equal(checks, 2)
+  assert.equal(result.status, 'PARTIAL')
+  assert.equal(result.readyForAlerts, false)
+  assert.deepEqual(Object.keys(result.datasets), ['DOUYIN_HOME'])
+  checks = 0
+  await assert.rejects(collectDouyinHome({ ...options, assertScope: async () => {
+    if (++checks === 2) throw new Error('OTA_CLOUD_STORE_CHANGED')
+  } }), /STORE_CHANGED/)
+  await assert.rejects(collectDouyinHome({ ...options, page: { ...page, evaluate: async () => false } }), /SCOPE_MISMATCH/)
+  await assert.rejects(collectDouyinHome({ ...options, page: { ...page, url: () => 'https://life.douyin.com/p/login' } }), /SCOPE_UNVERIFIED/)
+})
 test('observed Douyin authentication endpoints do not admit other SSO operations', () => {
   const login = 'https://sso.oceanengine.com/account_login/v2/'
   assert.equal(douyinCloudNetworkAllowed(login, 'POST'), true)

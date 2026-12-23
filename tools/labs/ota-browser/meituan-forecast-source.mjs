@@ -407,6 +407,11 @@ export const projectMeituanWeeklyBookings = (root, observedAt) => {
     return { hour: Number(row.name.slice(0, 2)), ownPercent: row.current, peerPercent: row.peerAvg }
   }).sort((a, b) => a.hour - b.hour)
   if (hours.some((row, hour) => row.hour !== hour)) throw new Error('MEITUAN_DATA_BOOKING_HOUR_UNVERIFIED')
+  // A complete peer distribution cannot substitute for a missing hotel sample.
+  if (hours.every(row => row.ownPercent === 0)
+    && Math.abs(hours.reduce((sum, row) => sum + row.peerPercent, 0) - 100) <= 0.5) {
+    throw new Error('MEITUAN_DATA_BOOKING_OWN_EMPTY')
+  }
   for (const key of ['ownPercent', 'peerPercent']) {
     const total = hours.reduce((sum, row) => sum + row[key], 0)
     if (Math.abs(total - 100) > 0.5) throw new Error('MEITUAN_DATA_BOOKING_DISTRIBUTION_UNVERIFIED')

@@ -1386,6 +1386,22 @@ test('forecast recovery preserves the actual reload error without reading again'
   } finally { await f.cleanup() }
 })
 
+test('empty hotel booking distribution keeps verified live metrics and never stores a fallback distribution', async () => {
+  const f = await forecastRecoveryFixture({ automaticCollection: true, readForecast: async () =>
+    ({ live: forecastRecoveryResult().live, bookingIssue: 'MEITUAN_DATA_BOOKING_OWN_EMPTY' }) })
+  try {
+    await f.manager.execute(f.call({ action: 'close', sessionId: f.sessionId }))
+    assert.equal(await f.manager.autoTick(), true)
+    const state = await f.manager.execute(f.call())
+    assert.equal(state.lastAutomaticAttempt.sources.TODAY.status, 'SUCCESS')
+    assert.deepEqual(state.lastAutomaticAttempt.sources.BOOKING_HOURS, { status: 'NO_SAMPLE' })
+    assert.equal(state.latest.sourceIssues.BOOKING_HOURS, 'MEITUAN_DATA_BOOKING_OWN_EMPTY')
+    assert.ok(state.latest.datasets.TODAY)
+    assert.equal(state.latest.datasets.BOOKING_HOURS, undefined)
+    assert.equal(state.latest.readyForAlerts, false)
+  } finally { await f.cleanup() }
+})
+
 test('automatic forecast recovery stays inside one scheduled attempt and one browser context', async () => {
   let reads = 0, reloads = 0
   const f = await forecastRecoveryFixture({ automaticCollection: true, readForecast: async ({ page }) => {

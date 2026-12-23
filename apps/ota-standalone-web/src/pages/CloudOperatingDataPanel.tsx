@@ -36,9 +36,9 @@ export function CloudOperatingDataPanel({ hotel, views, readError = false, onOpe
         <Status tone={state?.tone ?? 'warning'}>{state?.label ?? '官方门店待核对'}</Status>
         {verified ? <p>已核对官方门店「{view.binding?.propertyName}」 · 最近成功采集 {displayTime(view.latest?.completedAt)}</p>
           : <p>尚未完成官方门店核对，当前不展示该平台经营数据。</p>}
-        {verified && (view.platformCode === 'MEITUAN' || view.platformCode === 'CTRIP')
+        {verified && (view.platformCode === 'MEITUAN' || view.platformCode === 'CTRIP' || view.platformCode === 'DOUYIN')
           ? <DataSummary view={currentCloudDataView(view, now)} /> : null}
-        {verified && (view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN')
+        {verified && view.platformCode === 'FLIGGY'
           ? <p>已保存登录与门店绑定；订单、评价、房态和流量尚未完成采集验收。</p> : null}
       </section>
     })}

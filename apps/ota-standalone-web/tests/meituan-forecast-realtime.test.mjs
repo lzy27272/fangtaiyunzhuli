@@ -353,4 +353,8 @@ test('the booking curve requires a scoped 7-day report and exactly 24 valid hour
   assert.throws(() => projectMeituanWeeklyBookings(payload([...rows.slice(0, 23), rows[0]]), observedAt), /HOUR_UNVERIFIED/)
   assert.throws(() => projectMeituanWeeklyBookings(payload(rows.slice(1)), observedAt), /DISTRIBUTION_UNVERIFIED/)
   assert.throws(() => projectMeituanWeeklyBookings(payload(rows.map(row => ({ ...row, current: 4 }))), observedAt), /DISTRIBUTION_UNVERIFIED/)
+  const noOwn = rows.map(row => ({ ...row, current: 0 }))
+  assert.throws(() => projectMeituanWeeklyBookings(payload(noOwn), observedAt), /BOOKING_OWN_EMPTY/)
+  assert.throws(() => projectMeituanWeeklyBookings(payload(noOwn.map(row => ({ ...row, peerAvg: 0 }))), observedAt), /DISTRIBUTION_UNVERIFIED/)
+  assert.throws(() => projectMeituanWeeklyBookings(payload(noOwn.slice(1)), observedAt), /DISTRIBUTION_UNVERIFIED/)
 })

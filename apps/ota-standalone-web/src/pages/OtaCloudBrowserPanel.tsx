@@ -5,6 +5,7 @@ import { commandOtaCloudBrowser, fillOtaCloudLogin, listOtaCloudAccounts, loadOt
 import { previousDayGoodCount } from './otaReviewDashboard'
 import { MeituanMetricCards, type MeituanCardDataset } from './MeituanMetricCards'
 import { CtripTrafficSummary, ctripNumber } from './CtripTrafficSummary'
+import { douyinHome, douyinHomeFields } from '../domain/cloudOperatingData'
 
 const LABELS: Record<string, string> = {
   NOT_CONNECTED: '待核对云端登录', CHECKING_LOGIN: '正在核对已有登录', LOGIN_REQUIRED: '等待官方登录 / 验证', READY: '门店核对通过',
@@ -26,6 +27,7 @@ const ERRORS: Record<string, string> = {
   OTA_CLOUD_ACCOUNT_VERSION_CONFLICT: '渠道设置已变更，请刷新状态后再核对。',
   OTA_CLOUD_CAPACITY_REACHED: '云端交互窗口暂满，请在空闲窗口关闭后重试。',
   MEITUAN_DATA_HTTP_403: '美团拒绝读取，不能按零订单处理。请在官方页面核对登录。',
+  MEITUAN_DATA_BOOKING_OWN_EMPTY: '美团返回的本店近7天各时段预订占比均为零，暂无可用分布，未用于预测。',
   OTA_CLOUD_COLLECTION_TIMEOUT: '云端读取超时，请核对官方登录状态，下一轮会继续尝试。',
   MEITUAN_DATA_FORECAST_UPDATE_STALE: '平台今日实时数据更新过久，本轮未采用。',
   MEITUAN_DATA_FORECAST_UPDATE_UNVERIFIED: '平台今日实时数据的日期或时间未核实，本轮未采用。',
@@ -39,6 +41,10 @@ const ERRORS: Record<string, string> = {
   DOUYIN_DATA_BINDING_UNVERIFIED: '抖音官方门店身份仍待核对，当前数据未采用。',
   DOUYIN_DATA_SCOPE_MISMATCH: '抖音来源门店与本店不同，已停止读取。',
   DOUYIN_DATA_SCOPE_UNVERIFIED: '抖音来源缺少可核对的门店标识，当前数据未采用。',
+  DOUYIN_DATA_LOGIN_REQUIRED: '请在抖音来客重新登录并核对门店。',
+  DOUYIN_DATA_READ_FAILED: '未读取到抖音经营汇总，请核对官方页面后重试。',
+  DOUYIN_DATA_HOME_UNVERIFIED: '请在抖音来客首页选择“经营数据”中的“今天”，重新核对门店后再读取。',
+  DOUYIN_DATA_HOME_STALE: '抖音首页更新时间异常或数据已过期，请稍后重新核对并读取。',
 }
 
 const MEITUAN_SOURCE_LABELS = {
@@ -61,6 +67,7 @@ function AutomaticAttempt({ view }: { view: OtaCloudBrowserView }) {
     const name = { ...MEITUAN_SOURCE_LABELS, ...CTRIP_SOURCE_LABELS }[key]
     if (!source) return null
     if (source.status === 'CAPTURED_UNVERIFIED') return `${name}已读取，平台日期口径待核`
+    if (source.status === 'NO_SAMPLE') return `${name}暂无可用样本，未用于预测`
     if (source.status === 'SUCCESS') return `${name}已更新`
     if (source.status === 'SKIPPED_CURRENT') return `${name}今日已核验，沿用已采结果`
     if (source.status === 'NOT_RUN') return `${name}未读取`
@@ -106,8 +113,21 @@ export function CtripCloudDataSummary({ view }: { view: OtaCloudBrowserView }) {
   </div>
 }
 
+function DouyinHomeSummary({ view }: { view: OtaCloudBrowserView }) {
+  const home = douyinHome(view)
+  if (!home) return <p>{view.status === 'COLLECTING' ? '正在读取抖音经营汇总…' : '核对抖音门店后可手动读取经营汇总。订单和评价明细待核验。'}</p>
+  const sourceTime = new Date(home.sourceUpdatedAt).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
+  return <div className="ota-cloud-results">
+    <h5>抖音经营汇总 · {home.businessDate}</h5>
+    <p>{view.status === 'COLLECTION_FAILED' ? '本次读取失败，以下为上次结果。' : ''}平台更新于 {sourceTime}（北京时间）。订单和评价明细待核验。</p>
+    <dl>{douyinHomeFields.map(([key, name, unit]) =>
+      <div key={key}><dt>{name}</dt><dd>{unit === '元' ? home.data[key].toFixed(2) : home.data[key]}{unit}</dd></div>)}</dl>
+  </div>
+}
+
 export function DataSummary({ view }: { view: OtaCloudBrowserView }) {
   if (view.platformCode === 'CTRIP') return <CtripCloudDataSummary view={view} />
+  if (view.platformCode === 'DOUYIN') return <DouyinHomeSummary view={view} />
   if (view.platformCode !== 'MEITUAN') return <OtherCloudDataSummary />
   if (!view.latest) return <p>{view.status === 'COLLECTING' ? '正在试采美团数据，完成后将显示结果。' : '尚无云端采集结果。'}</p>
   return <div className="ota-cloud-results">
@@ -152,6 +172,10 @@ const cloudSessionActive = (view: OtaCloudBrowserView, now: number) => {
 }
 const cloudInteractionReady = (view: OtaCloudBrowserView, opened: boolean, canConfigure: boolean, now: number) =>
   canConfigure && opened && cloudSessionActive(view, now)
+
+const canReadDouyinHome = (view: OtaCloudBrowserView) =>
+  view.platformCode === 'DOUYIN' && !!view.binding?.propertyName?.trim() && !view.busy && !view.lastErrorCode
+    && (view.status === 'READY' || view.status === 'PARTIAL')
 
 // The server independently rechecks the official identity on inspect, bind and collect.
 // Never approve a candidate here, even if its name happens to match the local label.
@@ -341,6 +365,8 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
 
   async function command(action: string, input?: unknown) {
     if (sending.current) return
+    if (action === 'collect' && view.platformCode === 'DOUYIN'
+      && (!cloudInteractionReady(view, opened, canConfigure, Date.now()) || !canReadDouyinHome(view))) return
     if (action === 'input' && !interactionReady) {
       setFrame(''); setText(''); setError('交互窗口已失效，请重新连接后继续操作。'); return
     }
@@ -466,9 +492,10 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
   return <section className="ota-cloud-store">
     <div className="ota-cloud-heading"><h4>{view.label}</h4><span role="status">{LABELS[view.status] ?? '等待核对'}</span></div>
     {meituan ? <MeituanProgress view={view} /> : null}
-    {view.platformCode === 'FLIGGY' || view.platformCode === 'DOUYIN' ? <p>登录接入测试中，经营数据采集待适配。可以在官方页面完成登录与门店核对。</p> : null}
+    {view.platformCode === 'FLIGGY' ? <p>登录接入测试中，经营数据采集待适配。可以在官方页面完成登录与门店核对。</p> : null}
     {view.binding ? <p>已绑定官方门店「{view.binding.propertyName}」。{view.status === 'STORE_MISMATCH'
       ? '请在官方页面切换回该店后重新核对。'
+      : view.platformCode === 'DOUYIN' ? ''
       : view.automationEnabled ? '关闭交互窗口后按计划采集。登录失效时请重新登录。' : '可在云端窗口发起手动采集。'}</p> : null}
     {view.controlledByOther ? <p role="status">另一位管理员正在操作本店，请等待对方关闭窗口。</p> : null}
     <AutomaticAttempt view={view} />
@@ -479,6 +506,7 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
         <button type="button" disabled={busy || view.busy} onClick={() => void command('inspect')}>{meituan ? '重新核对并试采' : '核对登录与门店'}</button>
         {view.status === 'LOGIN_REQUIRED' && credentialsConfigured !== false ? <button type="button" disabled={busy || view.busy} onClick={() => void fillSavedLogin()}>填写已保存账号</button> : null}
         {view.platformCode === 'CTRIP' ? <button type="button" disabled={busy || view.busy || !view.binding || !['READY', 'PARTIAL', 'COLLECTION_FAILED'].includes(view.status)} onClick={() => void command('collect')}>立即云端采集</button> : null}
+        {view.platformCode === 'DOUYIN' && view.binding ? <button type="button" disabled={busy || !canReadDouyinHome(view)} onClick={() => void command('collect')}>读取抖音经营汇总</button> : null}
         <button type="button" disabled={busy || (meituan && view.busy)} onClick={() => void command('close')}>关闭云端窗口</button>
       </> : null}
     </div> : <p>请由平台管理员完成首次登录；您可以查看本门店采集结果。</p>}
@@ -496,6 +524,7 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
     {error ? <p className="error" role="alert">{error}</p> : null}
     {fillNotice && view.status === 'LOGIN_REQUIRED' ? <p role="status">{fillNotice}</p> : null}
     {view.lastErrorCode && !(meituan && view.status === 'STORE_MISMATCH') ? <p className="warning">{ERRORS[view.lastErrorCode] ?? `待处理：${view.lastErrorCode}`}</p> : null}
+    {view.platformCode === 'DOUYIN' && <DataSummary view={view} />}
     {interactionReady ? <div className="ota-cloud-remote">
       <p>这是服务器上的官方页面。点击画面中的输入框后，在下方输入文字；验证码、扫码和滑块由您本人完成。仅用于登录与核对，勿进行订单或价格操作。</p>
       <div className="ota-cloud-actions"><button type="button" onClick={() => setZoom(value => !value)}>{zoom ? '适应屏幕' : '放大画面'}</button>
@@ -518,8 +547,10 @@ function CloudStore({ context, initial, canConfigure, autoOpen, credentialsConfi
       </div>
       <small>交互窗口最长20分钟；关闭网页不会删除云端登录资料。遇到验证码不自动绕过。</small>
     </div> : null}
-    <DataSummary view={view} />
-    <small>昨日 / 当月好评转化率、可比竞对报价及自动预警，须完成真实数据验收后启用；缺失数据不会显示为0。</small>
+    {view.platformCode !== 'DOUYIN' && <>
+      <DataSummary view={view} />
+      <small>昨日 / 当月好评转化率、可比竞对报价及自动预警，须完成真实数据验收后启用；缺失数据不会显示为0。</small>
+    </>}
   </section>
 }
 

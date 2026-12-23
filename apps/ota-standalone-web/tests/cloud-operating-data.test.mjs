@@ -39,9 +39,9 @@ test('a confirmed cloud binding is the platform status even when an old Cookie s
   const legacy = [{ platformCode: 'MEITUAN', sourceId: 'old-review',
     state: { tone: 'error', label: '采集异常' }, lastRefreshAt: '2026-12-09T04:00:00Z' }]
   const view = meituan()
-  assert.equal(cloudOperatingState(view, now)?.label, '登录采集 · 今日部分数据已核验')
+  assert.equal(cloudOperatingState(view, now)?.label, '登录采集 · 今日实时三项已核验')
   const [status] = preferBoundCloudStatuses(legacy, [view], false, now)
-  assert.equal(status.state.label, '登录采集 · 今日部分数据已核验')
+  assert.equal(status.state.label, '登录采集 · 今日实时三项已核验')
   assert.equal(status.sourceId, 'old-review')
   assert.equal(status.lastRefreshAt, view.latest.completedAt)
   assert.equal(legacy[0].state.label, '采集异常')
@@ -87,12 +87,14 @@ test('Meituan without a confirmed binding can replace only a disabled legacy pla
   assert.equal(cloudOperatingState({ ...meituan(), status: 'COLLECTION_FAILED' }, now).tone, 'error')
 })
 
-test('same-day verified Meituan cards remain partial; stale, invalid and failed data do not become healthy', () => {
+test('only the three verified live cards are healthy; the report remains partial and stale or failed data stay visible', () => {
   const current = meituan()
   assert.equal(verifiedMeituanToday(current, now), true)
-  assert.equal(cloudOperatingState(current, now)?.tone, 'warning')
+  assert.equal(cloudOperatingState(current, now)?.tone, 'ok')
+  assert.equal(current.latest.status, 'PARTIAL')
   current.latest.datasets.TODAY.cards[2].displayValue = '3'
   assert.equal(verifiedMeituanToday(current, now), false)
+  assert.equal(cloudOperatingState(current, now)?.tone, 'warning')
   const stale = meituan()
   stale.latest.completedAt = '2026-12-09T05:59:00Z'
   assert.equal(cloudOperatingState(stale, now)?.label, '登录采集 · 数据待更新')
@@ -106,6 +108,48 @@ test('same-day verified Meituan cards remain partial; stale, invalid and failed 
   const absent = meituan()
   absent.latest = null
   assert.equal(cloudOperatingState(absent, now)?.label, '登录采集 · 等待首次采集')
+})
+
+test('verified scheduled Meituan read waits for the actual two-hour slot without reporting old counts as live', () => {
+  const v = meituan()
+  v.lastAutomaticAttempt = { slotKey: '2026-12-10T14', finishedAt: '2026-12-10T06:31:00Z',
+    status: 'PARTIAL', sources: { TODAY: { status: 'SUCCESS' } } }
+  v.latest.completedAt = '2026-12-10T06:31:00Z'
+  v.latest.datasets.TODAY.observedAt = '2026-12-10T06:30:00Z'
+  v.latest.datasets.TODAY.sourceUpdatedAt = '2026-12-10T06:28:00Z'
+  const later = Date.parse('2026-12-10T07:50:00Z')
+  assert.match(cloudOperatingState(v, later).label, /上次核验 14:28，等待下轮采集/)
+  assert.match(cloudOperatingState(v, Date.parse('2026-12-10T08:25:00Z')).label, /待更新/)
+  v.lastAutomaticAttempt.sources.TODAY.status = 'FAILED'
+  assert.match(cloudOperatingState(v, later).label, /未更新/)
+})
+
+test('Meituan empty booking sample is distinct from a broken source and cannot mask stale counts or login failures', () => {
+  const v = meituan()
+  const errorCode = 'MEITUAN_DATA_BOOKING_OWN_EMPTY'
+  v.latest.sourceIssues = { BOOKING_HOURS: errorCode }
+  v.lastAutomaticAttempt = { status: 'PARTIAL', finishedAt: '2026-12-10T06:00:00Z', errorCode,
+    sources: { TODAY: { status: 'SUCCESS' }, HISTORICAL: { status: 'CAPTURED_UNVERIFIED' },
+      BOOKING_HOURS: { status: 'FAILED', errorCode } } }
+  assert.equal(cloudOperatingState(v, now).tone, 'ok')
+  assert.equal(cloudOperatingState(v, now).label, '登录采集 · 今日实时三项已核验，预订时段无可用样本')
+  assert.equal(v.latest.status, 'PARTIAL')
+  assert.equal(v.latest.datasets.BOOKING_HOURS, undefined)
+  for (const status of ['LOGIN_REQUIRED', 'STORE_MISMATCH', 'STORE_UNVERIFIED', 'STORE_CONFIRMATION_REQUIRED', 'UNAVAILABLE'])
+    assert.notEqual(cloudOperatingState({ ...v, status }, now).tone, 'ok')
+  assert.equal(cloudOperatingState(v, now + 69 * 60_000).label, '登录采集 · 今日数据待更新')
+  v.latest.sourceIssues.REVIEWS = 'MEITUAN_DATA_HTTP_403'
+  assert.match(cloudOperatingState(v, now).label, /部分来源未更新/u)
+  v.latest.sourceIssues = { BOOKING_HOURS: 'MEITUAN_DATA_BOOKING_RESPONSE_MISSING' }
+  assert.match(cloudOperatingState(v, now).label, /部分来源未更新/u)
+  v.latest.sourceIssues = { TODAY: 'MEITUAN_DATA_HTTP_403' }
+  assert.equal(cloudOperatingState(v, now).label, '登录采集 · 今日本轮未更新')
+  v.latest.sourceIssues = {}
+  v.lastAutomaticAttempt = { status: 'PARTIAL', finishedAt: v.latest.completedAt,
+    sources: { REVIEWS: { status: 'FAILED' } } }
+  assert.match(cloudOperatingState(v, now).label, /部分来源未更新/u)
+  v.lastAutomaticAttempt.finishedAt = '2026-12-10T05:58:00Z'
+  assert.equal(cloudOperatingState(v, now).tone, 'ok')
 })
 
 test('rolling and monthly metrics from another day are omitted from the current read-only view', () => {
@@ -128,10 +172,8 @@ test('Ctrip requires all five complete datasets; login-only channels never claim
   assert.equal(cloudOperatingState(ctrip, now)?.label, '登录采集 · 云端采集正常')
   ctrip.latest.datasets.ordersByArrival.status = 'PARTIAL'
   assert.equal(cloudOperatingState(ctrip, now)?.tone, 'warning')
-  for (const platformCode of ['FLIGGY', 'DOUYIN']) {
-    assert.equal(cloudOperatingState({ ...meituan(), platformCode }, now)?.label,
-      '登录采集 · 经营数据待适配')
-  }
+  assert.equal(cloudOperatingState({ ...meituan(), platformCode: 'FLIGGY' }, now)?.label, '登录采集 · 经营数据待适配')
+  assert.equal(cloudOperatingState({ ...meituan(), platformCode: 'DOUYIN' }, now)?.label, '登录采集 · 待手动读取经营汇总')
 })
 
 test('a review observed today still requires the matching business and previous dates', () => {

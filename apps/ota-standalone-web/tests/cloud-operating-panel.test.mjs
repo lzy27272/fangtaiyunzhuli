@@ -62,6 +62,12 @@ test('unverified and login-only channels cannot display business datasets', () =
   assert.doesNotMatch(html, /datasets:/u)
 })
 
+test('only a bound Douyin store can display its home summary in the operating panel', () => {
+  const douyin = { ...view(), platformCode: 'DOUYIN', latest: { status: 'PARTIAL', datasets: { DOUYIN_HOME: {} } } }
+  assert.match(render([douyin]), /datasets:DOUYIN_HOME/u)
+  assert.doesNotMatch(render([{ ...douyin, binding: null }]), /datasets:/u)
+})
+
 test('002 Ctrip and 009 Meituan retain their existing dedicated panels without duplicate cloud cards', () => {
   const ctripHotel = { hotelCode: '002', tenantId: '10000000-0000-4000-8000-000000000001',
     hotelId: '20000000-0000-4000-8000-000000000002' }
