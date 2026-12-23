@@ -202,3 +202,80 @@ test('rankings remain aligned at phone and desktop widths, with scoped navigatio
     }
   } finally {await browser.close()}
 })
+
+const collected=(m,hour=18)=>({...m,freshness:'COLLECTION_TIME_ONLY',sourceUpdatedAt:null,collectedAt:timestamp(hour)})
+const capture=(hour,metrics)=>({collectedAt:timestamp(hour),coverage:coverage(metrics),metrics})
+const archive=live=>({platformCode:'CTRIP',businessDate:date,status:'AVAILABLE',live,daily:[]})
+
+test('Ctrip shows collected ranks and Beijing times in both layouts, preserving real-time priority per metric',()=>{
+  const [visits,conversion]=ct.metrics
+  const shop={...store,channels:[mt,channel('CTRIP',[collected(visits),{...collected(conversion),collectedAt:date+'T10:15:00Z'}])]}
+  const tables=s=>render(s,date,'overview').match(/<table class="sd-(?:wide|narrow)".*?<\/table>/g)
+    .filter(t=>t.includes('APP 访客')).map(t=>t.replace(/<[^>]*>/g,''))
+  const sampled=tables(shop)
+  assert.equal(sampled.length,2)
+  for(const t of sampled){
+    assert.match(t,/最近采集排名/)
+    assert.doesNotMatch(t,/实时竞争圈排名/)
+    assert.match(t,/第 3 名.*18:20.*第 7 名.*18:15/)
+  }
+  const mixed={...shop,channels:[mt,channel('CTRIP',[visits,collected(conversion)])]}
+  const both=tables(mixed)
+  assert.equal(both.length,2)
+  for(const t of both){
+    assert.match(t,/竞争圈排名/)
+    assert.doesNotMatch(t,/实时竞争圈排名|最近采集排名/)
+    assert.match(t,/实时/)
+    assert.match(t,/采集/)
+    assert.match(t,/第 3 名.*第 7 名.*18:20/)
+  }
+  const newer=archive([capture(20,[collected({...visits,rank:1},20)])])
+  const row=channelSummary(mixed,'CTRIP',date,newer).rows[0]
+  assert.equal(row.rank,3)
+  assert.equal(row.collectedRank,null)
+  assert.equal(channelSummary({...store,channels:[channel('MEITUAN',mt.metrics.map(m=>collected(m)))]},'MEITUAN',date).rows[0].collectedRank,null)
+})
+
+test('the latest valid same-day Ctrip rank is selected per metric without copying archived values',()=>{
+  const [visits,conversion]=ct.metrics
+  const off={...store,config:{...store.config,enabled:false},channels:[]}
+  const failed=capture(20,[collected({...visits,rank:1},20)])
+  failed.coverage.fields.find(f=>f.field==='rank').status='READ_FAILED'
+  const history=archive([capture(18,[collected({...visits,rankTotal:20})]),failed,
+    capture(16,[collected({...visits,rank:5},16),collected(conversion,16)])])
+  const rows=channelSummary(off,'CTRIP',date,history).rows
+  assert.deepEqual(rows.map(r=>r.collectedRank),[
+    {rank:3,total:20,collectedAt:timestamp(18)},{rank:7,total:null,collectedAt:timestamp(16)},
+  ])
+  assert.ok(rows.every(r=>r.rank===null && r.number===null))
+  for(const freshness of ['STALE','DELAYED']){
+    const source=channel('CTRIP',[{...visits,freshness,sourceUpdatedAt:timestamp(15)}])
+    const row=channelSummary({...store,channels:[source]},'CTRIP',date).rows[0]
+    assert.equal(row.rank,null)
+    assert.equal(row.collectedRank.collectedAt,timestamp(18))
+  }
+})
+
+test('Ctrip rank fallback rejects unverified, ambiguous, disabled and out-of-scope records',()=>{
+  const m=collected(ct.metrics[0])
+  const sample=capture(18,[m]),history=archive([sample])
+  const off={...store,config:{...store.config,enabled:false},channels:[]}
+  const read=(h,shop=off)=>channelSummary(shop,'CTRIP',date,scopedHistory([h],'CTRIP',date)).rows[0].collectedRank
+  for(const delta of [{period:'YESTERDAY'},{businessDate:'2026-12-18'},{collectedAt:'2026-12-18T15:50:00Z'},
+    {collectedAt:'invalid'},{freshness:'INVALID'},{unit:'PERCENT'},{rank:0},{rank:1.5},{rankTotal:2}]){
+    assert.equal(read(archive([capture(18,[{...m,...delta}])])),null,JSON.stringify(delta))
+  }
+  for(const delta of [{status:'WRITE_FAILED'},{status:'NOT_BOUND'},{status:'UNAVAILABLE'},{businessDate:'2026-12-18'},
+    {platformCode:'MEITUAN'},{live:[],daily:[sample]},{live:[capture(18,[m,m])]},
+    {live:[sample,capture(18,[{...m,rank:6}])]},{live:[{...sample,coverage:{fields:[]}}]}]){
+    assert.equal(read({...history,...delta}),null,JSON.stringify(delta))
+  }
+  const joint={...store,channels:[channel('CTRIP',[m])]}
+  assert.equal(read({...history,status:'NOT_BOUND'},joint),null)
+  assert.equal(read(history,{...joint,channels:[...joint.channels,...joint.channels]}),null)
+  const disabledLater={...capture(19,[]),coverage:{fields:[{id:m.id,field:'rank',status:'DISABLED'}]}}
+  assert.equal(read(archive([disabledLater,sample]),joint),null)
+  for(const disabled of [{disabledPlatforms:['CTRIP']},{disabledMetrics:[m.id]}]){
+    assert.equal(read(history,{...off,config:{...off.config,...disabled}}),null)
+  }
+})

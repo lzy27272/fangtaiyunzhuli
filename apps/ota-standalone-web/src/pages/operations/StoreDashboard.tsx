@@ -59,40 +59,52 @@ function KeyFigures({store,date,jump}:StoreDashboardProps) {
   </section>
 }
 
-function Rank({row:r}:{row:ChannelSummary['rows'][number]}) {
-  if(!valid(r.rank))return <span className="sd-missing">{r.reason}</span>
-  return r.total==null ? <>第 <strong>{r.rank}</strong> 名</> : <><strong>{r.rank}</strong><span> / {r.total}</span></>
+function Rank({row:r,mixed}:{row:ChannelSummary['rows'][number];mixed:boolean}) {
+  const sample=r.collectedRank
+  const rank=sample?.rank??r.rank, total=sample?sample.total:r.total
+  if(!valid(rank))return <span className="sd-missing">{r.reason}</span>
+  const position=total==null ? <>第 <strong>{rank}</strong> 名</> : <><strong>{rank}</strong><span> / {total}</span></>
+  if(!sample&&!mixed)return position
+  return <div className={sample?'sd-position sd-collected':'sd-position'}>
+    <div>{position}</div>
+    {sample?<time dateTime={sample.collectedAt} title={time(sample.collectedAt)+' 采集（北京时间）'}>
+      {time(sample.collectedAt,true)} 采集</time>:<small>实时</small>}
+  </div>
 }
 
 function RankPanel({channel:c,jump}:{channel:ChannelSummary;jump?:Jump}) {
   const meituan=c.code==='MEITUAN'
   const rows=c.rows.slice()
+  const sampled=rows.some(r=>r.collectedRank)
+  const mixed=sampled && rows.some(r=>valid(r.rank))
+  const heading=mixed?'竞争圈排名':sampled?'最近采集排名':'实时竞争圈排名'
+  const label=c.name+'今日数据和'+heading
   // Ctrip's live visitor dataset has no booking-order metric or order rank.
   // Keep the missing field distinct from the combined daily Ctrip + Qunar orders.
-  if(!meituan)rows.push({id:'booking',name:'预订订单数',value:'未提供',number:null,rank:null,total:null,reason:'未提供',updated:null})
+  if(!meituan)rows.push({id:'booking',name:'预订订单数',value:'未提供',number:null,rank:null,collectedRank:null,total:null,reason:'未提供',updated:null})
   return <section className="sd-source">
     <header>
       <button type="button" className="sd-name" onClick={()=>jump?.(meituan?'ota':'daily')}>
         <PlatformIcon name={c.code} size={22}/>{c.name}渠道{angle}
       </button>
-      <small>{c.stamp}</small>
+      <small>{sampled&&!rows.some(r=>r.updated)?<><span className="sd-circle">竞争圈 · </span>北京时间</>:c.stamp}</small>
       {!c.disabled&&<button type="button" className="text" onClick={()=>jump?.(meituan?'peers':'daily')}>
         {meituan?'分时对比':dailyLabel()}{angle}</button>}
     </header>
-    <table className="sd-wide" aria-label={c.name+'今日数据和实时竞争圈排名'}>
+    <table className="sd-wide" aria-label={label}>
       <thead><tr><th scope="col">本店指标</th>{rows.map(r=><th key={r.id} scope="col">{r.name}</th>)}</tr></thead>
       <tbody>
         <tr><th scope="row">今日数据</th>{rows.map(r=><td key={r.id} title={r.updated?time(r.updated)+' 更新':undefined}>
           <span className={valid(r.number)?'sd-num':'sd-missing'}>{r.value}</span></td>)}</tr>
-        <tr className="sd-live"><th scope="row">实时竞争圈排名</th>{rows.map(r=><td key={r.id}><Rank row={r}/></td>)}</tr>
+        <tr className="sd-live"><th scope="row">{heading}</th>{rows.map(r=><td key={r.id}><Rank row={r} mixed={mixed}/></td>)}</tr>
       </tbody>
     </table>
-    <table className="sd-narrow" aria-label={c.name+'今日数据和实时竞争圈排名'}>
-      <thead><tr><th scope="col">本店指标</th><th scope="col">今日数据</th><th scope="col">实时竞争圈排名</th></tr></thead>
+    <table className="sd-narrow" aria-label={label}>
+      <thead><tr><th scope="col">本店指标</th><th scope="col">今日数据</th><th scope="col">{heading}</th></tr></thead>
       <tbody>{rows.map(r=><tr key={r.id}>
         <th scope="row">{r.name}</th><td title={r.updated?time(r.updated)+' 更新':undefined}>
           <span className={valid(r.number)?'sd-num':'sd-missing'}>{r.value}</span></td>
-        <td><Rank row={r}/></td>
+        <td><Rank row={r} mixed={mixed}/></td>
       </tr>)}</tbody>
     </table>
   </section>
